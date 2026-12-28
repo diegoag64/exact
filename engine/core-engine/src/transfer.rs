@@ -86,13 +86,22 @@ pub(super) fn local_drop(
     props: &Properties,
     wire: &str,
     event: exact_plan::EventKind,
+    plan: &exact_plan::Plan,
 ) -> Option<exact_plan::Value> {
     let mut fields = wire.splitn(6, '\n');
     let kind = fields.next()?;
     let mut coordinate = || fields.next()?.parse::<f64>().ok().filter(|v| v.is_finite());
     let (x, y, dx, dy) = (coordinate()?, coordinate()?, coordinate()?, coordinate()?);
     let data = fields.next()?;
-    payload(props, kind, data, [x, y, dx, dy], event, DropEffect::Copy)
+    payload(
+        props,
+        kind,
+        data,
+        [x, y, dx, dy],
+        event,
+        DropEffect::Copy,
+        plan,
+    )
 }
 
 #[cfg(any(exact_native, feature = "typed-drag"))]
@@ -119,6 +128,8 @@ pub(super) fn payload(
     point: [f64; 4],
     event: exact_plan::EventKind,
     effect: DropEffect,
+    #[cfg_attr(not(all(exact_native, exact_mac_file_drops)), allow(unused_variables))]
+    plan: &exact_plan::Plan,
 ) -> Option<exact_plan::Value> {
     use exact_plan::{EventKind, Value};
     let external = cfg!(all(exact_native, exact_mac_file_drops)) && kind == "Files";
@@ -143,13 +154,17 @@ pub(super) fn payload(
                 exact_route::encode_uri_component(data)
             })
         });
-        if !allowed.unwrap_or(event != EventKind::Drop) {
+        // Native dispatch has already resolved the live listener. An unfiltered
+        // receiver may take a local item, but a file always needs an explicit filter.
+        if !allowed.unwrap_or(event != EventKind::Drop || cfg!(exact_native) && !external) {
             return None;
         }
     }
     let files = match (external, event) {
         #[cfg(all(exact_native, exact_mac_file_drops))]
-        (true, EventKind::Drop) => crate::input::controls::picked_files(data, true)?,
+        (true, EventKind::Drop) => {
+            crate::input::controls::picked_files(data, true, exact_core_plan::relative_paths(plan))?
+        }
         _ => Value::list(vec![]),
     };
     let items = if !external && event == EventKind::Drop {

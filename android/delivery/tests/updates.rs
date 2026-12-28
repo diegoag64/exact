@@ -5,6 +5,10 @@
 #[path = "../../../delivery/tests/common/mod.rs"]
 mod common;
 
+#[cfg(feature = "refusals")]
+#[path = "updates/refusals.rs"]
+mod refusals;
+
 use common::{blob, Fixture, Signed};
 use exact_android_delivery::Updates;
 use exact_delivery::host::{prior_crash, prior_from_boot_id};

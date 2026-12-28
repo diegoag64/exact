@@ -250,7 +250,7 @@ internal class HandoffTarget(node: SceneNode) {
 
     fun matches(node: SceneNode?) = node != null && node.id == id && node.generation == generation &&
         node.inputToken === token && node.mountedAt == mountedAt && node.parentId == parent &&
-        node.inert == inert && node.gestureSpec == gesture && (node.motion?.policy ?: 0) and 63 == policy and 63 &&
+        node.inert == inert && node.gestureSpec == gesture && (node.motion?.policy ?: 0) and POLICY_KIND == policy and POLICY_KIND &&
         node.isDisabled == disabled && node.isPointerNone == pointerNone &&
         (node.motion?.kind ?: 0) == kind && (node.motion?.depth ?: 0) == depth &&
         node.isReorderHandle == reorder && node.reorderHandleDisabled == handleDisabled &&
@@ -330,7 +330,7 @@ internal open class FieldScrollLayout(context: Context) : HoverLayout(context) {
         fun canHandOff(dx: Float, dy: Float, pan: Boolean): Boolean {
             if (edit.canScrollVertically(if (dy < 0) 1 else -1) || !current()) return false
             if (pan) return true
-            val lock = hit.choose(scene, dx, abs(dy))
+            val lock = hit.choose(scene, dx, dy)
             return lock.axis == ExactCanvasView.SCROLL_AXIS_Y && scene.nodes[lock.nodeId]?.canScrollY == true
         }
     }
@@ -386,13 +386,13 @@ internal open class FieldScrollLayout(context: Context) : HoverLayout(context) {
                 contact = null
                 return super.dispatchTouchEvent(event)
             }
-            val dx = abs(event.rawX - c.down.rawX)
+            val dx = event.rawX - c.down.rawX
             val dy = event.rawY - c.down.rawY
             if (!ExactCanvasView.exceededTouchSlop(dx, dy, canvas.touchSlop.toFloat())) return super.dispatchTouchEvent(event)
             // A vertical pan can claim a diagonal before a list crosses axis slop.
             val horizontal = horizontalDrag(dx, dy)
             val pan = LAYOUT_PANS && !horizontal && c.hit.choosePan(c.scene, c.root, dx, dy) != null
-            if (!pan && maxOf(dx, abs(dy)) <= canvas.touchSlop) return super.dispatchTouchEvent(event)
+            if (!pan && maxOf(abs(dx), abs(dy)) <= canvas.touchSlop) return super.dispatchTouchEvent(event)
             if (horizontal || !c.canHandOff(dx, dy, pan)) {
                 contact = null
                 return super.dispatchTouchEvent(event)

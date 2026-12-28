@@ -494,3 +494,61 @@ fn seeded_an_identity_made_with_the_world_is_refused() {
         "an identity made with the world must fail the first-read check"
     );
 }
+
+/// Draws eight ticks with two renderers, one of which gets each frame back: it must
+/// draw what the other draws, in the storage of the frame before.
+fn frames_given_back(give_back: bool) -> Result<(), String> {
+    let mut sim = common::stage(1_000);
+    let mut view = common::view(256, 256);
+    let (mut kept, mut fresh) = (common::renderer(None), common::renderer(None));
+    let (mut before, mut held) = (None, Vec::new());
+    for tick in 0..8 {
+        sim.step(1);
+        sim.present(&Settings::default());
+        sim.view(&mut view, &Settings::default());
+        let [frame, want] = [&mut kept, &mut fresh].map(|renderer| {
+            renderer.sync(&sim, &[&view]);
+            renderer.frame(&sim, &view, 1., common::target(0, 1))
+        });
+        if frame != want {
+            return Err(format!("tick {tick} is drawn otherwise in kept storage"));
+        }
+        let storage = (frame.bytes.as_ptr(), frame.commands.as_ptr());
+        // The first frames grow it.
+        if tick > 3 && before != Some(storage) {
+            return Err(format!("tick {tick} is drawn in new storage"));
+        }
+        before = Some(storage);
+        match give_back {
+            true => kept.reuse(frame),
+            // Held, so the allocator cannot hand its storage out again.
+            false => held.push(frame),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_frame_given_back_is_the_storage_of_the_next() {
+    frames_given_back(true).unwrap();
+}
+
+#[test]
+fn seeded_a_frame_not_given_back_is_refused() {
+    let refused = frames_given_back(false).unwrap_err();
+    assert!(refused.ends_with("is drawn in new storage"), "{refused}");
+}
+
+#[test]
+fn a_burst_of_storage_is_released() {
+    let mut sim = common::stage(100);
+    let mut view = common::view(256, 256);
+    let mut renderer = common::renderer(None);
+    renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+    let mut frame = renderer.frame(&sim, &view, 1., common::target(0, 1));
+    let burst = 1 << 20;
+    frame.bytes.reserve(burst);
+    renderer.reuse(frame);
+    let next = renderer.frame(&sim, &view, 1., common::target(0, 1));
+    assert!(next.bytes.capacity() < burst, "{}", next.bytes.capacity());
+}

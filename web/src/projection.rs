@@ -419,7 +419,7 @@ pub(crate) fn project_plan<'p>(
     }
     page.cold.inert = crate::control::Inert::for_plan(plan);
     if crate::control::admission::outside(plan) {
-        page.cold.leave(context.census.large);
+        page.cold.leave(context.census.keeps_early);
         page.cold.reopens =
             page.cold.routed && crate::routes::reopens(plan).map_err(unsupported)?;
     } else {
@@ -499,6 +499,9 @@ pub(crate) fn project_plan<'p>(
     let pressed = optional(page.cold.queued, || {
         crate::control::large_presses::pressed(plan)
     });
+    let visit = optional(page.cold.queued, || {
+        crate::control::large_presses::visit(plan, runner).unwrap_or_default()
+    });
     let recorder = optional(page.cold.picks.is_some(), || {
         crate::control::large_presses::recorder(plan, page.cold)
     });
@@ -508,6 +511,7 @@ pub(crate) fn project_plan<'p>(
         &page.media,
         &page.cold_unread,
         &pressed,
+        &visit,
         &recorder,
         active,
         page.activation_module,
@@ -553,6 +557,7 @@ pub(crate) fn project_plan<'p>(
     crate::page_scroll::publish(plan, &mut page);
     crate::scroll_start::SCRIPT.publish(plan, &mut page, context.census);
     crate::scroll_zoom::SCRIPT.publish(plan, &mut page, context.census);
+    crate::image_fade::SCRIPT.publish(plan, &mut page, context.census);
     crate::orientation_lock::SCRIPT.publish(plan, &mut page, context.census);
     crate::text_fit::SCRIPT.publish(plan, &mut page, context.census);
     let swipes = crate::swipes::SCRIPT.publish(plan, &mut page, context.census);

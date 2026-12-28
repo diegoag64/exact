@@ -8,7 +8,7 @@ remove = [["layout.rs", "if item.auto[before] || item.auto[after] {", "if false 
 
 [static-baseline]
 families = ["static", "root"]
-remove = [["layout/cold.rs", "AlignItems::Baseline => AlignItems::Start,", "AlignItems::Baseline => AlignItems::FlexStart,"]]
+remove = [["alignment.rs", "AlignItems::Baseline => AlignItems::Start,", "AlignItems::Baseline => AlignItems::FlexStart,"]]
 
 [text-minimum]
 families = ["text", "keywords"]

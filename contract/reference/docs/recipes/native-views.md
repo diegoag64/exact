@@ -25,6 +25,11 @@ clear the size. For example, a switch can report its natural size when created
 and leave both Contract dimensions automatic. A fixed width or height still
 applies. With one automatic dimension, layout uses the natural aspect ratio.
 
+To draw on every display frame on iOS or macOS, keep the ticket of
+`events.frames { [weak self] tick in self?.draw(tick) }`. The calls stop while
+the host hides the page or pane and continue on the same instance when it
+returns. An iOS overlay that keeps the page behind a backdrop lets it draw.
+
 ### Line up a native view with text
 
 If the view draws text, add the distance from its top to the baseline of its
@@ -385,7 +390,7 @@ enum CatalogLaunch: ExactLaunchPart {
 
 Launch parts run in list order on the main actor before any session opens. Start
 expensive work asynchronously. Return a closure to release resources at termination
-or if a later part fails. Module names must be distinct and match `[a-z][a-z0-9]*`.
+or if a later part fails. Module names must be distinct and match `[a-z][a-z0-9-]*`.
 
 To provide fallback preferences before AppKit starts, conform to
 `ExactLaunchDefaults` and return them from `static func registrationDefaults() -> [String: Any]`.

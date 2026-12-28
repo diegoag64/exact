@@ -23,6 +23,33 @@ fn typescript_cannot_import_a_call_that_needs_a_live_press() {
 }
 
 #[test]
+fn a_package_read_or_stream_belongs_in_a_resource() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        "component App:\n  view:\n    text \"Hello\"\n",
+    );
+    app.manifest(&json!({"app": {"id": "example.exits", "name": "Exits"},
+        "packages": ["@exact/device"]}));
+    for name in ["exitReasons", "networkChanges"] {
+        for source in [
+            format!("import {{ {name} }} from '@exact/device';"),
+            format!("import * as device from '@exact/device'; export const read = () => device.{name}();"),
+        ] {
+            app.write("app.ts", &source);
+            let error = refusal(&app, "android").expect(&source);
+            assert!(error.contains("contract-module-kind") && error.contains(name)
+                && error.contains("Contract resource"), "{error}");
+        }
+    }
+    app.write(
+        "app.ts",
+        "import * as device from '@exact/device'; export { device };",
+    );
+    assert_eq!(refusal(&app, "web"), None);
+}
+
+#[test]
 fn a_native_host_refuses_the_clipboard_statement_from_typescript() {
     let app = App::new();
     app.write(
@@ -77,7 +104,7 @@ fn a_whole_module_import_is_refused_only_for_a_call_that_it_reads() {
 }
 
 /// The refusal of a build for `host`.
-fn refusal(app: &App, host: &str) -> Option<String> {
+pub(super) fn refusal(app: &App, host: &str) -> Option<String> {
     let entry = app.0.join("app.contract");
     match contract::compile_path_for_build(&entry, Default::default(), Some(host)) {
         Ok(built) => built.compiled.0.err().map(|error| format!("{error:?}")),

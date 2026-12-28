@@ -158,6 +158,7 @@ const ANY: &[StyleId] = {
         TextAlign,
         TextColor,
         WhiteSpace,
+        TextWrapStyle,
         OverflowWrap,
         // CSS leaves hyphenation to the platform's dictionaries. There are none here.
         Hyphens,
@@ -178,7 +179,6 @@ const ONLY: &[(&[NodeType], &[StyleId])] = {
             &[
                 StyleId::TextDecorationLine,
                 StyleId::TextOverflow,
-                StyleId::TextWrapStyle,
                 StyleId::LineClamp,
             ],
         ),
@@ -239,6 +239,7 @@ const PROPS: &[PropId] = {
         Id,
         TestId,
         SemanticTag,
+        Lang,
         Disabled,
         Inert,
         DisabledStyled,
@@ -305,6 +306,7 @@ const FIELD: &[PropId] = {
         Autocomplete,
         Autocorrect,
         Spellcheck,
+        WritingSuggestions,
         Editable,
         Maxlength,
         Rows,
@@ -359,7 +361,7 @@ const STATUS: &[PropId] = {
 
 /// The control types that the host draws and operates.
 const CONTROLS: &[&str] = &[
-    "button", "submit", "progress", "checkbox", "switch", "range", "select",
+    "button", "submit", "progress", "checkbox", "radio", "switch", "range", "select",
 ];
 
 /// The single-line fields. Each edits plain text and differs in its keyboard.
@@ -380,6 +382,7 @@ const EVENTS: &[EventKind] = {
         Pointerup,
         Pointercancel,
         Input,
+        Compositionstart,
         Change,
         Submit,
         Load,
@@ -403,6 +406,8 @@ const POINTER: &[EventKind] = &[
 const COMMANDS: &[(&str, u64)] = &[
     ("focus", 0),
     ("focus", 1),
+    ("setSelectionRange", 3),
+    ("setSelectionRange", 4),
     ("preventDefault", 0),
     ("scrollIntoView", 4),
     ("showModal", 1),
@@ -451,6 +456,11 @@ const STANDARD: &[&str] = &[
     "event streams",
     "packed fonts",
     "the marks of a slider",
+    "pictures downloaded by TypeScript",
+    "dialog backdrops",
+    "fitted frames",
+    "links to the browser",
+    "search tabs",
 ];
 
 /// The engine compares the plan's own schema digest when it admits the plan.
@@ -602,6 +612,10 @@ impl Report<'_> {
                 self.refuse(HEAD.into(), Some(site));
             }
         }
+        let hears = |kinds: &[EventKind]| {
+            let mut events = node.handlers.iter().map(|id| self.plan.handler(id).event);
+            events.any(|event| kinds.contains(&event))
+        };
         let accepted = match kind {
             NodeType::Control => CONTROLS,
             NodeType::TextInput => FIELDS,
@@ -623,6 +637,9 @@ impl Report<'_> {
                     for name in names {
                         let name = name.unwrap_or("untyped");
                         self.controls |= !["button", "submit"].contains(&name);
+                        if name == "password" && hears(&[EventKind::Compositionstart]) {
+                            self.refuse("Windows disables composition in a password field. Remove `compositionstart` and handle `input` instead.".into(), Some(site));
+                        }
                         if accepted.contains(&name) {
                             continue;
                         }
@@ -633,10 +650,6 @@ impl Report<'_> {
                 None => self.refuse("Windows needs a literal control type.".into(), Some(site)),
             }
         }
-        let hears = |kinds: &[EventKind]| {
-            let mut events = node.handlers.iter().map(|id| self.plan.handler(id).event);
-            events.any(|event| kinds.contains(&event))
-        };
         if hears(POINTER) {
             if let Some(why) = self.unheard(kind, node) {
                 self.refuse(why.into(), Some(site));
@@ -686,6 +699,21 @@ impl Report<'_> {
                 }
                 continue;
             }
+            if binding.is_prop(PropId::Name)
+                && kind == NodeType::Control
+                && literal(self.plan, node, PropId::Type) == Some("radio")
+            {
+                continue;
+            }
+            if binding.is_prop(PropId::Target) {
+                if !exact_core_plan::opens_browser(self.plan, node, &["https://", "http://"]) {
+                    self.refuse(BLANK.into(), Some(site));
+                }
+                continue;
+            }
+            if binding.is_prop(PropId::Rel) && exact_core_plan::marks_search_tab(self.plan, node) {
+                continue;
+            }
             // The compiler marks an option with two texts by its rows.
             if binding.is_prop(PropId::Rows)
                 && exact_core_plan::option_lines(self.plan).any(|option| option == id)
@@ -699,6 +727,12 @@ impl Report<'_> {
                         self.refuse(why.into(), Some(site));
                     }
                 }
+                // Pages change at once. The shared painter reads the dialog's tint. A frame without
+                // a height always takes that of its document.
+                None if binding.is_prop(PropId::Dataset)
+                    && (exact_core_plan::page_motion::only_blocks(self.plan, node)
+                        || exact_core_plan::backdrops::only_block(self.plan, node)
+                        || exact_core_plan::presentation::only_fits_document(self.plan, node)) => {}
                 None => self.binding(kind, &binding, site),
             }
         }
@@ -765,12 +799,13 @@ impl Report<'_> {
                     }
                 }
                 Some(PropId::Decorations) => self.refuse(
-                    "Windows does not support `decorations`. Omit it to keep the plain editable field. The web and Android paint it in a `textarea` and an `input`, and a standalone iOS app in a `textarea`."
+                    "Windows does not support `decorations`. Omit it to keep the plain editable field. Use a plain `textarea` or text `input` on the web or in a standalone Android, iOS or macOS app."
                         .into(),
                     Some(site),
                 ),
                 // The compiler adds this table to a field with `decorations`.
                 Some(PropId::DecorationStyles) => (),
+                Some(PropId::ButtonStyle) if on == NodeType::Control && b.direct_text(self.plan) == Some("bordered-prominent") => (),
                 Some(prop) if PROPS.contains(&prop) => (),
                 // A slider marks its suggestions. A text field cannot offer any.
                 Some(PropId::List) if on == NodeType::Control => (),
@@ -786,7 +821,7 @@ impl Report<'_> {
                                 attr.name
                             )
                         }
-                        None if matches!(prop, PropId::WritingSuggestions | PropId::KeyboardAccessory | PropId::TextAxis) => {
+                        None if matches!(prop, PropId::KeyboardContext | PropId::KeyboardAccessory | PropId::TextAxis | PropId::Screencapture | PropId::Screenbrightness) => {
                             exact_core_plan::lists::repair_for(&format!("prop.{}", prop.name()))
                                 .expect("a repair")
                                 .into()
@@ -818,9 +853,19 @@ impl Report<'_> {
                 return self.refuse(message, Some(site));
             }
             None if !ANY.contains(&style) => {
+                if style == StyleId::MaxTextSize {
+                    return self.refuse(
+                        "Omit `-exact-max-text-size` from the Windows entry. Let the row wrap with `flex-wrap=\"wrap\"`.".into(),
+                        Some(site),
+                    );
+                }
                 let mut message = format!("Windows does not draw the style `{name}` yet.");
                 if matches!(style, StyleId::Rotate | StyleId::RotateAxis) {
                     message.push_str(" Remove `rotate` from the Windows entry.");
+                } else if style == StyleId::TextDecorationColor {
+                    message.push_str(" Remove it from the Windows entry. `text-decoration` draws the line in the text's own colour.");
+                } else if style == StyleId::SymbolEffect {
+                    message.push_str(" Remove `-exact-symbol-effect` from the Windows entry.");
                 }
                 return self.refuse(message, Some(site));
             }
@@ -950,6 +995,9 @@ const FIELD_POINTER: &str =
 const RUN_POINTER: &str =
     "Windows does not send `pointerdown`, `pointermove`, `pointerup` or `pointercancel` from a `text` inside another `text`. Put the handlers on the outer `text`, or put this `text` beside it in a `row`.";
 
+const BLANK: &str =
+    "Windows opens a link with `target=\"_blank\"` in the person's browser. Start its `href` with https://, or remove `target` or `window`.";
+
 const PLACE: &str =
     "Windows needs a literal `position-area` on a hint, such as `bottom` or `right`.";
 
@@ -999,12 +1047,6 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     for (index, node) in plan.nodes.iter().enumerate() {
         report.node(NodesId(index as u32), &node, &leaf);
     }
-    for id in exact_core_plan::select_mounts(plan).collect::<BTreeSet<_>>() {
-        report.refuse(
-            "Windows does not support changing options in a select (select.options). Use fixed options or put a button for each choice in a column.".into(),
-            Some(AdmissionSite::Node(id)),
-        );
-    }
     for (index, handler) in plan.handlers.iter().enumerate() {
         if !EVENTS.contains(&handler.event) {
             let owner = plan
@@ -1023,8 +1065,6 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                     "Windows does not deliver `keyup` yet. Use `keydown`.".into()
                 } else if handler.event == EventKind::Keycapture {
                     "Windows does not deliver `keycapture` yet. Put `keydown` on the element that has the focus, or name the chord in the `aria-keyshortcuts` of a button.".into()
-                } else if handler.event == EventKind::Compositionstart {
-                    "Windows does not deliver `compositionstart` yet. Use `input`, which also runs while an input method composes.".into()
                 } else if handler.event == EventKind::Blur && owner.is_some_and(|n| {
                     literal(plan, &plan.node(NodesId(n as u32)), PropId::InputMode)
                         .is_some_and(|mode| mode.eq_ignore_ascii_case("decimal"))
@@ -1064,7 +1104,14 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         let all = |values: Vec<Value>| values.iter().all(inside);
         href && !exact_core_plan::literal_values(plan, &b).is_some_and(all)
     });
+    let fields = plan
+        .nodes
+        .iter()
+        .any(|n| n.node_type == NodeType::TextInput as u8);
     exact_core_plan::any_command(plan, |name, arity| {
+        if name == "setSelectionRange" && !fields {
+            report.refuse("Windows needs an `input` or `textarea` for `setSelectionRange`. Add the field or remove the command.".into(), None);
+        }
         outside |= matches!(
             (name, arity),
             (
@@ -1098,6 +1145,8 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 format!("Remove `motion(…, then={action})` from the Windows entry. Windows plays no transition, so each change already shows at once: do what `{action}` does in this action."),
                 None,
             );
+        } else if name.starts_with(exact_plan::SELECTION_THEN) {
+            report.refuse("Remove `then=` from `setSelectionRange` on Windows. The field cannot report the result.".into(), None);
         } else if let Some(action) = exact_plan::command_result(name) {
             report.refuse(
                 format!("Windows does not run `{action}` when a command names it in `then=` yet."),
@@ -1112,6 +1161,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             let known = COMMANDS.iter().any(|(command, _)| *command == name);
             let message = match known {
                 true => format!("Windows does not run `{name}` with these arguments yet."),
+                false if name == "showPicker" => "Windows does not admit `command.showPicker`. Remove the call from the Windows entry.".into(),
                 false if name == "motion" => "Remove `motion(transition=\"none\")` from the Windows entry. Windows plays no transition, so each change already shows at once.".into(),
                 false => {
                     let repair = exact_core_plan::lists::repair_for(&format!("command.{name}"));
@@ -1128,11 +1178,27 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     }
     for resource in &plan.resources {
         let name = plan.str(resource.source);
+        if name == "exactViewport"
+            && plan
+                .field_index(resource.ty, "prefersReducedResourceUsage")
+                .is_some()
+        {
+            let repair = exact_core_plan::lists::RESOURCE_USAGE;
+            report.refuse(format!("{repair}."), None);
+        }
+        if exact_core_plan::reads_orientation(plan, &resource) {
+            let repair = exact_core_plan::lists::repair_for("resources.viewport-orientation");
+            let message = "Windows does not supply the screen's orientation yet.";
+            report.refuse(format!("{message} {}.", repair.unwrap_or_default()), None);
+        }
         if exact_plan::host_owned_source(name)
             && !(cfg!(feature = "surfaces") && name == "exactSurface" && !plan.surfaces.is_empty())
             && !["exactTime", "exactPage", "exactViewport"].contains(&name)
         {
             let mut message = format!("Windows does not supply `{name}()` yet.");
+            if exact_core_plan::geometry_size_classes(plan, &resource) {
+                message.push_str(" Only iOS reports `horizontalSizeClass` and `verticalSizeClass`. Remove the geometry resource here or use the width and height of `exactViewport()` for window breakpoints.");
+            }
             if exact_core_plan::visible_rows(plan, &resource).is_some() {
                 message.push_str(" Nothing there reports which rows of a list show (`visibleKeys`). To load more rows near the end, use `reachend` on the list.");
             }
@@ -1238,11 +1304,8 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             );
         }
     }
-    if app.id == crate::package::UNNAMED && crate::keeps(app, plan) {
-        report.refuse(
-            "Set app.id in app.json, so that what this app saves is its own.".into(),
-            None,
-        );
+    if let Err(message) = app.check_id(plan) {
+        report.refuse(message, None);
     }
     if !app.start.is_empty() {
         let found = match plan.router {
@@ -1268,10 +1331,6 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     let supported = |admission: Result<_, String>| {
         admission.and_then(|a| exact_core_plan::require_supported::<{ u32::MAX }>(&a))
     };
-    let fields = plan
-        .nodes
-        .iter()
-        .any(|n| n.node_type == NodeType::TextInput as u8);
     let drawn = |n: exact_plan::NodesRow| {
         [NodeType::Image as u8, NodeType::Svg as u8].contains(&n.node_type)
     };
@@ -1295,6 +1354,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         return Ok(Runner::Plain);
     }
     let links = exact_core_link::dynamic_desktop(StyleColumn::Neutral)
+        .with_windows_fields(true)
         .with_clipboard_writer(true)
         .with_surface_errors(cfg!(feature = "surfaces") && !plan.surfaces.is_empty());
     match supported(links.admit_selected::<true>(plan)) {

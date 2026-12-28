@@ -11,12 +11,12 @@ impl LayoutSeam {
         j: &mut TxnJournal,
     ) -> Result<(), CoreFault> {
         if let Some(p) = prev {
-            self.edit(p, j)?.next = next;
+            self.edit(p, j)?.next = CompactSlot::from_option(next);
         } else {
             self.edit(parent, j)?.first = CompactSlot::from_option(next);
         }
         if let Some(n) = next {
-            self.edit(n, j)?.prev = prev;
+            self.edit(n, j)?.prev = CompactSlot::from_option(prev);
         } else {
             self.edit(parent, j)?.last = CompactSlot::from_option(prev);
         }
@@ -35,7 +35,7 @@ impl LayoutSeam {
         if row.parent != Some(parent) || before == Some(id) {
             return Err(CoreFault::StaleBase);
         }
-        let (prev, next) = (row.prev, row.next);
+        let (prev, next) = (row.prev.get(), row.next.get());
         if next == before {
             return Ok(());
         }
@@ -47,7 +47,7 @@ impl LayoutSeam {
         let was_last = self.row(parent)?.last.get();
         self.link_neighbors(parent, prev, next, j)?;
         let left = match before {
-            Some(b) => self.row(b)?.prev,
+            Some(b) => self.row(b)?.prev.get(),
             None => self.row(parent)?.last.get(),
         };
         self.link_neighbors(parent, left, Some(id), j)?;
@@ -74,7 +74,7 @@ impl LayoutSeam {
             .and_then(|b| self.rows.get(b))
             .filter(|r| r.kind.is_top_layer() || r.kind == LayoutKind::Metadata)
         {
-            next = r.next;
+            next = r.next.get();
         }
         next
     }
@@ -106,10 +106,10 @@ impl LayoutSeam {
         let row = self.edit(c, j)?;
         row.inherit_next = CompactSlot::NONE;
         row.inherit_prev = CompactSlot::NONE;
-        let next = row.next;
+        let next = row.next.get();
         row.parent = None;
-        row.prev = None;
-        row.next = None;
+        row.prev = CompactSlot::NONE;
+        row.next = CompactSlot::NONE;
         let space = row.space;
         row.site.last(&mut row.state, false)?;
         if let Some(d) = driver.as_mut() {
@@ -127,7 +127,8 @@ impl LayoutSeam {
         let Some(row) = self.rows.get(id) else {
             return Ok(None);
         };
-        let (parent, prev, next, child) = (row.parent, row.prev, row.next, row.first.get());
+        let (parent, prev, next, child) =
+            (row.parent, row.prev.get(), row.next.get(), row.first.get());
         let (named, inherits) = {
             let style = row.style.get();
             if let Some(insets) = &mut self.insets {

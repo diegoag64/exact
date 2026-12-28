@@ -109,7 +109,7 @@ fn verify_reports_a_style_with_unknown_layout_as_incomplete() {
         .as_str()
         .unwrap()
         .contains("`break-inside` (app.contract:3)"));
-    assert_eq!(receipt["next"][0]["argv"], serde_json::json!(["exact", "check", "--strict"]));
+    assert_eq!(receipt["next"][0]["argv"], serde_json::json!(["exact", "test", "web"]));
     assert!(receipt["result"].get("claims").is_none());
 }
 

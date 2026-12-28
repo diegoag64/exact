@@ -169,6 +169,56 @@ fn seeded_handing_pixels_to_the_window_keeps_the_session_charge() {
     assert!(matches!(more(&cache), State::Ready(_)));
 }
 
+#[test]
+fn seeded_load_tells_the_size_of_each_source_and_not_of_its_box() {
+    let plan = contract::compile(
+        r#"component App:
+  state source = "assets/a.png"
+  state told = ""
+  action loaded(e: ImageLoadEvent):
+    told = `${told}${e.naturalWidth}x${e.naturalHeight}.`
+  action change:
+    source = "assets/b.png"
+  view:
+    column align-items="start":
+      image source width=10 height=10 load=loaded
+      image "symbol:star" width=10 height=10 load=loaded
+      button "Change" press=change testId="change"
+      text told testId="told"
+"#,
+    )
+    .unwrap();
+    let mut host: crate::Host =
+        crate::Host::boot_product(plan, "/", (), (), (360, 240), api::desktop_links()).unwrap();
+    let mut inputs = api::Images::default();
+    for (name, w, h) in [("assets/a.png", 40, 30), ("assets/b.png", 6, 90)] {
+        let mut bytes = Vec::new();
+        let mut writer = png::Encoder::new(&mut bytes, w, h).write_header().unwrap();
+        writer.write_image_data(&vec![0; (w * h) as usize]).unwrap();
+        writer.finish().unwrap();
+        inputs.files.insert(name.into(), bytes);
+    }
+    let mut cache = Cache::new(inputs, mpsc::channel().0);
+    for told in ["40x30.18x18.", "40x30.18x18.6x90."] {
+        // The second frame has nothing new to tell.
+        for _ in 0..2 {
+            host.frame().unwrap();
+            let rows = host.engine.image_and_vector_rows().unwrap().0;
+            cache.resolve(&(), host.snapshot(), &rows, 18.);
+            let star = rows.iter().find(|row| row.kind == 2).unwrap().node;
+            let drawings =
+                HashMap::from([(star, vector::Graphic::illustration(Default::default()))]);
+            let outcomes = cache.outcomes(host.snapshot(), &rows, &drawings, 18.);
+            deliver(&mut host.engine, outcomes).unwrap();
+            host.settle().unwrap();
+        }
+        host.frame().unwrap();
+        assert_eq!(host.text("told").as_deref(), Some(told));
+        host.press(host.find("change").unwrap()).unwrap();
+        host.settle().unwrap();
+    }
+}
+
 #[cfg(feature = "canvas-trial")]
 #[test]
 fn seeded_canvas_backings_keep_their_own_identity_and_pixels() {
@@ -232,7 +282,7 @@ fn seeded_equal_files_share_pixels_but_keep_their_sources() {
     };
     assert!(Arc::ptr_eq(pixels(0), pixels(1)));
     assert!(!Arc::ptr_eq(pixels(0), pixels(2)));
-    let changes = cache.outcomes(scene, &rows, &HashMap::new());
+    let changes = cache.outcomes(scene, &rows, &HashMap::new(), 16.);
     assert_eq!(changes.len(), 3);
     assert_eq!(sizes.len(), 3);
     for ((change, size), row) in changes.iter().zip(sizes).zip(&rows) {
@@ -787,6 +837,28 @@ fn seeded_a_window_reads_an_extension_in_any_case() {
     assert!(matches!(state, State::Ready(Asset::Illustration(..))));
 }
 
+#[test]
+fn seeded_an_svg_without_a_size_has_its_view_box_or_300_by_150() {
+    for (root, size) in [
+        ("", (300., 150.)),
+        (r#"viewBox="0 0 24 12""#, (24., 12.)),
+        (r#"width="40" viewBox="0 0 24 12""#, (40., 20.)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("assets")).unwrap();
+        let svg = format!(r##"<svg {root}><path d="M0 0H8V8Z" fill="#f00"/></svg>"##);
+        std::fs::write(dir.path().join("assets/a.svg"), svg).unwrap();
+        let plan = "component App:\n  view:\n    image \"assets/a.svg\"\n";
+        let app = api::describe(dir.path(), &contract::compile(plan).unwrap(), false).unwrap();
+        let mut cache = Cache::new(app.images, mpsc::channel().0);
+        cache.start(&(), "assets/a.svg", (8, 8), &mut None);
+        let State::Ready(image) = &cache.current["assets/a.svg"] else {
+            panic!("{root} is not ready");
+        };
+        assert_eq!(image.dimensions(), size, "{root}");
+    }
+}
+
 #[cfg(feature = "commands")]
 #[test]
 fn seeded_collection_files_ignore_retired_decodes_even_for_reused_handles() {
@@ -967,8 +1039,8 @@ source rows() -> Row[]:
   url "https://photos.example/rows"
 component App:
   state told = ""
-  action loaded:
-    told = `${told}loaded.`
+  action loaded(e: ImageLoadEvent):
+    told = `${told}${e.naturalWidth}x${e.naturalHeight}.`
   action failed(reason: string):
     told = `${told}${reason}.`
   view:
@@ -1000,7 +1072,8 @@ component App:
             let root = tempfile::tempdir().unwrap();
             std::fs::create_dir(root.path().join("assets")).unwrap();
             if let Some(bytes) = packed {
-                std::fs::write(root.path().join(source), bytes).unwrap();
+                let file = source.split('"').next().unwrap();
+                std::fs::write(root.path().join(file), bytes).unwrap();
             }
             let app = api::describe(root.path(), &plan, false).unwrap();
             let mut host: crate::Host =
@@ -1026,21 +1099,26 @@ component App:
             (photo, sizes.first().map(|s| (s.width, s.height)))
         }
 
-        fn arrive(&mut self) {
+        fn answer(&mut self) -> (String, u64, Loaded) {
             let limit = std::time::Duration::from_secs(20);
             let Ok(Action::Image(url, serial, image)) = self.events.recv_timeout(limit) else {
                 panic!("expected a picture")
             };
+            (url, serial, image)
+        }
+
+        fn arrive(&mut self) {
+            let (url, serial, image) = self.answer();
             self.cache.finish(url, serial, image);
         }
 
         fn told(&mut self) -> String {
             let scene = self.host.snapshot();
-            let outcomes = self.cache.outcomes(scene, &self.rows, &HashMap::new());
+            let outcomes = self.cache.outcomes(scene, &self.rows, &HashMap::new(), 16.);
             deliver(&mut self.host.engine, outcomes).unwrap();
             self.host.settle().unwrap();
             self.host.frame().unwrap();
-            self.host.text("told").unwrap()
+            self.host.text("told").unwrap_or_default()
         }
     }
 
@@ -1074,9 +1152,9 @@ component App:
         let photo = jpeg(4000, 3000);
         for (orientation, corners) in (1..).zip(TURNED) {
             let bytes = turned(&photo, orientation);
-            let natural = match orientation {
-                1..5 => (4000., 3000.),
-                _ => (3000., 4000.),
+            let (natural, said) = match orientation {
+                1..5 => ((4000., 3000.), "4000x3000."),
+                _ => ((3000., 4000.), "3000x4000."),
             };
             let mut web = Window::open(URL, vec![bytes.clone()], None);
             web.resolve();
@@ -1090,9 +1168,60 @@ component App:
                 {
                     assert!(near(got, corner), "{orientation}: {got:?} for {corner:?}");
                 }
-                assert_eq!(window.told(), "loaded.");
+                assert_eq!(window.told(), said, "{orientation}");
             }
         }
+    }
+
+    /// The stand-in is shown until the photo is here, or for good when it fails. Only the photo
+    /// has a size and runs a handler.
+    #[test]
+    fn seeded_a_stand_in_shows_until_the_photo_is_here() {
+        let (photo, small) = (jpeg(400, 300), jpeg(40, 30));
+        let small_url = "https://photos.example/small.jpg";
+        let page = format!("{URL}\" placeholder=\"{small_url}");
+        for loads in [true, false] {
+            let answer = if loads { photo.clone() } else { vec![0] };
+            let mut window = Window::open(&page, vec![answer, small.clone()], None);
+            window.resolve();
+            let mut answers = [window.answer(), window.answer()];
+            answers.sort_by_key(|(url, ..)| url == URL);
+            let [stand_in, own] = answers;
+            window.cache.finish(stand_in.0, stand_in.1, stand_in.2);
+            let (shown, size) = window.resolve();
+            assert_eq!((width(&shown), size), (40, None));
+            assert_eq!(window.told(), "");
+            window.cache.finish(own.0, own.1, own.2);
+            let (shown, size) = window.resolve();
+            if loads {
+                assert_eq!((width(&shown), size), (400, Some((400., 300.))));
+                assert_eq!(window.told(), "400x300.");
+                window.resolve();
+                assert!(!window.cache.current.contains_key(small_url));
+            } else {
+                assert_eq!((width(&shown), size), (40, None));
+                let told = window.told();
+                assert_ne!(told, "");
+                window.resolve();
+                assert_eq!(window.told(), told, "the failure is told once");
+            }
+        }
+    }
+
+    /// A photo that is here at once does not ask for its stand-in.
+    #[test]
+    fn seeded_a_photo_from_the_package_needs_no_stand_in() {
+        let page = "assets/a.png\" placeholder=\"https://photos.example/small.jpg";
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 4, 3);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255; 48]).unwrap();
+        writer.finish().unwrap();
+        let mut window = Window::open(page, vec![], Some(&png));
+        let (_, size) = window.resolve();
+        assert_eq!(size, Some((4., 3.)));
+        assert_eq!(window.cache.current.len(), 1);
     }
 
     #[test]
@@ -1132,7 +1261,7 @@ component App:
         painted(&large, &mut sources, (3000, 2250));
         assert!(window.events.try_recv().is_err(), "there is no more to get");
         assert_eq!(window.web.0.borrow().len(), 1);
-        assert_eq!(window.told(), "loaded.");
+        assert_eq!(window.told(), "4000x3000.");
     }
 
     #[test]
@@ -1212,7 +1341,7 @@ component App:
         );
         painted(&still, &mut sources, (1600, 1200));
         assert!(window.events.try_recv().is_err(), "it asks once");
-        assert_eq!(window.told(), "loaded.");
+        assert_eq!(window.told(), "4000x3000.");
     }
 
     #[test]

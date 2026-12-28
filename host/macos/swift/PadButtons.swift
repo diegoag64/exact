@@ -13,12 +13,30 @@ extension MacKeyChord {
 }
 
 @MainActor func hearPads(_ menus: MacMenuHost) {
-  let pads = PadKeys { [weak menus] name in
+  let pads = PadKeys(inactive: NSApplication.didResignActiveNotification, belongs: { _ in true }) {
+    [weak menus] name in
     guard let menus, let host = menus.host, let chord = MacKeyChord.parse(name),
       host.isWindowKey || macInputWindow(host)?.isKeyWindow == true
-    else { return }
-    _ = menus.dispatchShortcut(chord)
+    else { return nil }
+    var release: PadKeys.Release?
+    _ = menus.dispatchShortcut(chord) { node in
+      guard node.flags & (SceneFlag.fieldKey | SceneFlag.keyCapture) != 0 else { return false }
+      release = PadKeys.hold(name, host, node)
+      return true
+    }
+    return release
   }
   let key = unsafeBitCast(PadKeys.self, to: UnsafeRawPointer.self)
   objc_setAssociatedObject(menus, key, pads, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+}
+
+extension SessionView {
+  fileprivate func sendPadKey(_ id: UInt32, _ value: String) -> Bool {
+    guard let session, let snapshot, let node = snapshot.node(id) else { return false }
+    let target = ExactSceneTarget(
+      revision: snapshot.header.revision, node: id, generation: node.generation)
+    guard postAppNativeEvent(session, target, 6, value, snapshot) else { return false }
+    take()
+    return true
+  }
 }

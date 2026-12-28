@@ -95,12 +95,32 @@ internal fun ExactCanvasView.punchVideoShape(canvas: Canvas, node: SceneNode, wP
     }
 }
 
-/** The picture is requested at the size of the layout, so it is the same one wherever its box lies between the pixels. */
-internal fun ExactCanvasView.imageBitmap(node: SceneNode): Bitmap? {
+internal fun ExactCanvasView.drawImage(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
+    val ready = imageBitmap(node)
+    // A shared picture holds the image itself, never its stand-in or a part of the fade.
+    if (IMAGE_FADES && !canvas.isSharePicture) return drawFading(canvas, node, ready, wPx, hPx, hasRadius)
+    if (ready != null) {
+        drawPicture(canvas, ready, node, wPx, hPx, hasRadius)
+    } else canvas.missingShareContent(wPx, hPx)
+}
+
+/** Draws one picture of an image, by its `object-fit` or by the place it has in a shared element that moves. */
+internal fun ExactCanvasView.drawPicture(canvas: Canvas, picture: Bitmap, node: SceneNode, w: Float, h: Float, rounded: Boolean) {
+    if (SHARED_ELEMENTS && scene.shared.drawPicture(canvas, node, picture, w, h, density)) return
+    primitives.drawFittedBitmap(canvas, picture, node, w, h, rounded)
+}
+
+/**
+ * The picture is requested at the size of the layout, so it is the same one wherever its box lies between the pixels.
+ * One that is not for the host to draw is null once the uniform renderer has it.
+ */
+internal fun ExactCanvasView.imageBitmap(node: SceneNode, draws: Boolean = true): Bitmap? {
     val requestW = (scene.keyboardMotion.imageWidth(node) ?: node.width) * density
     val requestH = (scene.keyboardMotion.imageHeight(node) ?: node.height) * density
     val fit = if (IMAGE_BLUR) scene.imageFit(node, density) else node.objectFit
-    val ready = scene.pictureFor(node, requestW, requestH) { w, h -> images.getOrFetch(node.imageUrl, w, h, fit) }
+    val ready = scene.pictureFor(node, requestW, requestH) { w, h ->
+        if (UNIFORM && !draws) images.getUnlessGiven(node.imageUrl, w, h, fit) else images.getOrFetch(node.imageUrl, w, h, fit)
+    }
     val sharp = if (SHARED_ELEMENTS) scene.shared.picture(node, ready) else ready
     return if (IMAGE_BLUR) scene.shownImage(node, sharp) else sharp
 }
@@ -384,7 +404,9 @@ internal class CanvasPrimitives(
             val topY = padTop + (availH - size - spacing - textHeight) / 2f
             if (label.isNotEmpty()) {
                 val y = if (placement == 3) topY + size + spacing else topY
-                canvas.drawText(label, alignedX(textWidth), y - paint.ascent(), paint)
+                val x = alignedX(textWidth)
+                val baseline = y - paint.ascent()
+                canvas.drawInkedLine(face, x, baseline, textWidth, paint) { canvas.drawText(label, x, baseline, paint) }
             }
             if (symbol != null) {
                 val y = if (placement == 3) topY else topY + textHeight + spacing
@@ -407,7 +429,8 @@ internal class CanvasPrimitives(
             val midY = padTop + availH / 2f
             if (label.isNotEmpty()) {
                 val x = if (leading) left + size + spacing else left
-                canvas.drawText(label, x, midY - (paint.ascent() + paint.descent()) / 2f, paint)
+                val baseline = midY - (paint.ascent() + paint.descent()) / 2f
+                canvas.drawInkedLine(face, x, baseline, textWidth, paint) { canvas.drawText(label, x, baseline, paint) }
             }
             if (symbol != null) {
                 val x = if (leading) left else left + textWidth + spacing
@@ -717,9 +740,10 @@ internal class CanvasPrimitives(
             val text = node.text
             node.singleLineState = 2
             val grows = lineOf(node.lineHeight) == 0f && paint.growsFor(text, node.fontFamily)
-            if (text.indexOf('\n') < 0 && (!node.singleLine || text.indexOf('\r') < 0)) {
+            val oneLine = node.singleLine || node.maxLines == 1
+            if (text.indexOf('\n') < 0 && (!oneLine || text.indexOf('\r') < 0)) {
                 val tw = paint.measureText(text)
-                if (tw <= wPx || (!node.singleLine && tw <= wPx + 1.5f)) {
+                if (tw <= wPx || (!oneLine && tw <= wPx + 1.5f)) {
                     // The layout places a line that a glyph of another font makes higher.
                     node.singleLineState = if (grows) 3 else 1
                     node.singleLineWidthPx = tw
@@ -729,25 +753,27 @@ internal class CanvasPrimitives(
         return node.singleLineState == 1
     }
 
-    fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int) {
+    fun drawTextFast(canvas: Canvas, node: SceneNode, wPx: Float, fallbackInk: Int, scene: SceneState? = null) {
         val color = if (node.hasTextColor) node.textColor else fallbackInk
         if (node.singleLineState < 2) {
             val drawPaint = measurer.drawPaintFor(node, color)
             if (fitsLine(node, drawPaint, wPx)) {
-                canvas.drawText(node.text, lineLeft(node, wPx), leading(node, drawPaint) - drawPaint.ascent(), drawPaint)
+                val left = lineLeft(node, wPx)
+                val baseline = leading(node, drawPaint) - drawPaint.ascent()
+                scene.drawInk(node, canvas, drawPaint, density) {
+                    canvas.drawInkedLine(node, left, baseline, node.singleLineWidthPx, drawPaint) {
+                        canvas.drawText(node.text, left, baseline, drawPaint)
+                    }
+                }
                 return
             }
         }
         val layout = obtainLayout(node, wPx, color) { node.text }
         val shiftPx = textLeading(node, layout)
-        if (shiftPx != 0f) {
-            val save = canvas.save()
-            canvas.translate(0f, shiftPx)
-            layout.draw(canvas)
-            canvas.restoreToCount(save)
-            return
-        }
-        layout.draw(canvas)
+        val save = if (shiftPx != 0f) canvas.save() else -1
+        if (save >= 0) canvas.translate(0f, shiftPx)
+        scene.drawInk(node, canvas, layout.paint, density) { layout.drawInked(canvas) }
+        if (save >= 0) canvas.restoreToCount(save)
     }
 
     /** The lines that [drawTextFast] shows. [at] receives where they begin in the box of the text. */
@@ -798,7 +824,8 @@ internal class CanvasPrimitives(
             else -> Layout.Alignment.ALIGN_NORMAL
         }
         val source = content()
-        val text = if (source is String) node.layoutText(source) else source
+        val plain = if (source is String) node.layoutText(source) else source
+        val text = node.inked(plain)
         if (INLINE_CONTROLS) drawPaint.density = density
         // Without an ellipsis, setMaxLines still wraps. Give nowrap text its natural width and clip the ink.
         val lineWidth = if (node.cutsLine) {
@@ -806,10 +833,11 @@ internal class CanvasPrimitives(
             maxOf(widthInt, ceil(node.singleLineWidthPx).toInt())
         } else if (node.singleLineState == 3) maxOf(widthInt, ceil(node.singleLineWidthPx).toInt()) else widthInt
         val line = lineOf(node.lineHeight)
-        val grows = FONT_LINES && line == 0f && text is String && drawPaint.tallGlyphs(text, 0, text.length) != null
+        val grows = FONT_LINES && line == 0f && plain is String && drawPaint.tallGlyphs(plain, 0, plain.length) != null
         val layout = measurer.layout(
-            text, drawPaint, lineWidth, if (text is String && !grows) drawnLine(node, drawPaint) else line, node.maxLines, align, node.ellipsize,
+            text, drawPaint, lineWidth, if (plain is String && !grows) drawnLine(node, drawPaint) else line, node.maxLines, align, node.ellipsize,
             if (node.cutsMiddle) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END, lineRoom(node.lineHeight),
+            wraps = !node.singleLine,
         )
         node.cachedLayout = layout
         node.cachedLayoutWidthPx = widthInt

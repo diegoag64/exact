@@ -84,6 +84,34 @@ impl Workspace {
         })
     }
 
+    /// The package `name` in `root` and its path dependencies, which `-p` also selects.
+    fn reached(name: String, root: &Path) -> Result<Workspace, String> {
+        fn collect(root: &Path, table: &toml::Table, packages: &mut BTreeMap<String, PathBuf>) {
+            for (key, value) in table {
+                let Some(value) = value.as_table() else {
+                    continue;
+                };
+                if !key.ends_with("dependencies") {
+                    collect(root, value, packages);
+                    continue;
+                }
+                let paths = value.values().filter_map(|d| d.get("path")?.as_str());
+                for dir in paths.map(|path| root.join(path)) {
+                    if let Some(name) = package_name(&dir) {
+                        packages.insert(name, dir);
+                    }
+                }
+            }
+        }
+        let mut packages = BTreeMap::from([(name, root.to_path_buf())]);
+        collect(root, &discover::manifest(root)?, &mut packages);
+        Ok(Workspace {
+            root: root.to_path_buf(),
+            packages,
+            targets: RefCell::default(),
+        })
+    }
+
     pub fn package(&self, name: &str) -> Option<&Path> {
         self.packages.get(name).map(PathBuf::as_path)
     }
@@ -207,7 +235,11 @@ impl Workspace {
             let path = self.root.join(path);
             let dir = path.parent().unwrap_or(&path);
             if let Some(name) = package_name(dir) {
-                c.packages.push((name, dir.to_path_buf()));
+                if packages.is_empty() {
+                    c.packages.push((name, dir.to_path_buf()));
+                } else {
+                    workspace = Some(Self::reached(name, dir)?);
+                }
             } else {
                 workspace = Some(Self::read(dir).map_err(|why| {
                     format!(

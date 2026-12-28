@@ -3,9 +3,11 @@ use exact_gpu_device::*;
 use exact_gpu_manifest::*;
 
 #[test]
-fn seeded_override_constant_is_refused() {
-    let e=shader_key("override radius: f32 = 2.; @vertex fn v() -> @builtin(position) vec4f { return vec4f(radius); }").unwrap_err();
-    assert!(e.contains("override") && e.contains("radius"), "{e}");
+fn shader_key_requires_a_value_for_each_reachable_override() {
+    let source = "override radius: f32 = 2.; @vertex fn v() -> @builtin(position) vec4f { return vec4f(radius); }";
+    assert_eq!(shader_key(source).unwrap(), shader_text_key(source));
+    let e = shader_key(&source.replace(" = 2.", "")).unwrap_err();
+    assert!(e.contains("Missing value") && e.contains("radius"), "{e}");
 }
 
 #[test]

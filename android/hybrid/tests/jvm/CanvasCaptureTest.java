@@ -147,6 +147,29 @@ final class CanvasCaptureTest {
         same(true, answers.isEmpty(), "no late answer");
     }
 
+    private void share() {
+        // A share includes the target's paint, unlike a canvas capture. Its origin is local.
+        view.setSizeForTest(200, 80);
+        var whole = SharePicturesKt.sharePicture(view, ink, 200 * 100);
+        same(GREY, whole.getPixel(0, 0), "the card's own background");
+        same(RED, whole.getPixel(20, 40), "the line on the card");
+        var child = SharePicturesKt.sharePicture(view, line, 640);
+        same(160, child.getWidth(), "only the line");
+        same(4, child.getHeight(), "only the line");
+        same(RED, child.getPixel(0, 0), "no surrounding grey");
+        for (var reason : List.of("covered", "offscreen", "unpainted", "too large")) {
+            ink.setFlags(reason.equals("covered") ? FLAG_COVERED : 0);
+            line.setY(reason.equals("offscreen") ? 44 : 20);
+            line.setKind(reason.equals("unpainted") ? KIND_VIDEO : KIND_BOX);
+            try {
+                SharePicturesKt.sharePicture(view, line, reason.equals("too large") ? 639 : 640);
+                throw new AssertionError("shared a picture that was " + reason);
+            } catch (IllegalStateException expected) {
+                // Refuse the picture before the host can offer the share.
+            }
+        }
+    }
+
     private void saves() throws Exception {
         ink.setOpacity(0.4f);
         var whole = "app:/tmp/a/whole.png";
@@ -208,6 +231,7 @@ final class CanvasCaptureTest {
             var tmp = "app:/tmp/part.png";
             same(List.of("1 7 200\n100\n\n\n" + tmp), root.run(new Request(tmp)), "root grant");
             root.captures.close();
+            test.share();
             test.refusedScene();
             test.saves();
             test.teardown();

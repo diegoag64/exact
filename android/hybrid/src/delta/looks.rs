@@ -13,6 +13,42 @@ impl Session {
             .unwrap_or(0)
     }
 
+    /// The shadows of a box and its text, its border pattern and the blur of its picture.
+    pub(super) fn encode_box_paint(
+        &self,
+        buf: &mut Vec<u8>,
+        id: u32,
+        shade: impl Fn(u32, u32) -> u32,
+    ) {
+        #[cfg(any(feature = "box-shadows", not(target_os = "android")))]
+        if let Some((_, wire)) = self.snapshot.row::<exact_scene::BoxShadow>(id) {
+            let layers = exact_scene::shadow::decode_base64_wire(wire).expect("scene shadow");
+            for layer in layers.iter().filter(|layer| !layer.drop || layer.glyph) {
+                let rgba = shade(layer.light_rgba, layer.dark_rgba);
+                // The scene stores sigma for glyphs. Canvas layers share the CSS blur length.
+                let (tag, blur) = if layer.glyph {
+                    (0x82, 2.0 * layer.blur)
+                } else {
+                    (0x80 | u8::from(layer.inset), layer.blur)
+                };
+                buf.push(tag);
+                push_floats(buf, [layer.offset_x, layer.offset_y, blur, layer.spread]);
+                push_u32(buf, rgba_to_argb(rgba));
+            }
+        }
+        #[cfg(any(feature = "border-patterns", not(target_os = "android")))]
+        if let Some((border, _)) = self.snapshot.row::<exact_scene::BorderPattern>(id) {
+            buf.push(0x21);
+            push_u32(buf, border.styles);
+        }
+        #[cfg(any(feature = "image-blur", not(target_os = "android")))]
+        if let Some((blur, _)) = self.snapshot.row::<exact_scene::ForegroundBlur>(id) {
+            buf.push(0x22);
+            push_floats(buf, [blur.radius]);
+        }
+        let _ = (buf, id, shade);
+    }
+
     pub(super) fn encode_looks(&self, buf: &mut Vec<u8>, id: u32, dark: bool) {
         #[cfg(any(feature = "press", not(target_os = "android")))]
         self.encode_press(buf, id, dark);

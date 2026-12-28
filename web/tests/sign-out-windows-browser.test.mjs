@@ -1110,8 +1110,12 @@ component App:
     await heading(page, 'login');
     expect(await stored()).not.toContain('first');
     resolve();
-    for (const window of [page, other]) await says(window, 'News late');
+    await says(page, 'News late');
+    // The other window dropped its request and asked again. The server may not know of the sign-out
+    // yet, so that answer is not stored either. A guard asks for its own source.
+    await says(other, 'News next');
     expect(await stored()).not.toContain('late');
+    if (!guarded) expect(await stored()).toEqual([]);
 
     // A sign-in asks for the next person's answer in the action that resets.
     await press(page, 'Enter');

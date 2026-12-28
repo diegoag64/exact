@@ -16,10 +16,13 @@ pub(in crate::desktop) mod tests;
 
 const MIB: usize = 1024 * 1024;
 const MAX_BYTES: usize = 512 * MIB;
-const MAX_FILES: usize = 512;
+// One folder may hold as many, and it needs no more than its entries: the bytes have a limit of
+// their own.
+const MAX_FILES: usize = 10_000;
 const MAX_BATCH: usize = 64;
 const FULL: &str = "File limit reached. Choose fewer or smaller files or reopen the window.";
 const UNREADABLE: &str = "Could not read the selection. Choose local files you can open.";
+const TOO_MANY: &str = "The folder holds more than 10,000 files. Choose a smaller one.";
 const NO_SPACE: &str = "Could not copy the selection. Check available disk space.";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -143,14 +146,145 @@ fn regular(path: &Path) -> Result<File> {
     File::open(format!("/proc/self/fd/{}", pin.as_raw_fd())).map_err(|_| UNREADABLE)
 }
 
-fn copy(
-    paths: Vec<PathBuf>,
-    mut reservation: Reservation,
-    cancel: &gio::Cancellable,
-) -> Result<Batch> {
+fn copy(paths: Vec<PathBuf>, held: Reservation, cancel: &gio::Cancellable) -> Result<Batch> {
     if paths.is_empty() || paths.len() > MAX_BATCH {
         return Err("Choose between one and 64 files.");
     }
+    let named = paths.into_iter().map(|path| {
+        let name = path.file_name().and_then(|s| s.to_str());
+        let name = name.ok_or(UNREADABLE)?.to_owned();
+        Ok((path, name))
+    });
+    copy_named(named.collect::<Result<_>>()?, false, held, cancel)
+}
+
+/// The entries of an `accept` list that name a kind of file. The others reach the log.
+fn kinds(accept: &str) -> Vec<&str> {
+    let tokens = accept.split(',').map(str::trim).filter(|t| !t.is_empty());
+    tokens
+        .filter(|token| {
+            let read = exact_schema::control::file_filter(token);
+            if !read {
+                eprintln!("A file input ignores `{token}` in `accept`.");
+            }
+            read
+        })
+        .collect()
+}
+
+fn accepts(kinds: &[&str], name: &str) -> bool {
+    if kinds.is_empty() {
+        return true;
+    }
+    let (content, _) = gio::content_type_guess(Some(name), None::<&[u8]>);
+    kinds.iter().any(|kind| {
+        if kind.starts_with('.') {
+            return name.to_lowercase().ends_with(&kind.to_lowercase());
+        }
+        *kind == "*/*" || gio::content_type_is_mime_type(&content, &kind.to_lowercase())
+    })
+}
+
+/// The files that `accept` takes at any depth, each with its path from the folder that the person
+/// chose, in the order of the paths. A link is no part of the folder. As in a browser, neither is a
+/// folder inside it that nobody may read, nor a name that is not text. `/` has no name to begin the
+/// paths with, so it is refused.
+fn folder(root: &Path, accept: &str, cancel: &gio::Cancellable) -> Result<Vec<(PathBuf, String)>> {
+    let name = root.file_name().and_then(|n| n.to_str());
+    let kinds = kinds(accept);
+    let mut files = Vec::new();
+    let mut open = vec![(root.to_owned(), name.ok_or(UNREADABLE)?.to_owned())];
+    while let Some((folder, parent)) = open.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(_) if folder == root => return Err(UNREADABLE),
+            Err(why) => {
+                eprintln!("A file input leaves out the folder `{parent}`: {why}");
+                continue;
+            }
+        };
+        for entry in entries {
+            if cancel.is_cancelled() {
+                return Err(UNREADABLE);
+            }
+            let (kind, entry) = match entry.and_then(|entry| Ok((entry.file_type()?, entry))) {
+                Ok(read) => read,
+                Err(why) => {
+                    eprintln!("A file input leaves out an entry of `{parent}`: {why}");
+                    continue;
+                }
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                eprintln!("A file input leaves out {name:?} in `{parent}`: its name is not UTF-8.");
+                continue;
+            };
+            let place = (entry.path(), format!("{parent}/{name}"));
+            if kind.is_dir() {
+                open.push(place);
+            } else if kind.is_file() && accepts(&kinds, name) {
+                files.push(place);
+                if files.len() > MAX_FILES {
+                    return Err(TOO_MANY);
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(files)
+}
+
+fn copy_folder(
+    root: &Path,
+    accept: &str,
+    held: Reservation,
+    cancel: &gio::Cancellable,
+) -> Result<Batch> {
+    let batch = copy_named(folder(root, accept, cancel)?, true, held, cancel)?;
+    let summary = match root.file_name().and_then(|n| n.to_str()) {
+        Some(name) => name.to_owned(),
+        None => batch.summary,
+    };
+    Ok(Batch { summary, ..batch })
+}
+
+/// Appends the file at `path` to the copies, and returns its MIME type.
+fn append(
+    copies: &mut File,
+    (path, name): (&Path, &str),
+    buf: &mut [u8],
+    reservation: &mut Reservation,
+    cancel: &gio::Cancellable,
+) -> Result<String> {
+    let mut source = regular(path)?;
+    let mut mime = None;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(UNREADABLE);
+        }
+        let n = source.read(buf).map_err(|_| UNREADABLE)?;
+        reservation.charge(0, n)?;
+        mime.get_or_insert_with(|| {
+            let (kind, _) = gio::content_type_guess(Some(name), &buf[..n]);
+            gio::content_type_get_mime_type(&kind)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "application/octet-stream".into())
+        });
+        if n == 0 {
+            return Ok(mime.unwrap());
+        }
+        copies.write_all(&buf[..n]).map_err(|_| NO_SPACE)?;
+    }
+}
+
+/// Copies each file under the name that the app gets for it. With `skips`, a file that cannot be
+/// read is left out. Without, it ends the import.
+fn copy_named(
+    paths: Vec<(PathBuf, String)>,
+    skips: bool,
+    mut reservation: Reservation,
+    cancel: &gio::Cancellable,
+) -> Result<Batch> {
     reservation.charge(paths.len(), 0)?;
     let folder = glib::user_cache_dir();
     std::fs::create_dir_all(&folder).map_err(|_| NO_SPACE)?;
@@ -159,37 +293,23 @@ fn copy(
     let mut records = Vec::new();
     let mut fields = Vec::new();
     let mut buf = vec![0; 64 * 1024];
-    for (index, path) in paths.iter().enumerate() {
+    for (index, (path, name)) in paths.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(UNREADABLE);
         }
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or(UNREADABLE)?;
-        let mut source = regular(path)?;
+        // What was read of a file that is left out stays between the others, and no copy holds it.
         let offset = reservation.used.bytes;
-        let mut mime = None;
-        loop {
-            if cancel.is_cancelled() {
-                return Err(UNREADABLE);
+        let source = (path.as_path(), name.as_str());
+        let mime = match append(&mut file, source, &mut buf, &mut reservation, cancel) {
+            Err(UNREADABLE) if skips && !cancel.is_cancelled() => {
+                eprintln!("A file input leaves out `{name}`, which cannot be read.");
+                continue;
             }
-            let n = source.read(&mut buf).map_err(|_| UNREADABLE)?;
-            reservation.charge(0, n)?;
-            mime.get_or_insert_with(|| {
-                let (kind, _) = gio::content_type_guess(Some(name), &buf[..n]);
-                gio::content_type_get_mime_type(&kind)
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "application/octet-stream".into())
-            });
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n]).map_err(|_| NO_SPACE)?;
-        }
+            mime => mime?,
+        };
         let size = reservation.used.bytes - offset;
         let id = format!("app:/tmp/picked/{key}/{index}");
-        fields.extend([id.clone(), name.to_owned(), mime.unwrap(), size.to_string()]);
+        fields.extend([id.clone(), name.clone(), mime, size.to_string()]);
         records.push((id, offset as u64, size));
     }
     let summary = if records.len() == 1 {
@@ -216,7 +336,11 @@ fn copy(
         .collect();
     Ok(Batch {
         entries,
-        wire: fields.join("\0"),
+        // A folder can hold nothing that the input takes. An empty list is a NUL alone.
+        wire: match fields.as_slice() {
+            [] => "\0".into(),
+            fields => fields.join("\0"),
+        },
         summary,
     })
 }
@@ -224,6 +348,8 @@ fn copy(
 enum Step {
     /// What the dialog answered.
     Read(Result<Vec<PathBuf>>),
+    /// The folder that the person chose, and the input's `accept`.
+    Folder(PathBuf, String),
     Done(Result<Batch>, Arc<Reader>),
     /// The person closed the dialog without a choice.
     Dismissed,
@@ -249,7 +375,12 @@ fn fail(
     reply: Reply,
     why: &'static str,
 ) -> std::result::Result<bool, String> {
-    let heard = host.pick_files(target, Some(""))?;
+    let reason = if why == TOO_MANY {
+        exact_core_engine::forms::TOO_MANY_FILES
+    } else {
+        ""
+    };
+    let heard = host.pick_files(target, Some(reason))?;
     let _ = reply.send(if heard { Ok(None) } else { Err(why) });
     Ok(heard)
 }
@@ -302,11 +433,8 @@ impl Store {
                 let _ = reply.send(Ok(None));
                 return host.pick_files(target, None);
             }
-            Step::Read(chosen) => {
-                let paths = match chosen {
-                    Ok(paths) => paths,
-                    Err(why) => return fail(host, target, reply, why),
-                };
+            Step::Read(Err(why)) => return fail(host, target, reply, why),
+            step @ (Step::Read(Ok(_)) | Step::Folder(..)) => {
                 if self.reading.upgrade().is_some() {
                     let _ = reply.send(Err("Wait for the previous import to finish."));
                     return Ok(false);
@@ -327,7 +455,13 @@ impl Store {
                 };
                 let tx = tx.clone();
                 let _ = thread::Builder::new().spawn(move || {
-                    let result = copy(paths, reservation, &cancel);
+                    let result = match step {
+                        Step::Folder(root, accept) => {
+                            copy_folder(&root, &accept, reservation, &cancel)
+                        }
+                        Step::Read(Ok(paths)) => copy(paths, reservation, &cancel),
+                        _ => Err(UNREADABLE),
+                    };
                     let step = Step::Done(result, busy);
                     let _ = tx.send(Action::Files(Box::new(Request {
                         target,
@@ -379,8 +513,11 @@ enum Phase {
     Stopping,
 }
 
+/// The dialog of one file input. An input that the page does not show has no button.
+#[derive(Default)]
 pub(super) struct Chooser {
     button: glib::WeakRef<Button>,
+    parent: glib::WeakRef<Window>,
     name: RefCell<String>,
     options: RefCell<Option<FileInput>>,
     selected: RefCell<String>,
@@ -392,19 +529,23 @@ impl Chooser {
     pub(super) fn new(button: &Button) -> Self {
         Self {
             button: button.downgrade(),
-            name: Default::default(),
-            options: Default::default(),
-            selected: Default::default(),
-            active: Default::default(),
-            phase: Default::default(),
+            ..Default::default()
         }
+    }
+
+    /// Whether its dialog is open or its import runs.
+    pub(super) fn busy(&self) -> bool {
+        self.active.borrow().is_some()
     }
 
     /// `options` count for the next dialog. An open one keeps its own.
     pub(super) fn update(&self, name: &str, options: &FileInput) {
         self.options.replace(Some(options.clone()));
-        self.name
-            .replace(if name.is_empty() { "Choose file" } else { name }.to_owned());
+        self.name.replace(match (name, options.folder) {
+            ("", true) => "Choose folder".into(),
+            ("", false) => "Choose file".into(),
+            (name, _) => name.to_owned(),
+        });
         self.caption();
     }
 
@@ -414,7 +555,7 @@ impl Chooser {
         };
         let name = self.name.borrow();
         let selected = self.selected.borrow();
-        let busy = self.active.borrow().is_some();
+        let busy = self.busy();
         let caption = if busy {
             "Cancel selection"
         } else if selected.is_empty() {
@@ -456,12 +597,7 @@ impl Chooser {
         }
         self.caption();
         if let Err(message) = result {
-            if let Some(window) = self
-                .button
-                .upgrade()
-                .and_then(|b| b.root())
-                .and_downcast::<Window>()
-            {
+            if let Some(window) = self.parent.upgrade() {
                 gtk4::AlertDialog::builder()
                     .message(message)
                     .build()
@@ -480,7 +616,7 @@ impl Chooser {
         step: Step,
     ) {
         let (reply, answer) = futures_channel::oneshot::channel();
-        let import = matches!(step, Step::Read(_));
+        let import = matches!(step, Step::Read(_) | Step::Folder(..));
         let job = Request {
             target,
             field,
@@ -528,14 +664,17 @@ impl Chooser {
         let Some(options) = self.options.borrow().clone() else {
             return;
         };
-        let dialog = dialog(&options.accept, &self.name.borrow());
+        self.parent.set(Some(parent));
+        // GTK shows a folder's files whole, so the walk filters them.
+        let accept = if options.folder { "" } else { &options.accept };
+        let dialog = dialog(accept, &self.name.borrow());
         let cancel = gio::Cancellable::new();
         self.active.replace(Some(cancel.clone()));
         self.phase.set(Phase::Choosing);
         self.caption();
         let owner = self.clone();
         let token = cancel.clone();
-        let selected = move |selection: std::result::Result<Result<Vec<PathBuf>>, glib::Error>| {
+        let selected = move |selection: std::result::Result<Step, glib::Error>| {
             if token.is_cancelled() {
                 return;
             }
@@ -548,33 +687,40 @@ impl Chooser {
                     owner.ask(&tx, target, field, token, Step::Dismissed);
                     return;
                 }
-                Err(_) => Err(UNREADABLE),
+                Err(_) => Step::Read(Err(UNREADABLE)),
                 Ok(chosen) => chosen,
             };
             owner.phase.set(Phase::Importing);
-            owner.ask(&tx, target, field, token, Step::Read(chosen));
+            owner.ask(&tx, target, field, token, chosen);
         };
         let stop = gio::Cancellable::new();
-        if options.multiple {
+        if options.folder {
+            dialog.select_folder(Some(parent), Some(&stop), move |answer| {
+                selected(answer.map(|folder| match folder.path() {
+                    Some(path) => Step::Folder(path, options.accept),
+                    None => Step::Read(Err(UNREADABLE)),
+                }));
+            });
+        } else if options.multiple {
             dialog.open_multiple(Some(parent), Some(&stop), move |answer| {
                 selected(answer.map(|files| {
                     if files.n_items() as usize > MAX_BATCH {
-                        return Err("Choose at most 64 files.");
+                        return Step::Read(Err("Choose at most 64 files."));
                     }
-                    (0..files.n_items())
-                        .map(|i| {
-                            files
-                                .item(i)
-                                .and_downcast::<gio::File>()
-                                .and_then(|f| f.path())
-                                .ok_or(UNREADABLE)
-                        })
-                        .collect()
+                    let paths = (0..files.n_items()).map(|i| {
+                        files
+                            .item(i)
+                            .and_downcast::<gio::File>()
+                            .and_then(|f| f.path())
+                            .ok_or(UNREADABLE)
+                    });
+                    Step::Read(paths.collect())
                 }));
             });
         } else {
             dialog.open(Some(parent), Some(&stop), move |answer| {
-                selected(answer.map(|f| f.path().map(|p| vec![p]).ok_or(UNREADABLE)));
+                let path = |f: gio::File| f.path().map(|p| vec![p]).ok_or(UNREADABLE);
+                selected(answer.map(|f| Step::Read(path(f))));
             });
         }
         // GTK asks the display to name the parent, and when it handles the answer it uses the
@@ -590,17 +736,67 @@ impl Chooser {
     }
 }
 
+/// A file input that the page does not show, once a `showPicker` has named it.
+pub(in crate::desktop) struct Unshown {
+    pub target: Target,
+    pub field: Arc<Picker>,
+    pub options: FileInput,
+    pub name: String,
+    /// An action asks for its dialog now.
+    pub opens: bool,
+}
+
+/// The one dialog that a window opens for its unshown inputs.
+#[derive(Default)]
+pub(in crate::desktop) struct UnshownDialog(Option<Box<(Rc<Chooser>, Arc<Picker>)>>);
+
+impl UnshownDialog {
+    /// `inputs` are those that can still take files. The dialog of another one closes.
+    pub(in crate::desktop) fn follow(
+        &mut self,
+        parent: &Window,
+        inputs: Vec<Unshown>,
+        tx: &Sender<Action>,
+    ) {
+        if let Some((chooser, field)) = self.0.as_deref() {
+            if !inputs.iter().any(|input| Arc::ptr_eq(&input.field, field)) {
+                chooser.cancel();
+            }
+        }
+        let Some(input) = inputs.into_iter().find(|input| input.opens) else {
+            return;
+        };
+        let (chooser, field) = &mut **self.0.get_or_insert_with(|| {
+            let chooser = Rc::<Chooser>::default();
+            let owner = Rc::downgrade(&chooser);
+            parent.connect_unmap(move |_| {
+                if let Some(chooser) = owner.upgrade() {
+                    chooser.cancel();
+                }
+            });
+            Box::new((chooser, input.field.clone()))
+        });
+        if chooser.busy() || !parent.is_mapped() {
+            return;
+        }
+        *field = input.field.clone();
+        chooser.update(&input.name, &input.options);
+        chooser.open(parent, input.field, input.target, tx.clone());
+    }
+}
+
 fn dialog(accept: &str, name: &str) -> gtk4::FileDialog {
     let dialog = gtk4::FileDialog::builder().modal(true).title(name).build();
-    if !accept.is_empty() {
+    let kinds = kinds(accept);
+    if !kinds.is_empty() {
         let preferred = gtk4::FileFilter::new();
         preferred.set_name(Some(accept));
-        for token in accept.split(',').map(str::trim) {
+        for token in kinds {
             if let Some(ext) = token.strip_prefix('.') {
                 preferred.add_suffix(ext);
             } else if token == "*/*" {
                 preferred.add_pattern("*");
-            } else if token.contains('/') {
+            } else {
                 preferred.add_mime_type(token);
             }
         }

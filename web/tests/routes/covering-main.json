@@ -30,10 +30,10 @@
       }
     },
     "script": [
-      57654,
-      15871
+      58634,
+      16334
     ],
-    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (9 Brotli bytes), an element that leaves stays until its whole patch is written (161), and a page opened at an address with a query does not mix two pages (56)."
+    "reason": "The release page replays edits to Search in order with presses on Fetch and Cancel fetch. The router keeps declared query parameters and ignores unrelated ones on incoming links."
   },
   "stack-2 release /detail/a/more": {
     "style": {
@@ -76,10 +76,10 @@
       }
     },
     "script": [
-      61355,
-      16619
+      62335,
+      17080
     ],
-    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (15 Brotli bytes), an element that leaves stays until its whole patch is written (138), and a page opened at an address with a query does not mix two pages (51)."
+    "reason": "The release page replays edits to Search in order with presses on Fetch and Cancel fetch. The router keeps declared query parameters and ignores unrelated ones on incoming links."
   },
   "stack-0 development /detail/a/more": {
     "style": {
@@ -112,10 +112,10 @@
       }
     },
     "script": [
-      62865,
-      17265
+      62905,
+      17282
     ],
-    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (14 Brotli bytes), an element that leaves stays until its whole patch is written (154), and a page opened at an address with a query does not mix two pages (16). A development page also stops a list evaluation at the limit of the other hosts (432); a release page does not carry it. The measurement excludes the development host."
+    "reason": "The measurement excludes the development host. The router keeps declared query parameters and ignores unrelated ones on incoming links."
   },
   "stack-2 development /detail/a/more": {
     "style": {
@@ -158,10 +158,10 @@
       }
     },
     "script": [
-      66410,
-      17983
+      66450,
+      18018
     ],
-    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (24 Brotli bytes), an element that leaves stays until its whole patch is written (141), and a page opened at an address with a query does not mix two pages (25). A development page also stops a list evaluation at the limit of the other hosts (438); a release page does not carry it. The measurement excludes the development host."
+    "reason": "The measurement excludes the development host. The router keeps declared query parameters and ignores unrelated ones on incoming links."
   },
   "awaited release /detail/a/more": {
     "cold": {

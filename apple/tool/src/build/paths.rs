@@ -50,10 +50,11 @@ pub(super) fn sdk_version(sdk: &str) -> Result<(u32, u32)> {
 }
 
 /// Swift files that name declarations of iOS 27, with the first SDK that has them.
-const SDK_SOURCES: [(&str, (u32, u32)); 5] = [
+const SDK_SOURCES: [(&str, (u32, u32)); 6] = [
     ("fold/BarGuide", (27, 2)),
     ("panes/ReservedRegions", (27, 1)),
     ("panes/TabSidebar", (27, 0)),
+    ("resource-usage/ResourceUsage", (27, 0)),
     ("swift/ControllerBar", (27, 1)),
     ("tool/tests/navigation/WalkBars", (27, 1)),
 ];

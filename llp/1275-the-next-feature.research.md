@@ -19,4 +19,4 @@ Compare those eight additions with [the build](1275.000-android-plan-answers.pla
 
 In [the compiler](1275.002-checks-on-plan-rows.plan.md), eight checks in two groups each have one registration. A new rule like the Android drag check takes one call. Five checks still appear in both callers to keep the two orders visible.
 
-The four remaining Android defect probes still choose their own compiler inputs. The code that each changes is present at the measured revision. Replacing those builders would cost a second release build per test. The last trial exceeded the estimate for the entire test (LLP 1274.001). Leave them separate until a faster trial preserves the specific failure on a device.
+The focus, control-update and bidirectional-text probes still choose their own compiler inputs. LLP 1274.001 gives the builder that the other probes share and the cost of its second release build.

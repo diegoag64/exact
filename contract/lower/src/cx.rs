@@ -91,8 +91,8 @@ pub struct LowerCapture {
     pub reads: Option<LowerReads>,
     /// The task of each `timer_delays` row of the plan, in order.
     pub delays: Vec<contract_syntax::Task>,
-    /// The calls that include each image and dialog that has no name.
-    pub unnamed_calls: BTreeMap<Span, Vec<Span>>,
+    /// The calls that include each image and dialog that has no name, by its span and message.
+    pub unnamed_calls: BTreeMap<(Span, String), Vec<Span>>,
 }
 
 /// Inputs read during lowering, after source and manifest loading.
@@ -163,7 +163,7 @@ pub(crate) struct LowerCx {
     pub reserved_routes: Option<exact_route::Table>,
     /// The alerts whose first text is their name on this target.
     pub titled_alerts: std::collections::BTreeSet<Span>,
-    pub unnamed_calls: BTreeMap<Span, Vec<Span>>,
+    pub unnamed_calls: BTreeMap<(Span, String), Vec<Span>>,
     pub style_cache: std::cell::RefCell<StyleValidationCache>,
     /// Resolved icons for this design, and the targets the app ships.
     pub icons: Vec<ResolvedIcon>,
@@ -190,10 +190,10 @@ pub(crate) struct LowerCx {
     pub scale_declared: Vec<String>,
     /// Source ids of merged package designs, indexed by band.
     pub package_sources: Vec<u32>,
-    /// White's lowest contrast over `AccentColor`, and whether it falls in dark mode.
-    pub accent_ink: Option<(f64, bool)>,
-    /// `AccentColor`'s lowest contrast as a link's text, and whether it falls in dark mode.
-    pub accent_text: Option<(f64, bool)>,
+    /// White's lowest contrast over `AccentColor`.
+    pub accent_ink: Option<forma::AccentContrast>,
+    /// `AccentColor`'s lowest contrast as a link's text.
+    pub accent_text: Option<forma::AccentContrast>,
     /// The first link whose text takes the link role's colour.
     pub accent_link: Option<Span>,
     /// Design snapshot for lazy `var()` token checking on carried props.
@@ -359,6 +359,9 @@ impl StyleValidationCache {
             StyleValue::Number(n) => {
                 let key = (row, n.to_bits());
                 if !self.numbers.contains(&key) {
+                    #[cfg(test)]
+                    STYLE_PROBES.set(STYLE_PROBES.get() + 1);
+
                     probe.set_dynamic(row, value)?;
                     check_extent(row, &n.to_string())?;
                     self.numbers.insert(key);
@@ -376,4 +379,9 @@ impl StyleValidationCache {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static STYLE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

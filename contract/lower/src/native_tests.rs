@@ -42,6 +42,7 @@ fn a_text_or_control_row_on_a_module_tag_is_refused_by_name() {
         "text-align",
         "white-space",
         "text-decoration-line",
+        "text-decoration-color",
         "value",
         "placeholder",
         "autofocus",

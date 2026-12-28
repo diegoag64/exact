@@ -124,7 +124,9 @@ component App:
 fn a_disclosure_publishes_html_that_state_opens_and_closes() {
     let tags = |html: &str, name: &str| -> Vec<String> {
         let body = html.split_once("<body").unwrap().1;
-        let document = body.split("<script").next().unwrap();
+        let document = body
+            .rsplit_once("<script")
+            .map_or(body, |(markup, _)| markup);
         let start = format!("<{name}");
         let found = document.split(&start).skip(1);
         found.map(|s| s[..s.find('>').unwrap()].into()).collect()

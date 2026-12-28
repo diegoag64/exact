@@ -1,7 +1,7 @@
 import {afterAll, beforeAll, expect, test} from 'bun:test';
 import {copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {documentFor} from '../routes-publication.mjs';
 import {webPublisher} from './browser.mjs';
@@ -50,8 +50,10 @@ export function publishedPages(engine) {
   function published(title, name, source, path, check, flags = [], files = {}, engine) {
     test(title, async () => {
       const shown = engine ? await suiteBrowser(engine) : browser;
-      mkdirSync(join(dir, name), {recursive: true});
-      for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, name, file), text);
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, name, file)), {recursive: true});
+        writeFileSync(join(dir, name, file), text);
+      }
       for (const dev of [false, true]) {
         const {site} = publish(name, source, ...(dev ? ['--dev'] : []), ...flags);
         const routes = Bun.file(join(site, 'routes.json'));

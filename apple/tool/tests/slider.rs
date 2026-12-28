@@ -16,7 +16,12 @@ fn only_the_range_product_links_a_slider() {
     for (name, control, selected) in [
         (
             "slider-range",
-            r#"input type="range" min=2 max=9 step=2 bind=level aria-label="Level""#,
+            r#"column:
+      input type="range" min=2 max=9 step=2 bind=level aria-label="Level"
+      input type="range" min=5 max=25 step=5 list="goals" value=15 aria-label="Minutes"
+      datalist id="goals":
+        for n in ["5", "10", "15", "20", "25"] key=n:
+          option value=n"#,
             true,
         ),
         (
@@ -67,6 +72,16 @@ fn run_probe(host: &str, probe: &str, versions: &[(String, i32)]) {
     let id = borrowed
         .as_deref()
         .unwrap_or_else(|| &sim.as_ref().unwrap().id);
+    let supplements: &[_] = if host == "Slider.swift" {
+        &[
+            "scene/Suggestions",
+            "scene/SliderMarks",
+            "swift/PointerInput",
+            "pointer/PointerSamples",
+        ]
+    } else {
+        &[]
+    };
     for (swift, expected) in versions {
         fs::write(path.join(host), swift).unwrap();
         let binary = path.join("probe");
@@ -83,6 +98,11 @@ fn run_probe(host: &str, probe: &str, versions: &[(String, i32)]) {
             .arg(path.join("Scene.h"))
             .arg(path.join("Scene.swift"))
             .arg(here.join("../swift/RangeSteps.swift"))
+            .args(
+                supplements
+                    .iter()
+                    .map(|name| here.join(format!("../{name}.swift"))),
+            )
             .arg(path.join(host))
             .arg(here.join("tests/slider").join(probe))
             .arg("-o")
@@ -127,10 +147,11 @@ fn seed(source: &str, from: &str, to: &str, status: i32) -> (String, i32) {
 #[test]
 #[ignore = "runs the production UISlider on an iOS Simulator"]
 fn slider_delivers_snapped_input_then_one_change() {
-    let source = host_source("Slider.swift");
+    let source = host_source("Slider.swift") + &host_source("../controls/SliderTicks.swift");
     let versions = [
         (source.clone(), 0),
         seed(&source, "send(.controlchange)", "send(.controlinput)", 42),
+        seed(&source, "    cancel()\n", "", 52),
         seed(&source, "#selector(cancel)", "#selector(end)", 47),
         seed(&source, "!matchesLastValue(next)", "next != lastValue", 46),
         seed(
@@ -147,6 +168,12 @@ fn slider_delivers_snapped_input_then_one_change() {
         ),
         seed(&source, "host?.syncSliderFace(identity.node)", "", 48),
         seed(&source, "slider.fill(form)", "", 43),
+        seed(
+            &source,
+            "numberOfTicks: count",
+            "numberOfTicks: count - 1",
+            51,
+        ),
         seed(&source, "linksSliderThumbless()", "false", 48),
         seed(&source, "ended?.deferred == true", "false", 50),
         seed(

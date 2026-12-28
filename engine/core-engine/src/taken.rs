@@ -21,7 +21,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(session) = &mut self.session else {
             return Ok(None);
         };
-        Self::settle_geometry(session, &mut self.view, &self.window)?;
+        Self::settle_geometry(
+            session,
+            &mut self.view,
+            &self.window,
+            #[cfg(exact_engine_development)]
+            self.inspect.dev.as_deref(),
+        )?;
         #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
         let offer_end = self.window.reveals_element();
         #[cfg(all(exact_native, any(not(exact_host_appkit), exact_core_no_std)))]
@@ -41,11 +47,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             #[cfg(any(exact_orientationlock, feature = "development"))]
             self.refresh_orientation();
+            #[cfg(exact_apple_motion)]
+            if !self.view.status.in_flight() {
+                self.take_transition_policy();
+            }
             // A turn can change the wake result and nothing the scene shows.
             #[cfg(any(exact_wakelock, feature = "development"))]
             {
-                let wake = self.wake_change();
+                let wake = self.request_change(&self.wake);
                 self.refresh_wake(wake);
+            }
+            #[cfg(any(exact_window_requests, feature = "development"))]
+            {
+                let window = self.window_change();
+                self.refresh_window(window);
             }
             #[cfg(exact_later_rows)]
             return self.later_rows();
@@ -62,7 +77,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // Include rows prepared by list placement before the walk consumes them.
         observe(self);
         #[cfg(any(exact_wakelock, feature = "development"))]
-        let wake = self.wake_change();
+        let wake = self.request_change(&self.wake);
+        #[cfg(any(exact_window_requests, feature = "development"))]
+        let window = self.window_change();
         #[cfg(exact_native)]
         let next = self.walk_native(!moved)?;
         #[cfg(exact_later_rows)]
@@ -70,11 +87,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(not(exact_native))]
         let next = {
             let next = self.delta(true)?;
+            #[cfg(exact_apple_motion)]
+            let next = self.with_transition_policy(next);
             self.freeze_revision(next.as_ref())?;
             next
         };
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.refresh_wake(wake);
+        #[cfg(any(exact_window_requests, feature = "development"))]
+        self.refresh_window(window);
         #[cfg(any(exact_orientationlock, feature = "development"))]
         if next.is_some() {
             self.orientation.seen.clear();
@@ -86,6 +107,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         session: &mut Session<DATA, SELECT>,
         view: &mut PublicationState<SELECT>,
         window: &WindowState,
+        #[cfg(exact_engine_development)] dev: Option<&development::DevState>,
     ) -> Result<(), String> {
         let numbers = &view.numbers;
         #[cfg(exact_core_no_std)]
@@ -98,6 +120,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 return Self::travel(_session, numbers, _id);
                 #[cfg(exact_core_no_std)]
                 [0.; 2]
+            },
+            |_session, _id| {
+                #[cfg(exact_engine_development)]
+                return dev?.page_regions(_session, _id);
+                #[cfg(not(exact_engine_development))]
+                None
             },
         )
     }
@@ -115,7 +143,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 break;
             };
             let before = session.reader().epoch();
-            Self::settle_geometry(session, &mut self.view, &self.window)?;
+            Self::settle_geometry(
+                session,
+                &mut self.view,
+                &self.window,
+                #[cfg(exact_engine_development)]
+                self.inspect.dev.as_deref(),
+            )?;
             if session.reader().epoch() == before {
                 break;
             }
@@ -136,6 +170,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             any(not(exact_core_product), exact_text_ranges)
         ))]
         self.collect_range_commits();
+        #[cfg(all(
+            not(exact_core_no_std),
+            any(not(exact_core_product), exact_share_results)
+        ))]
+        self.collect_share_sends(None);
         #[cfg(exact_activities)]
         {
             let sends = self.issued_activity_sends();

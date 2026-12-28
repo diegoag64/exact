@@ -955,13 +955,23 @@ impl Emitter<'_> {
             Expr::Call(name, args, _) if name == "formatId" && !shapes.fns.contains_key(name) => {
                 format!("(.call \"toString\" [{}])", self.expr(&args[0])?)
             }
-            Expr::Call(name, args, _)
+            Expr::Call(name, args, span)
                 if contract_types::records::constructs(name, args, shapes) =>
             {
+                let given = |field: &str| {
+                    (args.iter()).any(|a| matches!(a, Expr::NamedArg(name, ..) if name == field))
+                };
+                let mut fields = args.to_vec();
+                for (field, _) in &shapes.map[name] {
+                    if contract_types::defaults_to_empty(name, field) && !given(field) {
+                        let empty = Expr::Str(String::new(), *span);
+                        fields.push(Expr::NamedArg(field.clone(), Box::new(empty), *span));
+                    }
+                }
                 format!(
                     "(.record {} .none {})",
                     string(name),
-                    self.record_fields(args)?
+                    self.record_fields(&fields)?
                 )
             }
             Expr::RecordUpdate { base, fields, span } => {
@@ -1296,6 +1306,9 @@ impl Emitter<'_> {
                     "the result of a command is outside the model",
                     s.span(),
                 ))
+            }
+            Stmt::Command { name, .. } if name == contract_syntax::inline::forget::FORGET => {
+                return Err(refuse("`forget` is outside the model", s.span()))
             }
             Stmt::Command { name, args, .. } => {
                 // The arguments in the order the runner receives them, `none`

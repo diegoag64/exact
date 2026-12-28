@@ -10,6 +10,7 @@ paths = [
     "android/hybrid/tests/jvm/streams",
     "android/hybrid/tests/jvm/tools.rs",
     "android/hybrid/tests/jvm_regressions.rs",
+    "android/hybrid/tests/jvm/full_host.rs",
     "android/hybrid/tests/jvm/host_classes.rs",
 ]
 

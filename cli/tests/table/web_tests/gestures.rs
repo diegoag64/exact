@@ -129,6 +129,70 @@ test "context menu":
     );
 }
 
+/// A box covers the button that resets the stepper, so only the action can press it.
+#[test]
+#[ignore = "real browser accessibility tree"]
+fn seeded_web_actions_run_by_the_name_that_the_browser_gives() {
+    let app = r#"component App:
+  state count = 3
+  state locked = false
+  state size = 1e308
+  action adjust(key: string):
+    if key == "ArrowUp":
+      count = count + 1
+  action reset:
+    count = 1
+  action lock:
+    locked = !locked
+  action refuse:
+    size = size + size
+  action start:
+    focus("qty")
+  view:
+    column width=400:
+      column role="spinbutton" tabindex=0 keydown=adjust id="qty" aria-label="Quantity" aria-valuenow=count aria-actions="reset broken" testId="qty":
+        text `${count}` testId="count"
+      box position="relative" width=100 height=40:
+        button "Zero" id="reset" aria-label="Reset quantity" testId="reset" press=reset disabled=locked width=100 height=40
+        box testId="cover" position="absolute" inset=0
+      button "Break" id="broken" press=refuse
+      button "Lock" press=lock testId="lock"
+      button "Start" press=start testId="start"
+      text `${size}`
+"#;
+    let suite = r#"test "reset":
+  tap "start"
+  type "qty" key "ArrowUp"
+  expect text "count" == "4"
+  tap "qty" action "Reset quantity"
+  expect text "count" == "1"
+  expect focused "qty"
+test "the button itself":
+  tap "reset" // wrong: cover
+test "refusals":
+  tap "qty" action "Break" expect refusal
+  tap "lock"
+  tap "qty" action "Reset quantity" expect refusal
+  expect text "count" == "3"
+  tap "qty" action "Reset quantity" // wrong: is disabled
+test "another name":
+  tap "qty" action "Zero" // wrong: It offers "Reset quantity", "Break"
+test "a wrong name is no refusal":
+  tap "lock" action "Zero" expect refusal // wrong: It offers none now
+test "accepted":
+  tap "qty" action "Reset quantity" expect refusal // wrong: accepted
+test "refused":
+  tap "qty" action "Break" // wrong: refused
+"#;
+    check(
+        &[
+            ("app.json", MANIFEST.as_bytes()),
+            ("app.contract", app.as_bytes()),
+        ],
+        suite,
+    );
+}
+
 #[test]
 #[ignore = "real browser pointer input"]
 fn seeded_web_wheel_and_scroll_steps_move_the_page() {

@@ -64,6 +64,53 @@ fn the_answer_to_a_reveal_runs_its_action_once() {
     assert_eq!(answer(first, "arrived"), (Verdict::Dropped, done));
 }
 
+/// The answer names its request, so the request judges it and not the frame.
+#[test]
+fn an_answer_from_a_refused_frame_runs_its_action() {
+    let plan = contract::compile(
+        r#"component App
+  state last = "none"
+  action finished(outcome: string)
+    last = outcome
+  action reveal
+    last = "asked"
+    scrollIntoView("start", then=finished)
+  task loaded mount
+    after(10, reveal)
+  view
+    scroll height=180
+      text last
+      column id="start" height=600
+"#,
+    )
+    .unwrap();
+    let mut host = grid_engine(&plan, 7, 180.);
+    host.open("/").unwrap();
+    let h = host.take_revision().unwrap().unwrap().header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.acknowledge(ack), Verdict::Accepted);
+    let shown = host.shown_identity();
+    assert_eq!(host.clock_due(Some(10.)), Some(Verdict::Accepted));
+    let commands = host.take_host_commands();
+    let [HostCommand::RevealTicket(ticket, _), HostCommand::Reveal(target, _)] = commands[..]
+    else {
+        panic!("wrong tickets: {commands:?}");
+    };
+    let refused = host.take_revision().unwrap().unwrap().header;
+    let ack = Acknowledgement::new(refused.session, refused.revision, refused.generation);
+    assert_eq!(host.refuse(ack), Verdict::Accepted);
+    let answer = Event::Native {
+        target: exact_scene::Target::new(refused.revision, target, 1),
+        kind: exact_scene::NativeEvent::RevealEnd,
+        request: ticket.into(),
+        value: "arrived".into(),
+    };
+    let posted = host.post_shown(shown, refused.revision, 1, answer);
+    assert_eq!(posted, Verdict::Queued);
+    assert_eq!(host.run(), Verdict::Accepted);
+    assert_eq!(host.slot_by_name("last").unwrap().as_str(), Some("arrived"));
+}
+
 #[test]
 fn a_ticket_says_when_a_list_can_drop_the_target_on_the_way() {
     let plan = contract::compile(

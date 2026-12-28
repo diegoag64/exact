@@ -200,6 +200,15 @@ pub fn schema() -> ModuleSchema {
                         optional: false,
                         doc: "Strongest enrolled biometry that this app can use.".into(),
                     },
+                    FieldDecl {
+                        name: "biometryType".into(),
+                        ty: TypeRef::Named {
+                            name: "BiometryType".into(),
+                        },
+                        optional: true,
+                        doc: "The biometry that `authenticate` asks for, where the system says."
+                            .into(),
+                    },
                 ],
                 doc: "What `authenticate` can ask for.".into(),
             },
@@ -231,6 +240,11 @@ pub fn schema() -> ModuleSchema {
                 name: "BiometricStrength".into(),
                 members: vec!["none".into(), "weak-class2".into(), "strong-class3".into()],
                 doc: "Biometric authentication strength tier.".into(),
+            },
+            EnumDecl {
+                name: "BiometryType".into(),
+                members: vec!["face".into(), "fingerprint".into(), "iris".into()],
+                doc: "What the biometric sensor reads.".into(),
             },
             EnumDecl {
                 name: "LocalAuthMethod".into(),

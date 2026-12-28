@@ -52,17 +52,45 @@ pub fn button_symbol(scene: &Snapshot, companion: &TerminalCompanion, node: u32)
 
 /// A control's text nodes in reading order, without those that are not displayed.
 pub fn label(snapshot: &Snapshot, control: u32) -> String {
-    let (mut texts, mut stack) = (Vec::new(), vec![control]);
-    while let Some(id) = stack.pop() {
-        if let Some((_, text)) = snapshot.row::<Text>(id) {
-            texts.push(text.as_str());
-        }
+    words(snapshot, control)
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn words(snapshot: &Snapshot, control: u32) -> impl Iterator<Item = (u32, &str)> {
+    let mut stack = vec![control];
+    core::iter::from_fn(move || loop {
+        let id = stack.pop()?;
         if let Some(item) = snapshot.item(id) {
             let shown = |child: &u32| !snapshot.display_none(*child);
             stack.extend(item.children.iter().rev().copied().filter(shown));
         }
+        if let Some((_, text)) = snapshot.row::<Text>(id) {
+            return Some((id, text.as_str()));
+        }
+    })
+}
+
+#[cfg(windows)]
+impl View<'_> {
+    pub fn captions(&self, button: u32) -> impl Iterator<Item = (u32, &str)> {
+        words(self.snapshot, button).filter_map(|(id, text)| {
+            let text = text.trim();
+            (!text.is_empty()).then_some((id, text))
+        })
     }
-    texts.join(" ")
+
+    pub fn caption_alignment(&self, button: u32) -> u32 {
+        self.companion
+            .caption(button)
+            .alignment
+            .or_else(|| {
+                let (first, _) = self.captions(button).next()?;
+                self.companion.caption(first).alignment
+            })
+            .unwrap_or(2)
+    }
 }
 
 pub(super) fn text_scale(snapshot: &Snapshot, id: u32) -> u32 {

@@ -29,7 +29,7 @@ pub struct Artwork {
     vectors: BTreeMap<u32, Drawing>,
     /// Decodes the HEIC and AVIF stills of the network and the app's folder.
     pub codec: crate::Codec,
-    /// Where the app's modules save, which `app:/data/` names.
+    /// Where the app saves files, which `app:/data/` names.
     #[cfg(feature = "own-pictures")]
     pub folder: Option<std::path::PathBuf>,
 }
@@ -65,9 +65,9 @@ impl Artwork {
         plan.nodes.iter().any(|n| shows.contains(&n.node_type))
     }
 
-    fn owns(&self, _source: &str) -> bool {
+    fn owns(_source: &str) -> bool {
         #[cfg(feature = "own-pictures")]
-        return self.folder.is_some() && crate::own_pictures::owns(_source);
+        return crate::own_pictures::owns(_source);
         #[cfg(not(feature = "own-pictures"))]
         false
     }
@@ -84,7 +84,7 @@ impl Artwork {
                     source.is_empty()
                         || self.pictures.contains_key(&source)
                         || exact_linux_api::read_url(&source)
-                        || self.owns(&source)
+                        || Self::owns(&source)
                 }
             };
             if !held {

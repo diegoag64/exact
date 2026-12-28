@@ -248,31 +248,62 @@ fn a_box_handed_over_after_another_has_a_run_of_its_own() {
     assert_fresh(root, &[Edit::Text(2, 6), Edit::Style(0, column(px(500.)))]);
 }
 
-/// The resize right after an edit still leaves the boxes around a declined one to the general
-/// solver. Those after it leave it only the declined box, as if there had been no edit.
+/// Resizes after an edit leave only the declined box to the general solver, as if there had been no
+/// edit. Where the box around the edit clips, the boxes above it are not laid out for the edit.
 #[test]
-fn resizes_hand_over_one_box_again_soon_after_an_edit() {
+fn resizes_hand_over_one_box_after_an_edit() {
     let page = |width| {
         let size = [px(width), LengthValue::Auto];
         BoxStyle { size, ..column() }
     };
-    for (n, (declined, ..)) in declined_boxes().into_iter().enumerate() {
-        let port = node(
-            sized(px(50.), px(30.)),
-            vec![text(style(Display::Block), 1)],
-        );
-        let nested = (0..6).fold(declined, |inner, _| {
-            let list = (0..10).map(|_| text(style(Display::Block), 3)).collect();
-            node(column(), vec![node(column(), list), inner])
-        });
-        let root = node(page(300.), vec![port, nested]);
-        let resizes = || [290., 280., 270., 260., 250.].map(|width| Edit::Style(0, page(width)));
-        let [plain, _] = assert_fresh(root.clone(), &resizes());
-        let mut edits: Vec<_> = (0..5).map(|n| Edit::Text(2, 2 + n)).collect();
-        edits.extend(resizes());
-        let [edited, _] = assert_fresh(root, &edits);
-        assert_eq!(edited[7..], plain[2..], "{n} {edited:?} {plain:?}");
+    let resizes = || [290., 280., 270., 260., 250.].map(|width| Edit::Style(0, page(width)));
+    let mut edits: Vec<_> = (0..5).map(|n| Edit::Text(2, 2 + n)).collect();
+    edits.extend(resizes());
+    for overflow in [Overflow::Visible, Overflow::Hidden] {
+        for (n, (declined, ..)) in declined_boxes().into_iter().enumerate() {
+            let mut port = sized(px(50.), px(30.));
+            port.overflow = [overflow; 2];
+            let port = node(port, vec![text(style(Display::Block), 1)]);
+            let nested = (0..6).fold(declined, |inner, _| {
+                let list = (0..10).map(|_| text(style(Display::Block), 3)).collect();
+                node(column(), vec![node(column(), list), inner])
+            });
+            let root = node(page(300.), vec![port, nested]);
+            let [plain, _] = assert_fresh(root.clone(), &resizes());
+            let [edited, _] = assert_fresh(root, &edits);
+            assert!(edited[6] * 10 < plain[1] * 11, "{n} {edited:?} {plain:?}");
+            assert_eq!(edited[7..], plain[2..], "{n} {edited:?} {plain:?}");
+        }
     }
+}
+
+/// The fast path declines a scrolled box in the resize right after edits that it held, and takes it
+/// in the resizes after that one. They ask as much as if there had been no edit.
+#[cfg(debug_assertions)]
+#[test]
+fn resizes_take_a_scrolled_box_again_soon_after_edits_in_it() {
+    let page = |width| BoxStyle {
+        size: [px(width), px(400.)],
+        ..column()
+    };
+    let port = BoxStyle {
+        flex_grow: 1.,
+        flex_basis: LengthValue::Percent(0.),
+        min_size: [LengthValue::Auto, px(0.)],
+        overflow: [Overflow::Hidden; 2],
+        ..style(Display::Block)
+    };
+    let row = || block(vec![text(style(Display::Block), 3)]);
+    let list = node(column(), (0..31).map(|_| row()).collect());
+    let root = node(page(300.), vec![node(port, vec![list])]);
+    let resizes = || [290., 280., 270., 260., 250.].map(|width| Edit::Style(0, page(width)));
+    assert_fresh(root.clone(), &resizes());
+    let plain = QUESTIONS.take();
+    let mut edits: Vec<_> = (0..4).map(|n| Edit::Text(4 + 2 * n, 60)).collect();
+    edits.extend(resizes());
+    assert_fresh(root, &edits);
+    let edited = QUESTIONS.take();
+    assert_eq!(edited[6..], plain[2..], "{edited:?} {plain:?}");
 }
 
 /// A column keeps no layout that the general solver made of vertical text at its content height:
@@ -530,6 +561,111 @@ fn an_edit_after_a_resize_back_keeps_the_width_of_a_declined_box() {
         for between in [100., 150.] {
             let [there, back] = [between, 320.].map(|width| Edit::Style(0, page(width)));
             assert_fresh(root.clone(), &[there, back, Edit::Text(edited, 4)]);
+        }
+    }
+}
+
+/// An edit held in a card leaves the old text in the layouts around it. Beside the card stand more
+/// boxes than are renewed for one question, and the declined box is asked at the width it had.
+#[test]
+fn a_box_handed_over_at_its_old_width_shows_the_edit_among_many_boxes() {
+    let page = |width| sized(px(width), LengthValue::Auto);
+    let declined = BoxStyle {
+        size: [px(150.), LengthValue::Auto],
+        align_items: AlignItems::LastBaseline,
+        ..flex(FlexDirection::Row)
+    };
+    let card = node(
+        sized(px(90.), px(50.)),
+        vec![text(style(Display::Block), 1)],
+    );
+    let mut list = vec![card];
+    list.resize(3000, node(style(Display::Block), vec![]));
+    let root = node(page(300.), vec![node(declined, vec![block(list)])]);
+    let resize = |width| Edit::Style(0, page(width));
+    let edits = [
+        Edit::Text(4, 3),
+        resize(200.),
+        Edit::Text(4, 5),
+        resize(210.),
+    ];
+    assert_fresh(root, &edits);
+}
+
+/// The row asks for the widths of the declined box first, which looks at no absolute box in it. The
+/// one here still has the text from before the edit, with more boxes than are renewed at once.
+#[test]
+fn a_box_handed_over_after_its_widths_shows_the_edit_in_an_absolute_box() {
+    fn count(node: &Node) -> usize {
+        1 + node.2.iter().map(count).sum::<usize>()
+    }
+    let page = |width| {
+        let size = [px(width), LengthValue::Auto];
+        let align_items = AlignItems::LastBaseline;
+        let page = BoxStyle {
+            size,
+            align_items,
+            ..flex(FlexDirection::Row)
+        };
+        Edit::Style(0, page)
+    };
+    let absolute = BoxStyle {
+        position: Position::Absolute,
+        inset: [LengthValue::Auto, px(6.), px(16.), px(2.)],
+        ..style(Display::Block)
+    };
+    for (mut declined, ..) in declined_boxes() {
+        let mut card = sized(px(50.), px(30.));
+        card.overflow = [Overflow::Hidden; 2];
+        let mut inside = vec![node(card, vec![text(style(Display::Block), 1)])];
+        inside.resize(2100, node(style(Display::Block), vec![]));
+        let at = 5 + count(&declined);
+        declined.0.position = Position::Relative;
+        declined.2.push(node(
+            absolute.clone(),
+            vec![node(grid(Display::GridLanes, 2), inside)],
+        ));
+        let root = node(flex(FlexDirection::Row), vec![block(vec![declined])]);
+        let edits = [
+            page(290.),
+            Edit::Text(at, 8),
+            page(260.),
+            page(255.),
+            Edit::Text(at, 4),
+            page(250.),
+        ];
+        assert_fresh(root, &edits);
+    }
+}
+
+/// The height of a box gives its content widths through its ratio, also where the box has a width.
+/// The fast path and the general solver record the same ones.
+#[test]
+fn a_box_with_a_ratio_and_both_sizes_has_one_content_width() {
+    let wide = BoxStyle {
+        aspect_ratio: Some(AspectRatio::new(3., 1.)),
+        ..style(Display::Block)
+    };
+    let displays = [
+        Display::Block,
+        Display::Flex,
+        Display::Grid,
+        Display::GridLanes,
+    ];
+    for around in displays.map(style) {
+        for display in displays {
+            let fixed = BoxStyle {
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                size: [px(20.), px(87.)],
+                ..style(display)
+            };
+            for inside in [vec![], vec![block(vec![node(wide.clone(), vec![])])]] {
+                let item = node(fixed.clone(), inside);
+                let root = block(vec![node(around.clone(), vec![item])]);
+                let edit = [Edit::Style(1, around.clone())];
+                let kept = std::panic::catch_unwind(|| assert_kept(&root, &edit));
+                assert!(kept.is_ok(), "{display:?} in {:?}", around.display);
+            }
         }
     }
 }

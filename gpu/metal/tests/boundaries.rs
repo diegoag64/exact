@@ -281,7 +281,7 @@ fn exception_on_second_surface_does_not_consume_a_supplied_drawable() {
 #[test]
 fn unsupported_creation_and_live_recovery_refuse() {
     assert!(
-        MetalDevice::new(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
+        MetalDevice::new(Capabilities::MULTI_DRAW_INDIRECT)
             .err()
             .unwrap()
             .contains("unavailable Metal capabilities")

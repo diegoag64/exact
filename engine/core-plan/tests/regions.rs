@@ -330,12 +330,14 @@ fn window_start_requires_a_literal_and_a_presenter_that_places_the_end() {
     if !places {
         refused(&end);
     }
-    for option in [
-        r#"scroll-start="start" scroll-restoration="manual""#,
-        r#"scroll-start="start" keep-mounted=[79]"#,
-    ] {
-        refused(&contract::compile(&source.replace(start, option)).unwrap());
-    }
+    refused(&contract::compile(&source.replace(start, r#"scroll-restoration="manual""#)).unwrap());
+    let pinned = contract::compile(&source.replace(start, "keep-mounted=[79]")).unwrap();
+    let gaps = admit(&pinned).unwrap().missing;
+    assert_eq!(
+        gaps.contains_key("list.keep-mounted"),
+        !matches!(Host::CURRENT, Host::AppKit | Host::UIKit),
+        "{gaps:?}"
+    );
 
     // Contract checks the start keyword and estimate axis before producing a plan.
     for value in [r#""block""#, r#"(rows.length > 0 ? "start" : "end")"#] {

@@ -1,6 +1,7 @@
 import AppKit
 
 @MainActor private func checkRoundedScrollClip(_ root: NSView) {
+  checkShelf(root)
   let scroll = SceneScrollView(nodeId: 101)
   let border = NSEdgeInsets(top: 2, left: 3, bottom: 4, right: 5)
   scroll.applyRoundedClip(radius: 16, border: border)
@@ -211,4 +212,47 @@ import AppKit
   precondition(strip.verticalScrollElasticity == .automatic)
   wheel(nil, y: 10)
   precondition(second.wheels.count == parentCount + 3, "recycled view kept containment")
+}
+
+@MainActor private func checkShelf(_ root: NSView) {
+  let pane = NSView(frame: NSMakeRect(0, 0, 300, 134))
+  pane.wantsLayer = true
+  pane.clipsToBounds = true
+  root.addSubview(pane)
+  defer { pane.removeFromSuperview() }
+  let shelf = SceneScrollView(nodeId: 102)
+  shelf.applyRoundedClip(radius: 0, border: NSEdgeInsets(), margin: CGSize(width: 0, height: 8))
+  pane.addSubview(shelf)
+  shelf.frame = NSMakeRect(0, 10, 300, 120)
+  shelf.updateExtent(NSMakeSize(875, 120))
+  let shadow = NSView(frame: NSMakeRect(0, -10, 875, 140))
+  shadow.wantsLayer = true
+  shadow.layer!.backgroundColor = NSColor.black.cgColor
+  shelf.flippedDoc.addSubview(shadow)
+  root.layoutSubtreeIfNeeded()
+  // Display attaches the document's backing layer to the clip view.
+  root.window!.display()
+  for x: CGFloat in [0, 175] {
+    shelf.moveClip(to: NSPoint(x: x, y: 0))
+    precondition(shelf.contentView.bounds == NSMakeRect(x, 0, 300, 120))
+    precondition(shelf.contentView.scrollRange.maxX == 575)
+    precondition(shelf.hitTest(NSPoint(x: 60, y: 11)) != nil)
+    precondition(shelf.hitTest(NSPoint(x: 60, y: 6)) == nil)
+    let ctx = CGContext(
+      data: nil, width: 300, height: 134, bitsPerComponent: 8, bytesPerRow: 300,
+      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+    ctx.setFillColor(gray: 1, alpha: 1)
+    ctx.fill(pane.bounds)
+    pane.layer!.render(in: ctx)
+    let column = ctx.data!.assumingMemoryBound(to: UInt8.self)
+    // The pane leaves four points above and ten below. The shelf allows only eight below.
+    let height = (0..<134).filter { column[300 * $0 + 60] == 0 }.count
+    precondition(height == 132, "shelf painted \(height) points at offset \(x)")
+  }
+  let border = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
+  shelf.applyRoundedClip(radius: 0, border: border, margin: CGSize(width: 0, height: 8))
+  precondition(shelf.hitTest(NSPoint(x: 60, y: 11)) === shelf, "the border lost its wheel")
+  precondition(shelf.hitTest(NSPoint(x: 60, y: 6)) == nil)
+  shelf.resetForRecycle(oldId: 102, newId: 103, host: nil)
+  precondition(shelf.contentView.clipsToBounds && shelf.layer?.mask == nil)
 }

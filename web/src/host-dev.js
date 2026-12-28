@@ -1,6 +1,7 @@
-// A virtualized list builds a row when it comes into view.
+/*lazy{*/// A virtualized list builds a row when it comes into view.
 const hostRow=row=>row._w?windowResolve(null,row):row;
-// The rows of elements. A list that reads the viewport keeps its rows in a group, which has no element.
+/*}else{*/const hostRow=row=>row;
+/*}lazy*/// The rows of elements. A list that reads the viewport keeps its rows in a group, which has no element.
 const hostElementRows=rows=>(rows||[]).map(hostRow).flatMap(row=>row.group?hostElementRows(row.children):[row]);
 function hostFind(rows,id){
   for(const row of hostElementRows(rows)){

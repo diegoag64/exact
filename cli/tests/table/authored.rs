@@ -1,28 +1,29 @@
 use super::{finding, finding_sites, run, Files};
 
 #[test]
-fn android_accepts_both_reveals_and_still_locates_an_unsupported_file_input() {
+fn android_accepts_both_reveals_and_a_file_input_that_a_button_opens() {
     let plain = include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
     let mixed = include_str!("../../../semantics/corpus/actions/scroll-into-view.contract");
-    let file = format!("{plain}      input type=\"file\" aria-label=\"Attach\"\n");
+    let file = r#"component App:
+  action choose:
+    showPicker("docs")
+  view:
+    column:
+      button "Attach" press=choose
+      input id="docs" type="file" accept=".epub" multiple aria-label="Attach" display="none"
+"#;
     let grants = br#"{"app":{"id":"example.scroll","name":"Scroll"},"grants":["clipboard.write"]}"#;
     for command in [
         "exact check android",
         "exact build android --profile app-drop --plan",
     ] {
-        for app in [plain, mixed] {
+        for app in [plain, mixed, file] {
             let (out, _) = run(
                 command,
                 &[("app.contract", app.as_bytes()), ("app.json", grants)],
             );
             assert_eq!(out.exit_code, 0, "{:?}", out.findings);
         }
-        let (out, _) = run(command, &[("app.contract", file.as_bytes())]);
-        assert!(finding(&out, "command.scrollIntoView").is_none());
-        assert_eq!(
-            finding_sites(&out, "input.file"),
-            [("app.contract", plain.lines().count() + 1)]
-        );
     }
 }
 
@@ -44,17 +45,59 @@ fn file_pickers_admit_an_error_action_on_a_file_input() {
         let files: Files = &[("app.contract", source), ("app.json", manifest)];
         run(&format!("exact check {host}"), files).0
     };
-    for host in ["ios", "linux", "macos"] {
+    for host in ["android", "ios", "linux", "macos"] {
         let out = check(host);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
-    let out = check("android");
-    let found = finding(&out, "handlers.file-error").unwrap();
-    assert!(found.message.contains("iOS, Linux and macOS"), "{found:?}");
-    assert_eq!(
-        finding_sites(&out, "handlers.file-error"),
-        [("app.contract", 9)]
+    let out = check("windows");
+    assert!(
+        out.findings
+            .iter()
+            .any(|f| f.message == "Windows does not operate `file` controls yet."),
+        "{:?}",
+        out.findings
     );
+}
+
+#[test]
+fn a_host_without_folders_or_a_computed_accept_names_what_works() {
+    let check = |host: &str, attribute: &str| {
+        let source = format!(
+            r#"component App:
+  state kinds = ".zip"
+  state count = 0
+  action loaded(files: Picked[]):
+    count = files.length
+  view:
+    column:
+      input type="file" {attribute} change=loaded aria-label="Import"
+      text `${{count}}`
+"#
+        );
+        let files: Files = &[("app.contract", source.as_bytes())];
+        run(&format!("exact check {host}"), files).0
+    };
+    for host in ["android", "ios", "macos"] {
+        let out = check(host, "webkitdirectory=false");
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+    for (attribute, message) in [
+        ("webkitdirectory=true", "cannot choose a folder"),
+        ("accept=kinds", "cannot read a computed `accept`"),
+    ] {
+        let out = check("linux", attribute);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        for host in ["ios", "macos", "android", "windows"] {
+            let out = check(host, attribute);
+            // Windows has no file input to fall back to.
+            let message = format!("{message} in a file input. On Android, iOS and macOS, ");
+            assert!(
+                out.findings.iter().any(|f| f.message.contains(&message)),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
 }
 
 #[test]
@@ -579,6 +622,47 @@ component App:
 mod linux_planning;
 
 #[test]
+fn a_test_reads_that_a_forgotten_setting_is_not_kept() {
+    let contract = br#"component App:
+  state units = "C" persist
+  state forget = 0
+  action choose:
+    units = "F"
+  action reset:
+    if units != "C":
+      forget units
+  action forgetAll:
+    reset()
+    forget = forget + 1
+  view:
+    column:
+      text `${units} ${forget}` testId="shown"
+      button "F" press=choose testId="choose"
+      button "Reset" press=forgetAll testId="reset"
+"#;
+    let suite = r#"test "forgets":
+  stored units "K"
+  expect text "shown" == "K 0"
+  tap "reset"
+  expect text "shown" == "C 1"
+  reload
+  expect text "shown" == "C 0"
+  tap "choose"
+  reload
+  expect text "shown" == "F 0"
+"#;
+    let (out, _) = run(
+        "exact test",
+        &[
+            ("app.contract", contract),
+            ("app.test.contract", suite.as_bytes()),
+        ],
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    assert_eq!(out.result["tests"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn seeded_live_rust_queries_cannot_be_repaired_by_generating_a_snapshot() {
     let contract = br#"component App:
   resource answer = countLetters("a") as shape number
@@ -671,6 +755,15 @@ fn live_rust_queries_need_a_standalone_ios_preview() {
 fn live_rust_queries_refuse_a_data_actor_with_or_without_a_source_map() {
     let manifest = br#"{"app":{"id":"org.example.live","name":"Live"},"rust":{"module":{"package":"sample-logic"}},"dataActor":{"scope":"session-reset","sources":["articles"]}}"#;
     let files = live_files(LIVE_QUERY, manifest);
+    let (android, _) = run("exact check android", &files);
+    assert!(
+        android
+            .findings
+            .iter()
+            .any(|d| d.message.contains("dataActor") && d.message.contains("articles")),
+        "{:?}",
+        android.findings
+    );
     let (out, app) = run("exact check macos", &files);
     assert!(
         out.findings.iter().any(|d| d.message.contains("dataActor")),
@@ -710,7 +803,11 @@ component App:
       text count.toString()
       textarea id="note" aria-label="Note" placeholder="Note" bind=draft selectionchange=insert
 "#;
-    for command in ["exact check ios", "exact check macos"] {
+    for command in [
+        "exact check ios",
+        "exact check macos",
+        "exact check android",
+    ] {
         let bad = source.replace("desk.save(page)", "articles(page)");
         let (out, _) = run(command, &live_files(bad.as_bytes(), LIVE_APP));
         assert!(
@@ -720,33 +817,24 @@ component App:
             "{command}: {:?}",
             out.findings
         );
-        for allowed in [source.as_bytes(), builtin] {
-            let (out, _) = run(command, &live_files(allowed, LIVE_APP));
-            assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
-        }
+        let (out, _) = run(command, &live_files(source.as_bytes(), LIVE_APP));
+        assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
+    }
+    for command in ["exact check ios", "exact check macos"] {
+        let (out, _) = run(command, &live_files(builtin, LIVE_APP));
+        assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
     }
 }
 
 #[test]
 fn live_rust_queries_require_a_linked_provider() {
     let mut files = live_files(LIVE_QUERY, LIVE_APP);
-    let (android, _) = run("exact check android", &files);
-    assert_ne!(android.exit_code, 0);
-    assert!(
-        android.findings.iter().any(|d| [
-            "rust.module.package",
-            "sample-logic",
-            "articles",
-            "app.ts"
-        ]
-        .iter()
-        .all(|part| d.message.contains(part))),
-        "{:?}",
-        android.findings
-    );
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "android"] {
         let (pack, _) = run(&format!("exact check {host} --host-pack pack"), &files);
         assert_ne!(pack.exit_code, 0);
+        if host == "android" {
+            assert_eq!(pack.findings.len(), 1, "{:?}", pack.findings);
+        }
         assert!(
             pack.findings
                 .iter()
@@ -757,18 +845,29 @@ fn live_rust_queries_require_a_linked_provider() {
         );
     }
 
-    for command in [
-        "exact check macos",
-        "exact check ios",
-        "exact build ios --sdk simulator --plan",
+    let mut drawing = files.clone();
+    let logic = drawing.last_mut().unwrap();
+    assert_eq!(logic.0, "logic/src/lib.rs");
+    logic.1 = b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);exact_logic_abi::export_draw!(sample_data::Queries);";
+    for (command, files) in [
+        ("exact check android", &files),
+        ("exact check android", &drawing),
+        ("exact check macos", &files),
+        ("exact check ios", &files),
+        ("exact check ios", &drawing),
+        ("exact build ios --sdk simulator --plan", &files),
     ] {
-        let (answer, dir) = run(command, &files);
+        let (answer, dir) = run(command, files);
         assert_eq!(answer.exit_code, 0, "{command}: {:?}", answer.findings);
         assert!(!dir.0.join("target").exists());
         if command.contains("build") {
             assert_eq!(answer.result["build_mode"], "local-xcode");
         }
     }
+    let (mac, _) = run("exact check macos", &drawing);
+    assert_ne!(mac.exit_code, 0);
+    let refused = |d: &exact_diag::Diagnostic| d.message.contains("cannot show its canvas");
+    assert!(mac.findings.iter().any(refused), "{:?}", mac.findings);
     let (store, _) = run(
         "exact build ios --release --profile app-store --plan",
         &files,
@@ -780,6 +879,19 @@ fn live_rust_queries_require_a_linked_provider() {
         let kept = files.iter().filter(|(name, _)| !name.starts_with(folder));
         kept.copied().collect()
     };
+    let (missing, _) = run("exact check android", &without("logic/"));
+    assert!(
+        missing.findings.iter().any(|d| [
+            "rust.module.package",
+            "sample-logic",
+            "articles",
+            "app.ts"
+        ]
+        .iter()
+        .all(|part| d.message.contains(part))),
+        "{:?}",
+        missing.findings
+    );
     let (mac, _) = run("exact check macos", &without("logic/"));
     assert_ne!(mac.exit_code, 0);
     assert!(
@@ -808,6 +920,8 @@ fn live_rust_queries_require_a_linked_provider() {
     // An app without queries still builds on the host pack that the command names.
     let mut still = files.clone();
     still[0].1 = b"component App:\n  view:\n    text \"hello\"\n";
+    let (plain, _) = run("exact check android --host-pack pack", &still);
+    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
     let (host, _) = run("exact build ios --host-pack missing --plan", &still);
     assert!(
         host.findings.iter().any(|d| d.message.contains("missing")),
@@ -815,7 +929,11 @@ fn live_rust_queries_require_a_linked_provider() {
         host.findings
     );
     files.last_mut().unwrap().1 = b"exact_logic_abi::export!(other::Queries,other::Queries);";
-    for command in ["exact check ios", "exact check macos"] {
+    for command in [
+        "exact check ios",
+        "exact check macos",
+        "exact check android",
+    ] {
         let (answer, _) = run(command, &files);
         assert_ne!(answer.exit_code, 0, "{command}");
         assert!(

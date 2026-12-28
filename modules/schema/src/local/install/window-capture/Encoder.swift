@@ -119,7 +119,10 @@ final class WindowEncoder: WindowFrameConsumer {
 
   private final class Session {
     let encoder: VTCompressionSession
-    let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+    lazy var converter = MTLCreateSystemDefaultDevice().flatMap(FullFrameConverter.init)
+    lazy var context = CIContext(options: [
+      .workingColorSpace: NSNull(), .cacheIntermediates: false,
+    ])
     let pool: CVPixelBufferPool
     let output: @Sendable (Sample) -> Void
     var lastTime = CMTime.negativeInfinity
@@ -169,7 +172,7 @@ final class WindowEncoder: WindowFrameConsumer {
 
     func convert(_ frame: borrowing WindowFrame) throws -> CVPixelBuffer {
       let rect = frame.validRect
-      guard !rect.isEmpty, let source = CIImage(mtlTexture: frame.texture) else {
+      guard !rect.isEmpty else {
         throw Failure(status: kCVReturnInvalidArgument)
       }
       var image: CVPixelBuffer?
@@ -177,6 +180,17 @@ final class WindowEncoder: WindowFrameConsumer {
       guard let image else { throw Failure(status: kCVReturnAllocationFailed) }
       let width = CGFloat(CVPixelBufferGetWidth(image))
       let height = CGFloat(CVPixelBufferGetHeight(image))
+      let texture = frame.texture
+      if texture.pixelFormat == .bgra8Unorm,
+        texture.width == Int(width), texture.height == Int(height),
+        rect == CGRect(x: 0, y: 0, width: width, height: height),
+        converter?.render(texture, into: image) == true
+      {
+        return image
+      }
+      guard let source = CIImage(mtlTexture: texture) else {
+        throw Failure(status: kCVReturnInvalidArgument)
+      }
       let scale = min(width / rect.width, height / rect.height)
       // Metal row zero maps to Core Image y = 0. Crop in texture coordinates before flipping.
       let fit = CGAffineTransform(translationX: width / 2, y: height / 2)
@@ -197,5 +211,71 @@ final class WindowEncoder: WindowFrameConsumer {
     deinit {
       VTCompressionSessionInvalidate(encoder)
     }
+  }
+}
+
+// Each chroma sample shares the four premultiplied RGB values composited over black.
+private struct FullFrameConverter {
+  private let queue: any MTLCommandQueue
+  private let pipeline: any MTLComputePipelineState
+
+  init?(_ device: any MTLDevice) {
+    let source = """
+      #include <metal_stdlib>
+      using namespace metal;
+
+      kernel void convert(texture2d<float, access::read> input [[texture(0)]],
+                          texture2d<float, access::write> luma [[texture(1)]],
+                          texture2d<float, access::write> chroma [[texture(2)]],
+                          uint2 block [[thread_position_in_grid]]) {
+        constexpr float3 weights(0.2126, 0.7152, 0.0722);
+        float3 sum = 0;
+        for (uint i = 0; i < 4; ++i) {
+          uint2 p = block * 2 + uint2(i % 2, i / 2);
+          float3 rgb = input.read(p).rgb;
+          sum += rgb;
+          luma.write(float4((16 + 219 * dot(rgb, weights)) / 255), p);
+        }
+        float3 mean = sum * 0.25;
+        float2 uv = (mean.br - dot(mean, weights)) / (2 * (1 - weights.br));
+        chroma.write(float4((128 + 224 * uv) / 255, 0, 1), block);
+      }
+      """
+    guard device.supportsFamily(.apple4),
+      let queue = device.makeCommandQueue(),
+      let library = try? device.makeLibrary(source: source, options: nil),
+      let function = library.makeFunction(name: "convert"),
+      let pipeline = try? device.makeComputePipelineState(function: function)
+    else { return nil }
+    self.queue = queue
+    self.pipeline = pipeline
+  }
+
+  func render(_ texture: any MTLTexture, into image: CVPixelBuffer) -> Bool {
+    guard texture.device === queue.device,
+      let surface = CVPixelBufferGetIOSurface(image)?.takeUnretainedValue()
+    else { return false }
+    func plane(_ index: Int, _ format: MTLPixelFormat) -> (any MTLTexture)? {
+      let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: format, width: CVPixelBufferGetWidthOfPlane(image, index),
+        height: CVPixelBufferGetHeightOfPlane(image, index), mipmapped: false)
+      descriptor.storageMode = .shared
+      descriptor.usage = .shaderWrite
+      return queue.device.makeTexture(descriptor: descriptor, iosurface: surface, plane: index)
+    }
+    guard let y = plane(0, .r8Unorm), let uv = plane(1, .rg8Unorm),
+      let command = queue.makeCommandBuffer(), let pass = command.makeComputeCommandEncoder()
+    else { return false }
+    pass.setComputePipelineState(pipeline)
+    pass.setTexture(texture, index: 0)
+    pass.setTexture(y, index: 1)
+    pass.setTexture(uv, index: 2)
+    pass.dispatchThreads(
+      MTLSize(width: uv.width, height: uv.height, depth: 1),
+      threadsPerThreadgroup: MTLSize(width: pipeline.threadExecutionWidth, height: 4, depth: 1))
+    pass.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    return command.status == .completed
   }
 }

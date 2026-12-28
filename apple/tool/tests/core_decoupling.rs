@@ -59,7 +59,7 @@ fn std_core_product_target_graph_has_zero_kernel_or_taffy() {
             String::from_utf8_lossy(&out.stderr)
         );
         let graph = String::from_utf8_lossy(&out.stdout);
-        for forbidden in ["exact-kernel ", "taffy ", "exact-runner "] {
+        for forbidden in ["exact-kernel ", "taffy ", "exact-runner ", "exact-plan-observe "] {
             assert!(
                 !graph.contains(forbidden),
                 "{label} target graph unexpectedly depends on `{}`:\n{graph}",

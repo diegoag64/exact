@@ -144,21 +144,15 @@ extension ScreenController {
   }
 
   fileprivate func inShortcutPresentation(_ scene: Snapshot, _ id: UInt32) -> Bool {
-    #if ALERTS
-      if let dialogs = soleSession?.dialogues {
-        let path = sequence(first: id) { UInt32(exactly: scene.parent($0)) }
-        return dialogs.hearsShortcuts(path.first { dialogs.row($0) != nil })
-      }
-    #endif
-    return true
+    scene.inCommandPresentation(soleSession, id)
   }
 
   fileprivate func takesShortcut(_ scene: Snapshot, _ id: UInt32, generation: UInt32) -> Bool {
-    guard let node = scene.node(id), inShortcutPresentation(scene, id) else { return false }
-    return node.flags & SceneFlag.pressable != 0
-      && (node.width > 0 || node.height > 0 || shortcutBarItem(scene, id)
-        || shortcutMenuOnly(scene, id))
-      && scene.acceptsTarget(id, generation: generation)
+    guard let node = scene.commandTarget(soleSession, id, generation: generation) else {
+      return false
+    }
+    return node.width > 0 || node.height > 0 || shortcutBarItem(scene, id)
+      || shortcutMenuOnly(scene, id)
   }
 
   fileprivate func resolve(_ command: UICommand, name: Bool = false) -> [UInt32]? {

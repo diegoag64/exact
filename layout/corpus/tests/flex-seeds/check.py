@@ -93,8 +93,10 @@ def copy_package(source, workspace):
 
 def prepare(workspace, environment):
     copy_package(ROOT / "layout/corpus", workspace)
-    # The corpus sources include these two files from another package.
-    for path in ("layout/parity/tests/suite/effects.rs", "layout/parity/replaced-clamp-contexts.tsv"):
+    # The corpus sources and the build script of `layout/api` include these files from other
+    # packages.
+    for path in ("layout/parity/tests/suite/effects.rs", "layout/parity/replaced-clamp-contexts.tsv",
+                 "plan/build/product.rs", "plan/src/code_links.rs"):
         (workspace / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / path, workspace / path)
     package = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]

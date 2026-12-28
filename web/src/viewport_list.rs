@@ -325,14 +325,17 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
     };
     if plan.facts.adoption.get().is_some_and(|a| a.structural) {
         // A newly marked range can already have siblings on both sides.
-        // Find its physical ends before placing the rows in live key order.
+        // Find its physical ends before placing the rows in live key order. The walk stops at the
+        // marks of a neighbor, which are comments.
         runtime.patch("const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);",concat!(
             "let first=slots.values().next().value,last=first;",
-            "while(first&&slots.has(first.previousElementSibling?.dataset.k))first=first.previousElementSibling;",
-            "while(last&&slots.has(last.nextElementSibling?.dataset.k))last=last.nextElementSibling;"
+            "while(first&&slots.has(first.previousSibling?.dataset?.k))first=first.previousSibling;",
+            "while(last&&slots.has(last.nextSibling?.dataset?.k))last=last.nextSibling;"
         ))?;
         if nested {
-            source.before("next.set(row.key,unit);","if(fresh&&(unit.start.nextSibling===cursor||unit.start.nextSibling===unit.end))cursor=unit.start;")?;
+            // A new range is in its place when it has no rows, or when the cursor is on one of them:
+            // the patch puts that row into the range. A move in front of it would never end.
+            source.before("next.set(row.key,unit);","if(fresh&&(!unit._slots.size||unit._slots.has(cursor?.dataset?.k)))cursor=unit.start;")?;
             source.patch("if(!fresh&&unit.start!==cursor", "if(unit.start!==cursor")?;
         }
     }

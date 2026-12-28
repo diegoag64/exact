@@ -356,7 +356,7 @@ def pack(origin, hourly=False, external_parts=None, version=None, managed_rust=N
 def stage_module_guide(core, tracked):
     # Keep the example paths relative to the guide, including its widget links.
     guides = {
-        "modules/AUTHORING.md", "apps/shop/app.contract",
+        "modules/AUTHORING.md", "modules/packages/calls/README.md", "apps/shop/app.contract",
         "modules/schema/src/local/install/audio/practice.contract",
         "modules/schema/src/local/install/documents/editor.contract",
         "modules/schema/src/local/install/maps/metro.contract",
@@ -405,14 +405,19 @@ def stage_mac_sources(core):
         "modules/packages/device/swift/*.swift",
         "modules/packages/dictionary/swift/*.swift",
         "modules/packages/in-app-browser/swift/Browser.swift",
+        "modules/packages/language-model/swift/*.swift",
         "modules/packages/local-auth/swift/*.swift",
         "modules/packages/local-network/swift/LocalNetwork.swift",
         "modules/packages/location/swift/Location.swift",
+        "modules/packages/media/swift/Viewfinder.swift",
         "modules/packages/media/swift/ExactMedia.swift",
         "modules/packages/media/swift/RecordingProvider.swift",
         "modules/packages/media/swift/RecordingLevel.swift",
         "modules/packages/notifications/swift/*.swift",
         "modules/packages/passkeys/swift/*.swift",
+        "modules/packages/sign-in/swift/ExactSignIn.swift",
+        "modules/packages/sign-in/swift/AppleProvider.swift",
+        "modules/packages/photos/swift/*.swift",
         "modules/packages/translation/swift/*.swift",
     ):
         for source in ROOT.glob(pattern):
@@ -510,11 +515,13 @@ def stage_android(core, directory, commit):
         # Only the kit of an app with sounds has the second library.
         for library in kit.glob("libexact_*.so"):
             shutil.copyfile(library, dest / library.name)
-    for name in ("android/hybrid/build.sh", "android/hybrid/delivery.sh", "android/hybrid/kotlin.sh",
+    for name in ("android/hybrid/build.sh", "android/hybrid/delivery.sh", "android/hybrid/kotlin.sh", "android/hybrid/host-sources.sh",
                  "android/hybrid/host-products.sh", "android/hybrid/plan-features.sh",
-                 "android/hybrid/play-input.sh", "android/hybrid/package-apk.sh",
+                 "android/hybrid/play-input.sh", "android/hybrid/package-apk.sh", "android/hybrid/icons.sh",
+                 "android/hybrid/provider-flags.sh",
                  "android/hybrid/consumer_rules.py",
-                 "android/hybrid/rust-modules.sh", "android/hybrid/sounds.sh",
+                 "android/hybrid/rust-modules.sh", "android/hybrid/abis.sh", "android/hybrid/rust-queries.sh",
+                 "android/hybrid/sounds.sh", "android/hybrid/widgets.sh", "android/hybrid/offline.sh",
                  "android/hybrid/compile/compile-only.txt",
                  "android/hybrid/compile/ExactProtocol.kt",
                  "android/hybrid/compile/ImageResultsStub.kt",

@@ -7,8 +7,10 @@ public class Paint {
     public enum Join { ROUND }
     public void setStrokeCap(Cap cap) {}
     public void setStrokeJoin(Join join) {}
-    public void setShadowLayer(float radius, float x, float y, int color) {}
-    public void clearShadowLayer() {}
+    private float shadowRadius;
+    public void setShadowLayer(float radius, float x, float y, int color) { shadowRadius = radius; }
+    public void clearShadowLayer() { shadowRadius = 0; }
+    public float getShadowLayerRadius() { return shadowRadius; }
     public Shader setShader(Shader shader) { return null; }
 
     public enum Style { FILL, STROKE, FILL_AND_STROKE }
@@ -46,8 +48,11 @@ public class Paint {
     public void setTextSize(float value) { size = value; }
     public Typeface setTypeface(Typeface face) { return face; }
     public float getLetterSpacing() { return 0; }
-    public void setUnderlineText(boolean value) {}
-    private boolean strike;
+    private boolean underline, strike;
+    public void setUnderlineText(boolean value) { underline = value; }
+    public float getUnderlinePosition() { return 2; }
+    public float getUnderlineThickness() { return 1; }
+    public float getStrikeThruPosition() { return -5; }
     public void setStrikeThruText(boolean value) { strike = value; }
 
     public void setAntiAlias(boolean value) {}
@@ -57,21 +62,34 @@ public class Paint {
     public void setFontFeatureSettings(String value) {}
     public android.os.LocaleList getTextLocales() { return null; }
     public void setTextLocales(android.os.LocaleList value) {}
-    public boolean isUnderlineText() { return false; }
+    public boolean isUnderlineText() { return underline; }
     public boolean isStrikeThruText() { return strike; }
 
     public Paint() {}
     public Paint(int flags) {}
+    public Paint(Paint paint) { set(paint); }
+    public boolean isElegantTextHeight() { return false; }
+    public void set(Paint paint) {
+        size = paint.size;
+        color = paint.color;
+        filter = paint.filter;
+        shadowRadius = paint.shadowRadius;
+        underline = paint.underline;
+        strike = paint.strike;
+    }
 
     public int getColor() { return color; }
     public void setColor(int c) { color = c; }
+    public int getAlpha() { return color >>> 24; }
+    public void setAlpha(int alpha) { color = color & 0xFFFFFF | alpha << 24; }
     public float getStrokeWidth() { return strokeWidth; }
     public void setStrokeWidth(float w) { strokeWidth = w; }
     public Style getStyle() { return style; }
     public void setStyle(Style s) { style = s; }
     public Xfermode getXfermode() { return xfermode; }
-    public ColorFilter getColorFilter() { return null; }
-    public ColorFilter setColorFilter(ColorFilter filter) { return filter; }
+    private ColorFilter filter;
+    public ColorFilter getColorFilter() { return filter; }
+    public ColorFilter setColorFilter(ColorFilter value) { return filter = value; }
     public Xfermode setXfermode(Xfermode x) {
         xfermode = x;
         return x;

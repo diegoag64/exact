@@ -30,6 +30,7 @@ component App:
         text "Tokyo"
         text "東京" lang=tag
       text "Plain 骨" testId="plain"
+      text (step == 1 ? "北京" : "東京") lang=tag testId="city"
       list virtualized=true width=180 height=32 estimated-item-height=32:
         for row in [step] key=row:
           row height=32:

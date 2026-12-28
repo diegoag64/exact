@@ -1,6 +1,6 @@
 //! Capability selection from the effective Vulkan API, advertised extensions and features.
 use crate::SurfacePlatform;
-use ash::{ext, google, khr, vk};
+use ash::{android, ext, google, khr, vk};
 use exact_gpu_device::{Capabilities, Capability};
 use std::ffi::CStr;
 
@@ -43,6 +43,7 @@ pub struct Profile {
     pub display_timing: bool,
     pub independent_blend: bool,
     pub indirect_first_instance: bool,
+    pub draw_indirect_count: bool,
     pub sampler_anisotropy: bool,
     pub max_sampler_anisotropy: u8,
     pub sample_count_two: bool,
@@ -53,9 +54,12 @@ pub struct Profile {
     pub texture_compression_bc: bool,
     pub texture_compression_etc2: bool,
     pub shader_f16: bool,
+    pub compute_subgroups: bool,
     pub timestamp_queries: bool,
     pub timestamp_valid_bits: u32,
     pub transient_attachments: bool,
+    /// Whether it draws into memory that Android's window system shows.
+    pub layer_memory: bool,
 }
 
 impl Profile {
@@ -111,6 +115,11 @@ impl Profile {
                 && has(google::display_timing::NAME)
                 && has(khr::swapchain::NAME),
             independent_blend: features.core.independent_blend != vk::FALSE,
+            // The GPU count itself must fit maxDrawIndirectCount even when
+            // maxDrawCount is smaller. Accept arbitrary u32 counters only.
+            draw_indirect_count: has(khr::draw_indirect_count::NAME)
+                && limits.max_draw_indirect_count == u32::MAX
+                && features.core.multi_draw_indirect != vk::FALSE,
             indirect_first_instance: features.core.draw_indirect_first_instance != vk::FALSE,
             sampler_anisotropy: features.core.sampler_anisotropy != vk::FALSE,
             max_sampler_anisotropy: if features.core.sampler_anisotropy != vk::FALSE
@@ -128,6 +137,7 @@ impl Profile {
             texture_compression_astc: features.core.texture_compression_astc_ldr != vk::FALSE,
             texture_compression_bc: features.core.texture_compression_bc != vk::FALSE,
             texture_compression_etc2: features.core.texture_compression_etc2 != vk::FALSE,
+            compute_subgroups: false,
             shader_f16: (core12
                 || (has(khr::shader_float16_int8::NAME) && has(khr::_16bit_storage::NAME)))
                 && features.float16_int8.shader_float16 != vk::FALSE
@@ -138,6 +148,10 @@ impl Profile {
                 && limits.timestamp_period > 0.0,
             timestamp_valid_bits: features.timestamp_valid_bits,
             transient_attachments: features.has_lazily_allocated_heap,
+            // Software drivers for other systems have these too.
+            layer_memory: cfg!(target_os = "android")
+                && has(android::external_memory_android_hardware_buffer::NAME)
+                && has(ext::queue_family_foreign::NAME),
         })
     }
 
@@ -181,6 +195,11 @@ impl Profile {
             ),
             (self.maintenance5, khr::maintenance5::NAME),
             (self.robustness2, ext::robustness2::NAME),
+            (self.layer_memory, ext::queue_family_foreign::NAME),
+            (
+                self.layer_memory,
+                android::external_memory_android_hardware_buffer::NAME,
+            ),
         ] {
             if enabled {
                 names.push(name);
@@ -210,8 +229,16 @@ impl Profile {
                 IndirectFirstInstance,
                 self.indirect_first_instance && self.maintenance5 && self.robustness2,
             ),
+            (
+                MultiDrawIndirectCount,
+                self.draw_indirect_count
+                    && self.indirect_first_instance
+                    && self.maintenance5
+                    && self.robustness2,
+            ),
             (TransientAttachments, self.transient_attachments),
             (ShaderF16, self.shader_f16),
+            (ComputeSubgroups, self.compute_subgroups),
             (TextureCompressionAstc, self.texture_compression_astc),
             (TextureCompressionBc, self.texture_compression_bc),
             (TextureCompressionEtc2, self.texture_compression_etc2),
@@ -233,9 +260,16 @@ impl Profile {
                 self.indirect_first_instance && self.maintenance5 && self.robustness2,
             ),
             (MultiDrawIndirect, false),
-            (MultiDrawIndirectCount, false),
+            (
+                MultiDrawIndirectCount,
+                self.draw_indirect_count
+                    && self.indirect_first_instance
+                    && self.maintenance5
+                    && self.robustness2,
+            ),
             (TransientAttachments, self.transient_attachments),
             (ShaderF16, self.shader_f16),
+            (ComputeSubgroups, self.compute_subgroups),
             (TextureCompressionAstc, self.texture_compression_astc),
             (TextureCompressionBc, self.texture_compression_bc),
             (TextureCompressionEtc2, self.texture_compression_etc2),
@@ -369,6 +403,38 @@ mod anisotropy_tests {
     }
 
     #[test]
+    fn counted_draws_require_unrestricted_counters_and_sized_robust_fetch() {
+        let mut features = Features::default();
+        features.core.robust_buffer_access = vk::TRUE;
+        features.core.draw_indirect_first_instance = vk::TRUE;
+        features.core.multi_draw_indirect = vk::TRUE;
+        features.maintenance.maintenance5 = vk::TRUE;
+        features.robustness.robust_buffer_access2 = vk::TRUE;
+        let select = |max, extension| {
+            Profile::select::<crate::presentation_mode::Plain>(
+                vk::API_VERSION_1_3,
+                &features,
+                |name| extension || name != khr::draw_indirect_count::NAME,
+                &vk::PhysicalDeviceLimits {
+                    max_draw_indirect_count: max,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+        };
+        let caps = Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+        let mut supported = select(u32::MAX, true);
+        assert!(supported.supported_capabilities().contains(caps));
+        assert!(supported.grant(caps).is_ok());
+        supported.robustness2 = false;
+        for fallback in [supported, select(65535, true), select(u32::MAX, false)] {
+            assert!(!fallback.supported_capabilities().contains(caps));
+            assert!(fallback.grant(caps).is_err());
+        }
+    }
+
+    #[test]
     fn capability_probing_and_grant_enforce_f16_extensions_timestamps_and_lazy_heap() {
         let mut features = Features::default();
         features.core.robust_buffer_access = vk::TRUE;
@@ -435,7 +501,7 @@ mod anisotropy_tests {
             )
             .is_ok()
         );
-        // Unimplemented capabilities remain ungranted.
+        // Unsupported capabilities remain ungranted.
         for ungranted in [
             Capabilities::MULTI_DRAW_INDIRECT,
             Capabilities::MULTI_DRAW_INDIRECT_COUNT,

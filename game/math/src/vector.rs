@@ -28,6 +28,12 @@ macro_rules! record {
             fn encode(&self, w: &mut Writer) {
                 $(self.$field.encode(w);)+
             }
+            const SIZE: Option<usize> = Some(std::mem::size_of::<Self>());
+            #[inline(always)]
+            fn place(&self, out: &mut [u8]) {
+                $(let out = exact_game_data::place(&self.$field, out);)+
+                debug_assert!(out.is_empty());
+            }
             #[inline]
             fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
                 Ok(Self { $($field: Data::decode(r)?),+ })
@@ -545,6 +551,13 @@ impl Data for Pose {
         self.translation.encode(w);
         self.rotation.encode(w);
         self.scale.encode(w);
+    }
+    const SIZE: Option<usize> = Some(std::mem::size_of::<Self>());
+    #[inline(always)]
+    fn place(&self, out: &mut [u8]) {
+        let out = exact_game_data::place(&self.translation, out);
+        let out = exact_game_data::place(&self.rotation, out);
+        self.scale.place(out);
     }
     fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
         Ok(Self {

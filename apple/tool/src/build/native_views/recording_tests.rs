@@ -1,5 +1,5 @@
 use super::*;
-use local::media::{LEVEL, PACKAGE_ID, PLAYBACK_LEVEL, START, START_VIDEO};
+use local::media::{LEVEL, PACKAGE_ID, PHOTO, PLAYBACK_LEVEL, START, START_VIDEO};
 
 #[test]
 fn recording_alone_selects_only_foreground_calls() {
@@ -68,11 +68,13 @@ fn recording_providers(check: impl Fn(&Packages)) {
         &[START_VIDEO],
         &[START, START_VIDEO],
         &[START, START_VIDEO, LEVEL],
+        &[START, START_VIDEO, LEVEL, PHOTO],
         &[PLAYBACK_LEVEL],
         &[PLAYBACK_LEVEL, START],
         &[PLAYBACK_LEVEL, START, LEVEL],
         &[PLAYBACK_LEVEL, START_VIDEO],
     ] {
+        let photos = calls.contains(&PHOTO);
         let video = calls.contains(&START_VIDEO);
         let level = calls.contains(&LEVEL);
         let playback = calls.contains(&PLAYBACK_LEVEL);
@@ -81,6 +83,15 @@ fn recording_providers(check: impl Fn(&Packages)) {
             "use {} from \"{PACKAGE_ID}\"\ncomponent App:\n",
             calls.join(", ")
         );
+        if photos {
+            source.insert_str(
+                0,
+                &format!("use Viewfinder as camera-preview from \"{PACKAGE_ID}\"\n"),
+            );
+            source.push_str(
+                "  mutation shot as shape string\n  action shutter:\n    send shot = takePhoto()\n",
+            );
+        }
         if level {
             writeln!(source, "  resource level = {LEVEL}() as shape number").unwrap();
         }
@@ -93,11 +104,14 @@ fn recording_providers(check: impl Fn(&Packages)) {
         }
         let actions = calls
             .iter()
-            .filter(|name| ![LEVEL, PLAYBACK_LEVEL].contains(name));
+            .filter(|name| ![LEVEL, PLAYBACK_LEVEL, PHOTO].contains(name));
         for name in actions.clone() {
             writeln!(source, "  action do{name}:\n    {name}()").unwrap();
         }
         source.push_str("  view:\n    column:\n");
+        if photos {
+            source.push_str("      camera-preview(width=200, height=200)\n      button \"Shutter\" press=shutter\n");
+        }
         if level {
             source.push_str("      text `${level}`\n");
         }
@@ -136,6 +150,7 @@ fn recording_providers(check: impl Fn(&Packages)) {
             [playback; 2]
         );
         assert_eq!(links("PlaybackProvider.swift"), !records);
+        assert_eq!(links("Viewfinder.swift"), photos);
         assert_eq!(
             [links("ExactMedia.swift"), pkg.temporary_files],
             [records; 2]
@@ -191,6 +206,48 @@ fn video_provider_selection() {
     recording_providers(|_| {});
 }
 
+fn check_silent_provider(ctx: &Build<'_>) {
+    let path = |name: &str| ctx.out.join(name).display().to_string();
+    let source = path("Provider.swift");
+    let object = path("Provider.o");
+    let client = path("Client");
+    fs::write(
+        &source,
+        "import ExactModules\nprint(CallOrigin(rawValue: CommandLine.arguments[0]) as Any)\n",
+    )
+    .unwrap();
+    let swift = |args: &[&str]| {
+        let mut command = strings(&["--sdk", ctx.sdk_name, "swiftc", "-target", ctx.triple]);
+        command.extend(strings(args));
+        crate::run("xcrun", &command).unwrap();
+    };
+    swift(&[
+        "-swift-version",
+        "6",
+        "-Osize",
+        "-whole-module-optimization",
+        "-I",
+        ctx.out.to_str().unwrap(),
+        "-emit-object",
+        &source,
+        "-o",
+        &object,
+    ]);
+    swift(&[
+        "-Xlinker",
+        "-dead_strip",
+        &object,
+        &path("libExactModules.a"),
+        "-o",
+        &client,
+    ]);
+    // Some linkers discard unused auto-linked frameworks even without -dead_strip_dylibs.
+    let loads = crate::run("otool", &strings(&["-L", &client])).unwrap();
+    let options = crate::run("otool", &strings(&["-l", &object])).unwrap();
+    assert!(!loads.contains("AVFAudio"), "{loads}");
+    assert!(!options.contains("AVFAudio"), "provider requested AVFAudio");
+}
+
 #[test]
 #[ignore = "requires the iOS Simulator SDK"]
 fn compile_video_provider() {
@@ -200,7 +257,8 @@ fn compile_video_provider() {
         .unwrap();
     let sdk = String::from_utf8(sdk.stdout).unwrap();
     let cache = tempfile::tempdir().unwrap();
-    recording_providers(|pkg| {
+    let linked = std::sync::Once::new();
+    let compile = |pkg: &Packages| {
         let out = tempfile::tempdir().unwrap();
         let ctx = Build {
             out: out.path(),
@@ -212,20 +270,47 @@ fn compile_video_provider() {
             has_exact_modules: false,
         };
         pkg.attach(&ctx, &mut Vec::new()).unwrap();
+        linked.call_once(|| check_silent_provider(&ctx));
+        let archive = std::process::Command::new("ar")
+            .arg("-t")
+            .arg(out.path().join("libExactModules.a"))
+            .output()
+            .unwrap();
+        assert!(archive.status.success());
+        let members = String::from_utf8(archive.stdout).unwrap();
+        assert!(
+            members.lines().any(|m| m.starts_with("ExactAudioHold")),
+            "{members}"
+        );
         let nm = std::process::Command::new("nm")
             .arg(out.path().join("libExactMedia.a"))
             .output()
             .unwrap();
         assert!(nm.status.success());
         let symbols = String::from_utf8(nm.stdout).unwrap();
-        let video = pkg.purposes.contains_key("NSCameraUsageDescription");
-        for name in ["AVCaptureSession", "MovieWriter"] {
-            assert_eq!(symbols.contains(name), video, "{name}");
-        }
+        let camera = pkg.purposes.contains_key("NSCameraUsageDescription");
+        assert_eq!(symbols.contains("AVCaptureSession"), camera);
+        assert_eq!(
+            symbols.contains("MovieWriter"),
+            camera && pkg.temporary_files
+        );
+        assert_eq!(symbols.contains("PhotoProvider"), pkg.views);
+        let shares_preview = symbols
+            .lines()
+            .any(|s| s.contains("PhotoProvider") && s.contains("MoviePreview"));
+        assert_eq!(shares_preview, pkg.views && symbols.contains("MovieWriter"));
         let records = pkg.temporary_files;
         assert_eq!(symbols.contains("AVAudioRecorder"), records);
         assert_eq!(symbols.contains("playbackLevel"), pkg.playback_level);
-    });
+    };
+    recording_providers(compile);
+    let app = root().join("modules/packages/media/tests/still");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&app.join("app.contract"), "ios").unwrap()
+    else {
+        panic!("expected a standalone camera")
+    };
+    compile(&ios(&plan, &app).unwrap());
 }
 
 #[cfg(target_os = "macos")]
@@ -268,4 +353,40 @@ fn local_provider_retries_a_recording() -> crate::Result<()> {
         report["bytes"]
     );
     Ok(())
+}
+
+#[test]
+fn still_camera_links_only_the_view_and_shutter() {
+    let app = root().join("modules/packages/media/tests/still");
+    let entry = app.join("app.contract");
+    let contract::PortCompiled::Ordinary(plan, map) =
+        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+    else {
+        panic!("expected a standalone camera")
+    };
+    let pkg = ios(&plan, &app).unwrap();
+    assert!(pkg.calls && pkg.views && !pkg.temporary_files);
+    let bindings = &pkg.providers[0].bindings;
+    assert!(bindings.contains("let facingMode:"));
+    assert!(!bindings.contains("object-fit") && !bindings.contains("let zoom:"));
+    assert_eq!(pkg.providers.len(), 1);
+    assert_eq!(pkg.providers[0].sources.len(), 1);
+    assert!(pkg.purposes.contains_key("NSCameraUsageDescription"));
+    assert!(!pkg.purposes.contains_key("NSMicrophoneUsageDescription"));
+    contract::check_plan_target(&plan, "web", Some(&map), &entry).unwrap();
+    for target in ["macos", "windows", "linux"] {
+        let errors = contract::check_plan_target(&plan, target, Some(&map), &entry).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("Viewfinder")),
+            "{errors:?}"
+        );
+    }
+    let mut stale = plan.clone();
+    stale.views[0].extension = stale.views[0].tag;
+    assert!(ios(&stale, &app).is_err());
+    let mut missing = plan.clone();
+    missing.views.clear();
+    let errors = contract::check_plan_target(&missing, "ios", Some(&map), &entry).unwrap_err();
+    assert!(errors.iter().any(|e| e.message.contains("Viewfinder")));
+    assert!(ios(&missing, &app).is_err());
 }

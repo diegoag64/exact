@@ -62,6 +62,7 @@ pub(super) struct Selected {
     pub(super) watch: Option<contract::WatchEntry>,
     /// The app's id and the states that it sends to its watch app.
     pub(super) watch_state: Option<(String, Vec<String>)>,
+    pub(super) tools: Option<widgets::tools::Tools>,
     /// The Swift with which the app reads the choices of its placed widgets.
     pub(super) placed_widgets: Option<String>,
     pub(super) links: Option<String>,
@@ -258,11 +259,14 @@ impl Selected {
             }
         }
         self.config.timer_delays = crate::selection::timer_delays(plan, self.config.any_expression);
+        self.config.destructive_button = exact_core_link::plan_uses_destructive_button(plan);
         self.config.button_hints = selection::control_hints(plan);
         self.config.access_options = exact_core_plan::access_options(plan);
+        self.config.accessibility_actions = exact_core_plan::accessibility_actions(plan);
         self.config.uikit.access_focus = selection::accessibility_focus(plan);
-        self.config.uikit.show_picker = super::sharing::uses_show_picker(plan);
-        reject_if!(standalone && self.own == Some(Own::Seed) && self.config.uikit.show_picker =>
+        self.config.uikit.access_disabled = selection::access_disabled(plan);
+        self.config.show_picker = super::sharing::uses_show_picker(plan);
+        reject_if!(standalone && self.own == Some(Own::Seed) && self.config.show_picker =>
             "showPicker requires a per-app UIKit archive. Build with core instead of core-seed.".into());
         self.config.uikit.shared_elements = exact_core_plan::shared_elements(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
@@ -272,7 +276,10 @@ impl Selected {
         self.config.playback =
             crate::admit::playback(plan, manifest, per_app).map_err(|(_, message)| message)?;
         self.config.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
-        self.config.clipboard_html = super::native_views::local::writes_clipboard_html(plan);
+        use exact_module_schema::local::{clipboard, sanitizes_clipboard};
+        self.config.clipboard_html = [clipboard::WRITE_HTML, clipboard::WRITE_PNG]
+            .into_iter()
+            .any(|call| sanitizes_clipboard(plan, call));
         let tasks = manifest["background_tasks"].as_array();
         self.background_tasks = tasks.is_some_and(|entries| !entries.is_empty());
         self.module_tasks =
@@ -297,7 +304,7 @@ impl Selected {
         }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_field_decorations(plan) {
             reject_if!(!per_app => message.into());
-            self.config.uikit.field_decorations = true;
+            self.config.field_decorations = true;
         }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_atom_faces(plan) {
             reject_if!(!per_app => message.into());
@@ -316,25 +323,27 @@ impl Selected {
         reject_if!(hatches && !per_app =>
             "UIKit element hatches require a per-app standalone UIKit archive".into());
         let screen = self.config.wakelock || self.config.uikit.orientationlock;
-        if self.config.queries.is_none()
+        if (!standalone || self.config.queries.is_none())
             && !self.config.uikit.remote_tab_icons
             && !self.config.playback.needs_own_app()
             && self.config.data_actor.is_empty()
             && (!standalone || self.config.event_streams.is_empty())
             && !self.uses_local_provider(plan)
-            && !self.config.uikit.field_decorations
+            && !self.config.field_decorations
             && !self.config.inline_atoms
             && !hatches
             && !(standalone && self.config.clipboard_writer)
-            && !(per_app && self.config.uikit.show_picker)
+            && !(per_app && self.config.show_picker)
             && !(standalone && self.config.geometry_observers)
-            && !(standalone && self.config.list_selection)
+            && !(standalone && (self.config.list_selection || self.config.list_pins))
             && !screen
             && !self.config.sounds
             && !self.config.reader
             && !(per_app && self.config.timer_delays)
             && !self.config.uikit.button_metrics
             && !(per_app && exact_core_plan::text_language(plan))
+            && !(per_app && exact_core_plan::inset::inset_clip(plan))
+            && !(per_app && exact_core_plan::text_size_limit(plan))
         {
             return Ok(());
         }
@@ -357,6 +366,8 @@ impl Selected {
         manifest: &serde_json::Value,
         (has_canvas, resident, origin): (bool, bool, bool),
     ) -> Result<()> {
+        reject_if!(has_canvas && self.watch_state.is_some() =>
+            "An iOS app with its own Canvas drawer cannot sync watch state. Remove watch.sync from app.json or remove the drawer.".into());
         super::native_views::configure(&mut self.packages, has_canvas, resident)?;
         if self.module_host {
             self.packages.enable_installed_abi();
@@ -371,11 +382,18 @@ impl Selected {
             resident || self.is_dynamic_core() || selection::text_popover(plan);
         self.config.popover_anchor =
             resident || self.is_dynamic_core() || selection::popover_anchor(plan);
+        self.config.shared_labels =
+            resident || self.is_dynamic_core() || selection::shared_labels(plan);
+        self.config.scroll_clip =
+            resident || self.is_dynamic_core() || exact_core_plan::scroll_clip_margin(plan);
+        self.config.box_edges = resident || self.is_dynamic_core() || selection::box_edges(plan);
         self.config.background_layers =
             resident || self.is_dynamic_core() || selection::background_layers(plan);
         let choice = exact_apple_stamp::classify::unlinked_pane_choice(plan);
         self.config.pane_choice = resident || self.is_dynamic_core() || choice.is_some();
         self.config.uikit.positions = !has_canvas && !resident && keyed_translation(plan);
+        self.config.uikit.resource_usage =
+            self.links_every_reader(resident) || selection::resource_usage(plan);
         if has_canvas || origin {
             if let Some((_, message)) = selection::unlinked_file_drops(plan) {
                 return Err(message.into());
@@ -385,6 +403,10 @@ impl Selected {
         reject_if!(!app_host && self.uses_local_provider(plan) =>
             "Local Swift providers require a standalone UIKit app".into());
         let standalone = app_host && !self.config.worlds;
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_list_pins(plan) {
+            reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
+            self.config.list_pins = true;
+        }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_list_selection(plan) {
             reject_if!(!(standalone || origin) || matches!(self.own, Some(Own::Seed | Own::DynamicCore)) => message.into());
             self.config.list_selection = true;
@@ -447,6 +469,14 @@ impl Selected {
     /// Whether to link the interactive benchmark & Stress Lab overlay (`apps/tier2-text`).
     pub(super) fn has_tier2_stress_lab(&self) -> bool {
         self.is_tier2() && self.stress_lab
+    }
+
+    pub(super) fn set_tools(&mut self, tools: Option<widgets::tools::Tools>) {
+        if tools.is_some() {
+            self.own.get_or_insert(Own::Core);
+            self.config.uikit.app_intents = true;
+        }
+        self.tools = tools;
     }
 
     /// Selects `exact_apple_world` on a core product when the app declares `worlds`.
@@ -607,8 +637,10 @@ impl Selected {
     ) -> Result<()> {
         self.config.switch_control = exact_core_plan::needs_switch(plan);
         self.config.system_spacing = exact_core_plan::needs_system_spacing(plan);
+        self.config.lossless_changes = exact_core_plan::lossless_changes(plan);
         self.config.shared_streams = exact_core_plan::shares_streams(plan);
         self.config.uikit.scroll_drag_end = crate::selection::scroll_drag_end(plan);
+        self.config.snap_changes = exact_core_plan::snap_changes(plan);
         self.config.swipe_toggles = exact_core_plan::presentation::has_swipe_toggles(plan);
         self.config.uikit.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
         self.config.uikit.section_reorder = exact_core_plan::lists::uses_section_reorder(plan);
@@ -622,9 +654,11 @@ impl Selected {
             self.config.markdown_runs = crate::selection::markdown_labels(plan);
             self.config.control_label = crate::selection::control_label(plan);
             self.config.select_control = exact_core_link::plan_uses_select(plan);
+            self.config.search_tokens = exact_core_plan::search_tokens(plan);
             self.config.live_options = exact_core_plan::select_mounts(plan).next().is_some();
             self.config.uikit.key_routes = crate::selection::window_keys(plan);
             self.config.uikit.pointer_events = exact_core_plan::pointer_events(plan);
+            self.config.uikit.pointer_samples = plan.names_samples();
             self.config.uikit.context_events = crate::selection::context_events(plan);
             self.config.bundle_version = exact_core_plan::host_facts::reads_bundle_version(plan);
             self.config.localized = exact_origin_state::time::reads_region(plan);
@@ -657,8 +691,8 @@ impl Selected {
         header.clear();
         if self.is_tier2() {
             header.push_str(swift_hooks::TIER2_TEXT_C_HEADER);
-            if self.config.canonical {
-                header.push_str("#include \"Canonical.h\"\n");
+            if self.config.uniform {
+                header.push_str("#include \"Uniform.h\"\n");
             }
             if self.has_tier2_stress_lab() {
                 header.push_str(swift_hooks::TIER2_STRESS_LAB_C_HEADER);
@@ -689,17 +723,21 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
 
     pub(super) fn emit_wall_clock(
         &self,
-        archive: Option<SessionArchive>,
+        (archive, canvas): (Option<SessionArchive>, Option<canvas::Configuration>),
         worker: bool,
         header: &mut String,
         registry: &mut String,
     ) {
-        if self.config.wall_clock || self.is_dynamic_core() || archive.is_some_and(|a| a.wall_clock)
+        if self.config.wall_clock
+            || self.is_dynamic_core()
+            || archive.is_some_and(|a| a.wall_clock)
+            || canvas.is_some_and(|c| c.wall_clock)
         {
             link_wall_clock(header, registry, worker, false);
             let localized = self.config.localized
                 || self.is_dynamic_core()
-                || archive.is_some_and(|a| a.localized);
+                || archive.is_some_and(|a| a.localized)
+                || canvas.is_some_and(|c| c.localized);
             *registry += "@MainActor private var wallClockNotifications: [Notification.Name] { [UIApplication.significantTimeChangeNotification, .NSSystemTimeZoneDidChange";
             if localized {
                 *registry += ", NSLocale.currentLocaleDidChangeNotification";
@@ -750,20 +788,20 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
         }
     }
 
-    /// The canonical renderer's object, for an app that chooses it.
-    pub(super) fn canonical_archive(
+    /// The uniform renderer's object, for an app that chooses it.
+    pub(super) fn uniform_archive(
         &self,
         out: &Path,
         options: Options,
         (catalogue, target, piece): (&str, Option<&str>, &str),
         minimum_os: &str,
     ) -> Result<Option<PathBuf>> {
-        let Some(target) = target.filter(|_| self.config.canonical) else {
+        let Some(target) = target.filter(|_| self.config.uniform) else {
             return Ok(None);
         };
         let plan = self.ios_plan(options.development, (catalogue, target, piece), false);
         let release = !options.development;
-        super::canonical_archive(&plan, minimum_os, release, out).map(Some)
+        super::uniform_archive(&plan, minimum_os, release, out).map(Some)
     }
 
     /// The archive the product links: its own session archive, built in its directory, or

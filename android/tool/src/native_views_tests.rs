@@ -11,7 +11,9 @@ use crate::tests::elf;
 use crate::PAGE;
 use std::ffi::OsString;
 
+mod car_tests;
 mod provider_dex_tests;
+mod verify_tests;
 
 fn compile_app(
     manifest_json: &str,
@@ -103,29 +105,6 @@ pub(crate) fn multi_class_dex(descriptors: &[&str]) -> Vec<u8> {
     let blob_start = class_defs_off + descriptors.len() * 32;
     dex[blob_start..blob_start + strings_blob.len()].copy_from_slice(&strings_blob);
     dex
-}
-
-#[test]
-fn seeded_parse_verify_hybrid_args_refuses_conflicting_native_view_flags() {
-    let args = |xs: &[&str]| xs.iter().map(OsString::from).collect::<Vec<_>>();
-    let err = parse_verify_hybrid_args(
-        &args(&["app.apk", "--expect-native-views", "--no-native-views"]),
-        "usage",
-    )
-    .unwrap_err();
-    assert!(err.contains("conflicting"), "{err}");
-    let err = parse_verify_hybrid_args(
-        &args(&["app.apk", "--no-native-views", "--expect-native-views"]),
-        "usage",
-    )
-    .unwrap_err();
-    assert!(err.contains("conflicting"), "{err}");
-    assert_eq!(
-        parse_verify_hybrid_args(&args(&["app.apk", "--expect-native-views"]), "usage")
-            .unwrap()
-            .expect_native_views,
-        Some(true)
-    );
 }
 
 #[test]
@@ -256,429 +235,6 @@ component App:
     assert!(!bad.exists());
 }
 
-#[test]
-fn seeded_hybrid_verify_enforces_native_view_p9_isolation_and_presence() {
-    let so = elf(PAGE);
-    let exp = HybridExpectation {
-        manifest: None,
-        package: "dev.exact.mapapp".into(),
-        world: None,
-        surfaces: false,
-        min_sdk: 29,
-        allow_cleartext: false,
-    };
-
-    let (_, _, plain_plan_bytes) = compile_app(
-        r#"{"name":"Plain","app":{"id":"dev.exact.mapapp","name":"Plain"}}"#,
-        "component App:\n  view:\n    text \"Hello\"\n",
-    );
-    let map_manifest = r#"{"name":"MapApp","app":{"id":"dev.exact.mapapp","name":"MapApp"},"modules":["map-box"]}"#;
-    let (map, nv_plan, nv_plan_bytes) = compile_app(
-        map_manifest,
-        "component App:\n  view:\n    map-box city=\"sf\" width=200 height=120\n",
-    );
-
-    // The APK below supplies synthetic provider DEX. A bare tag by itself supplies no Kotlin.
-    let err =
-        stage_android_native_views(&nv_plan, &map.path().join("app"), &map.path().join("stage"))
-            .unwrap_err();
-    assert!(err.contains("local/<slug>"), "{err}");
-
-    let mut nv_so_tools = MockTools::plain("dev.exact.mapapp", false);
-    nv_so_tools.android_dynamic_symbols = Some(format!(
-        "{}0000000000001100 T Java_exact_android_ExactNativeViewHost_nativeCapability\n",
-        nv_so_tools.android_symbols
-    ));
-    nv_so_tools
-        .android_symbols
-        .push_str("0000000000002000 t exact_android::native_views::encode_native_views_tail\n");
-
-    // Seed 1: Non-native-view APK leaking any native-view class in DEX refused (P9).
-    for leaked_desc in [
-        "Lexact/android/ExactModule;",
-        "Lexact/android/ExactNativeInstance;",
-        "Lexact/android/ExactNativeEvents;",
-        "Lexact/android/ExactNativeContainer;",
-        "Lexact/android/ExactNativeViewHost$NativeBinding;",
-        "Lexact/android/app/GeneratedExactModuleEntry;",
-    ] {
-        let leaked_dex = minimal_dex(leaked_desc);
-        let apk = build_zip(
-            &[
-                ("AndroidManifest.xml", b"manifest", 0),
-                ("resources.arsc", b"res", 0),
-                ("classes.dex", &leaked_dex, 0),
-                ("assets/app.plan", &plain_plan_bytes, 0),
-                ("lib/arm64-v8a/libexact_android.so", &so, 0),
-            ],
-            true,
-        );
-        let err = verify_hybrid_with(
-            &apk,
-            &HybridVerifyOptions::default(),
-            &exp,
-            &MockTools::plain("dev.exact.mapapp", false),
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("zero-native-view isolation"),
-            "expected P9 refusal for {leaked_desc}, got: {err}"
-        );
-    }
-
-    // Seed 2: Non-native-view APK leaking capability export in shipped .so refused even without --unstripped-android.
-    let plain_dex = minimal_dex("Lexact/android/ExactActivity;");
-    let plain_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &plain_dex, 0),
-            ("assets/app.plan", &plain_plan_bytes, 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
-    let err = verify_hybrid_with(
-        &plain_apk,
-        &HybridVerifyOptions::default(),
-        &exp,
-        &nv_so_tools,
-    )
-    .unwrap_err();
-    assert!(err.contains("zero-native-view isolation"), "{err}");
-
-    // Seed 3: Non-native-view APK leaking exact_android::native_views symbols in unstripped .so refused.
-    let mut leaked_unstripped_only = MockTools::plain("dev.exact.mapapp", false);
-    leaked_unstripped_only
-        .android_symbols
-        .push_str("0000000000002000 t exact_android::native_views::encode_native_views_tail\n");
-    let err = verify_hybrid_with(
-        &plain_apk,
-        &HybridVerifyOptions {
-            unstripped_android: Some("android.so".into()),
-            ..Default::default()
-        },
-        &exp,
-        &leaked_unstripped_only,
-    )
-    .unwrap_err();
-    assert!(err.contains("zero-native-view isolation"), "{err}");
-
-    // Seed 4: Corrupt assets/app.plan fails closed (P13).
-    let corrupt_plan_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &plain_dex, 0),
-            ("assets/app.plan", b"NOT-A-VALID-PLAN", 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
-    let err = verify_hybrid_with(
-        &corrupt_plan_apk,
-        &HybridVerifyOptions::default(),
-        &exp,
-        &MockTools::plain("dev.exact.mapapp", false),
-    )
-    .unwrap_err();
-    assert!(err.contains("assets/app.plan decode failed"), "{err}");
-
-    // Seed 5: Malformed DEX header, unsupported version, trailing bytes, non-descriptor class,
-    // missing primary classes.dex, and numbering gap all fail closed (P13).
-    let mut bad_header_dex = plain_dex.clone();
-    bad_header_dex[0x24..0x28].copy_from_slice(&0x50u32.to_le_bytes());
-    let mut bad_version_dex = plain_dex.clone();
-    bad_version_dex[4..7].copy_from_slice(b"099");
-    let mut v041_legacy_dex = plain_dex.clone();
-    v041_legacy_dex[4..7].copy_from_slice(b"041");
-    let mut trailing_dex = plain_dex.clone();
-    trailing_dex.extend_from_slice(&[0u8; 4]);
-    let bad_desc_dex = minimal_dex("NOT_A_DESCRIPTOR");
-    for bad_dex in [
-        b"NOT-A-DEX".as_slice(),
-        &bad_header_dex,
-        &bad_version_dex,
-        &v041_legacy_dex,
-        &trailing_dex,
-        &bad_desc_dex,
-    ] {
-        let apk = build_zip(
-            &[
-                ("AndroidManifest.xml", b"manifest", 0),
-                ("resources.arsc", b"res", 0),
-                ("classes.dex", bad_dex, 0),
-                ("assets/app.plan", &plain_plan_bytes, 0),
-                ("lib/arm64-v8a/libexact_android.so", &so, 0),
-            ],
-            true,
-        );
-        let err = verify_hybrid_with(
-            &apk,
-            &HybridVerifyOptions::default(),
-            &exp,
-            &MockTools::plain("dev.exact.mapapp", false),
-        )
-        .unwrap_err();
-        assert!(err.contains("malformed DEX"), "{err}");
-    }
-    let only_classes2 = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes2.dex", &plain_dex, 0),
-            ("assets/app.plan", &plain_plan_bytes, 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
-    let err = verify_hybrid_with(
-        &only_classes2,
-        &HybridVerifyOptions::default(),
-        &exp,
-        &MockTools::plain("dev.exact.mapapp", false),
-    )
-    .unwrap_err();
-    assert!(err.contains("canonical contiguous"), "{err}");
-
-    let gap_dex_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &plain_dex, 0),
-            ("classes3.dex", &plain_dex, 0),
-            ("assets/app.plan", &plain_plan_bytes, 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
-    let err = verify_hybrid_with(
-        &gap_dex_apk,
-        &HybridVerifyOptions::default(),
-        &exp,
-        &MockTools::plain("dev.exact.mapapp", false),
-    )
-    .unwrap_err();
-    assert!(err.contains("canonical contiguous"), "{err}");
-
-    // Seed 5b: Duplicate class definitions across DEX files are refused (P13).
-    let dup_dex_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &plain_dex, 0),
-            ("classes2.dex", &plain_dex, 0),
-            ("assets/app.plan", &plain_plan_bytes, 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
-    let err = verify_hybrid_with(
-        &dup_dex_apk,
-        &HybridVerifyOptions::default(),
-        &exp,
-        &MockTools::plain("dev.exact.mapapp", false),
-    )
-    .unwrap_err();
-    assert!(err.contains("duplicate DEX class definitions"), "{err}");
-
-    // Seed 6: Omit one required class at a time from an otherwise valid APK.
-    let all_nv_descs = [
-        ("Lexact/android/SceneOverflowIndex;", "SceneOverflowIndex"),
-        ("Lexact/android/ExactNativeViewHost;", "ExactNativeViewHost"),
-        ("Lexact/android/ExactModule;", "ExactModule"),
-        ("Lexact/android/ExactNativeInstance;", "ExactNativeInstance"),
-        ("Lexact/android/ExactNativeEvents;", "ExactNativeEvents"),
-        (
-            "Lexact/android/ExactNativeContainer;",
-            "ExactNativeContainer",
-        ),
-        ("Lexact/android/ExactModuleEntry;", "ExactModuleEntry"),
-        (
-            "Lexact/android/app/GeneratedExactModuleEntry;",
-            "GeneratedExactModuleEntry",
-        ),
-    ];
-    let nv_apk = |plan: &[u8], omit: Option<&str>| {
-        let mut descs = vec!["Lexact/android/ExactActivity;"];
-        for (desc, name) in all_nv_descs {
-            if Some(name) != omit {
-                descs.push(desc);
-            }
-        }
-        build_zip(
-            &[
-                ("AndroidManifest.xml", b"manifest", 0),
-                ("resources.arsc", b"res", 0),
-                ("classes.dex", &multi_class_dex(&descs), 0),
-                ("assets/app.plan", plan, 0),
-                ("lib/arm64-v8a/libexact_android.so", &so, 0),
-            ],
-            true,
-        )
-    };
-    let verify =
-        |apk: &[u8]| verify_hybrid_with(apk, &HybridVerifyOptions::default(), &exp, &nv_so_tools);
-    let (_, _, mixed) = compile_app(
-        map_manifest,
-        r#"component App:
-  view:
-    column:
-      scroll overflow-x="auto" overflow-y="hidden":
-        row:
-          for label in ["One", "Two", "Three", "Four"] key=label:
-            text label width=240 flex-shrink=0
-      map-box city="sf" width=200 height=120
-"#,
-    );
-    verify(&nv_apk(&mixed, None)).unwrap();
-    let err = verify(&nv_apk(&mixed, Some("SceneOverflowIndex"))).unwrap_err();
-    assert!(err.contains("SceneOverflowIndex"), "{err}");
-    for (_, expected_name) in all_nv_descs {
-        let err = verify(&nv_apk(&nv_plan_bytes, Some(expected_name))).unwrap_err();
-        assert!(
-            err.contains(expected_name),
-            "omitting {expected_name} must fail closed, got: {err}"
-        );
-    }
-
-    // Seed 7: Native-view APK whose shipped .so lacks dynamic capability export refused even without --unstripped-android.
-    let valid_nv_apk = nv_apk(&nv_plan_bytes, None);
-    let err = verify_hybrid_with(
-        &valid_nv_apk,
-        &HybridVerifyOptions {
-            expect_native_views: Some(true),
-            ..Default::default()
-        },
-        &exp,
-        &MockTools::plain("dev.exact.mapapp", false),
-    )
-    .unwrap_err();
-    assert!(
-        err.contains("Java_exact_android_ExactNativeViewHost_nativeCapability"),
-        "{err}"
-    );
-
-    // Seed 8: Expectation flag mismatch against assets/app.plan refused (P13).
-    let err = verify_hybrid_with(
-        &valid_nv_apk,
-        &HybridVerifyOptions {
-            expect_native_views: Some(false),
-            ..Default::default()
-        },
-        &exp,
-        &nv_so_tools,
-    )
-    .unwrap_err();
-    assert!(err.contains("disagrees"), "{err}");
-
-    // Seed 9: DEX MUTF-8 decodes supplementary Unicode surrogate pairs and rejects wrong utf16_size.
-    let mut mutf8_dex = vec![0u8; 256];
-    mutf8_dex[..8].copy_from_slice(b"dex\n039\0");
-    let mutf8_len = mutf8_dex.len() as u32;
-    mutf8_dex[0x20..0x24].copy_from_slice(&mutf8_len.to_le_bytes());
-    mutf8_dex[0x24..0x28].copy_from_slice(&0x70u32.to_le_bytes());
-    mutf8_dex[0x28..0x2c].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-    mutf8_dex[0x38..0x3c].copy_from_slice(&1u32.to_le_bytes());
-    mutf8_dex[0x3c..0x40].copy_from_slice(&0x70u32.to_le_bytes());
-    mutf8_dex[0x40..0x44].copy_from_slice(&1u32.to_le_bytes());
-    mutf8_dex[0x44..0x48].copy_from_slice(&0x74u32.to_le_bytes());
-    mutf8_dex[0x60..0x64].copy_from_slice(&1u32.to_le_bytes());
-    mutf8_dex[0x64..0x68].copy_from_slice(&0x80u32.to_le_bytes());
-    mutf8_dex[0x70..0x74].copy_from_slice(&0xa0u32.to_le_bytes());
-    mutf8_dex[0x74..0x78].copy_from_slice(&0u32.to_le_bytes());
-    // "Lmyapp/V" (8) + U+1F600 as MUTF-8 surrogate pair (2 UTF-16 units, 6 bytes) + ";" (1) = 11 UTF-16 units.
-    let mutf8_bytes: &[u8] = &[
-        b'L', b'm', b'y', b'a', b'p', b'p', b'/', b'V', 0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80, b';',
-    ];
-    mutf8_dex[0xa0] = 11;
-    mutf8_dex[0xa1..0xa1 + mutf8_bytes.len()].copy_from_slice(mutf8_bytes);
-    mutf8_dex[0xa1 + mutf8_bytes.len()] = 0;
-    let mutf8_ok_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &mutf8_dex, 0),
-            ("assets/app.plan", &plain_plan_bytes, 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
-    verify_hybrid_with(
-        &mutf8_ok_apk,
-        &HybridVerifyOptions::default(),
-        &exp,
-        &MockTools::plain("dev.exact.mapapp", false),
-    )
-    .expect("valid MUTF-8 supplementary Unicode DEX class descriptor must pass");
-
-    mutf8_dex[0xa0] = 10; // wrong declared UTF-16 code-unit length
-    let mutf8_bad_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &mutf8_dex, 0),
-            ("assets/app.plan", &plain_plan_bytes, 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
-    let err = verify_hybrid_with(
-        &mutf8_bad_apk,
-        &HybridVerifyOptions::default(),
-        &exp,
-        &MockTools::plain("dev.exact.mapapp", false),
-    )
-    .unwrap_err();
-    assert!(err.contains("malformed DEX"), "{err}");
-
-    // Seed 10: Plain APK DEX leaking optional OcclusionSyncCache classes (e.g. D8 build) refused (P9).
-    for leaked_desc in [
-        "Lexact/android/OcclusionSyncCache;",
-        "Lexact/android/OcclusionSyncCache$ParentIndex;",
-        "Lexact/android/OcclusionSyncCacheKt;",
-    ] {
-        let leaked_cache_dex = multi_class_dex(&["Lexact/android/ExactActivity;", leaked_desc]);
-        let leaked_cache_apk = build_zip(
-            &[
-                ("AndroidManifest.xml", b"manifest", 0),
-                ("resources.arsc", b"res", 0),
-                ("classes.dex", &leaked_cache_dex, 0),
-                ("assets/app.plan", &plain_plan_bytes, 0),
-                ("lib/arm64-v8a/libexact_android.so", &so, 0),
-            ],
-            true,
-        );
-        let err = verify_hybrid_with(
-            &leaked_cache_apk,
-            &HybridVerifyOptions {
-                expect_native_views: Some(false),
-                ..Default::default()
-            },
-            &exp,
-            &MockTools::plain("dev.exact.mapapp", false),
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("OcclusionSyncCache") && err.contains("P9"),
-            "leaked {leaked_desc} must fail closed, got: {err}"
-        );
-    }
-
-    // Valid native-view APK passes when the plan, DEX and both libraries agree.
-    verify_hybrid_with(
-        &valid_nv_apk,
-        &HybridVerifyOptions {
-            expect_native_views: Some(true),
-            unstripped_android: Some("android.so".into()),
-            ..Default::default()
-        },
-        &exp,
-        &nv_so_tools,
-    )
-    .expect("valid native-view APK must pass");
-}
-
 mod manifest_tests;
 #[path = "native_views/protocol_tests.rs"]
 mod protocol;
@@ -721,6 +277,47 @@ fn stage_package(app: &std::path::Path, out: &std::path::Path) {
 }
 
 #[test]
+fn only_a_hinge_reader_stages_the_sensor() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (app, reads) in [
+        ("apps/hello", false),
+        ("modules/packages/sensors/tests/page", true),
+    ] {
+        let out = dir.path().join(if reads { "page" } else { "hello" });
+        stage_package(&root.join(app), &out);
+        assert_eq!(out.join("Hinge.kt").is_file(), reads);
+    }
+}
+
+#[test]
+fn manifest_check_refuses_a_stale_hinge_schema() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/sensors/tests/page");
+    let mut plan = android_plan(&app);
+    crate::check_manifests(&plan, &app, 29).unwrap();
+    let row = &mut plan.modules[0];
+    row.request = row.declared;
+    let error = crate::check_manifests(&plan, &app, 29).unwrap_err();
+    assert!(error.contains("Recompile local/@exact/sensors"), "{error}");
+}
+
+#[test]
+fn offline_refuses_local_network_discovery() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/local-network/tests/speakers");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("speakers");
+    let refusal =
+        crate::native_views::stage_or_check(&android_plan(&app), &app, Some(&out), None, true)
+            .unwrap_err();
+    assert!(
+        refusal.contains("@exact/local-network") && refusal.contains("--offline"),
+        "{refusal}"
+    );
+}
+
+#[test]
 fn recording_level_uses_the_packaged_recorder_and_no_camera() {
     let dir = tempfile::tempdir().unwrap();
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -747,7 +344,12 @@ component App:
     )
     .unwrap();
     let plain = dir.path().join("plain");
-    stage_package(&voice, &plain);
+    crate::native_views::stage_or_check(&android_plan(&voice), &voice, Some(&plain), None, true)
+        .unwrap();
+    let manifest = std::fs::read_to_string(plain.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains("android.permission.RECORD_AUDIO"));
+    assert!(!manifest.contains("android.permission.INTERNET"));
+    assert!(!manifest.contains("android.permission.ACCESS_NETWORK_STATE"));
     assert!(plain.join("RecordingProvider.kt").is_file());
     assert!(!plain.join("RecordingLevel.kt").exists());
 }
@@ -755,10 +357,14 @@ component App:
 #[path = "../../hybrid/tests/jvm/tools.rs"]
 mod tools;
 
+#[path = "native_views/app_icon_tests.rs"]
+mod app_icon;
 #[path = "native_views/maps_tests.rs"]
 mod maps;
 #[path = "native_views/media_tests.rs"]
 mod media;
+#[path = "native_views/passkeys_tests.rs"]
+mod passkeys;
 #[path = "native_views/provider_tests.rs"]
 mod providers;
 #[path = "native_views/scanner_tests.rs"]
@@ -851,6 +457,19 @@ fn network_changes_through_generated_calls() {
 
 #[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn exit_reasons_through_generated_calls() {
+    let main = "exact.android.exits.ExitTestKt";
+    run_with_doubles("device", "exits", main, &["exits-android"]);
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn a_pinned_widget_through_generated_calls() {
+    run_with_doubles("device", "pin", "exact.android.PinTestKt", &["pin-android"]);
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn location_through_generated_calls() {
     run_generated_calls("location", "nearby", "exact.android.LocationTestKt");
 }
@@ -863,6 +482,12 @@ fn nearby_services_through_generated_calls() {
         "speakers",
         "exact.android.LocalNetworkTestKt",
     );
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn hinge_changes_through_generated_calls() {
+    run_generated_calls("sensors", "page", "exact.android.HingeTestKt");
 }
 
 /// Writes the types that the host's calls take from the activity.
@@ -897,7 +522,15 @@ fn generated_calls_compile_against_the_listed_host_classes() {
         .env("stage", dir.path())
         .env("nv_stage", dir.path());
     let (kotlinc, stdlib) = tools::kotlin(&jdk);
-    let calls = ["location/tests/nearby", "media/tests/clip"].map(|app| {
+    let calls = [
+        "location/tests/nearby",
+        "media/tests/clip",
+        "media/tests/still",
+        "photos/tests/choose",
+        "photos/tests/find",
+        "sensors/tests/page",
+    ]
+    .map(|app| {
         let staged = dir.path().join(app.replace('/', "-"));
         stage_package(&root.join("../../modules/packages").join(app), &staged);
         let mut calls = kotlinc();
@@ -1047,6 +680,9 @@ fn passkeys_signal_through_generated_calls() {
     run_generated_calls("passkeys", "details", "exact.android.DetailsTestKt");
 }
 
+#[path = "native_views/language_model_tests.rs"]
+mod language_model;
+
 /// `ran_apart` for a test whose app also links libraries against the host's Kotlin.
 fn ran_with_kotlin(test: &str) -> bool {
     let apart = !links();
@@ -1094,13 +730,27 @@ fn push_through_generated_calls() {
     if ran_with_kotlin("native_views_tests::push_through_generated_calls") {
         return;
     }
-    let doubles = &["android", "firebase"];
-    run_with_doubles(
-        "notifications",
-        "alarm",
-        "exact.android.PushTestKt",
-        doubles,
-    );
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/notifications/tests");
+    let sample = fixtures.join("alarm");
+    let mut config = crate::hybrid_verify::app_config(&sample).unwrap();
+    let doubles = [fixtures.join("android"), fixtures.join("firebase")];
+    for quiet in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("alarm");
+        let app = dir.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        for name in ["app.contract", "google-services.json"] {
+            std::fs::copy(sample.join(name), app.join(name)).unwrap();
+        }
+        if quiet {
+            config["quiet_push_when_shown"] = true.into();
+        }
+        std::fs::write(app.join("app.json"), config.to_string()).unwrap();
+        stage_package(&app, &staged);
+        assert_eq!(staged.join("quiet-push").exists(), quiet);
+        run_staged(&staged, "exact.android.PushTestKt", &doubles);
+    }
 }
 
 #[test]
@@ -1127,6 +777,22 @@ fn timed_reminders_through_generated_calls() {
         let row = format!("\"android.intent.action.{action}\"");
         assert!(receiver.contains(&row), "{row} is not in {receiver}");
     }
+
+    // Only an app that asks for exact alarms gets the permission.
+    let exact = "android.permission.USE_EXACT_ALARM";
+    assert!(!manifest.contains(exact), "{manifest}");
+    let asks = dir.path().join("asks");
+    std::fs::create_dir(&asks).unwrap();
+    std::fs::copy(app.join("app.contract"), asks.join("app.contract")).unwrap();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(app.join("app.json")).unwrap()).unwrap();
+    json["permissions"][exact] = "Rings when your timer ends.".into();
+    json.as_object_mut().unwrap().remove("host");
+    std::fs::write(asks.join("app.json"), json.to_string()).unwrap();
+    let out = dir.path().join("asks-staged");
+    stage_package(&asks, &out);
+    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains(exact), "{manifest}");
 }
 
 #[test]
@@ -1273,6 +939,13 @@ fn run_with_doubles(package: &str, app: &str, main: &str, doubles: &[&str]) {
     run_staged(&staged, main, &doubles);
 }
 
+fn staged_jars(staged: &std::path::Path) -> impl Iterator<Item = std::path::PathBuf> {
+    std::fs::read_dir(staged)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jar"))
+}
+
 fn run_staged(staged: &std::path::Path, main: &str, doubles: &[std::path::PathBuf]) {
     let jdk = tools::Jdk::resolve(&["java"]);
     let sdk = tools::android_jar(36, true);
@@ -1283,7 +956,14 @@ fn run_staged(staged: &std::path::Path, main: &str, doubles: &[std::path::PathBu
     run.current_dir(dir)
         .arg("-Djava.library.path=libraries")
         .arg("-cp")
-        .arg(std::env::join_paths([&dir.join("classes"), &stdlib, &sdk]).unwrap())
+        .arg(
+            std::env::join_paths(
+                [dir.join("classes"), stdlib, sdk]
+                    .into_iter()
+                    .chain(staged_jars(staged)),
+            )
+            .unwrap(),
+        )
         .arg(main);
     for mut command in [compile, run] {
         let output = command.output().unwrap();
@@ -1307,7 +987,14 @@ fn compile_generated_calls(
     let mut compile = kotlinc();
     compile
         .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
-        .arg(std::env::join_paths([&tools::android_jar(36, true), &stdlib]).unwrap())
+        .arg(
+            std::env::join_paths(
+                [tools::android_jar(36, true), stdlib]
+                    .into_iter()
+                    .chain(staged_jars(staged)),
+            )
+            .unwrap(),
+        )
         .arg("-d")
         .arg(staged.with_file_name("classes"))
         .arg(staged)
@@ -1315,111 +1002,6 @@ fn compile_generated_calls(
         .arg(host.join("localcalls/ExactLocalCalls.kt"))
         .args(doubles);
     compile
-}
-
-#[test]
-fn passkeys_link_only_the_requested_operations() {
-    let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../modules/packages/passkeys/tests");
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["signing", "probe", "support"] {
-        let out = dir.path().join(name);
-        stage_package(&apps.join(name), &out);
-        assert_eq!(out.join("Capabilities.kt").exists(), name == "probe");
-        assert_eq!(out.join("Support.kt").exists(), name == "support");
-        assert_eq!(out.join("Passkeys.kt").exists(), name == "signing");
-        assert!(!out.join("Details.kt").exists());
-        assert!(!out.join("Immediate.kt").exists());
-        assert_eq!(out.join("Standard.kt").exists(), name == "signing");
-        assert!(!out.join("ExactModules.json").exists());
-    }
-    for name in ["account", "details"] {
-        let app = apps.join(name);
-        let plan = android_plan(&app);
-        assert!(super::native_views::push::recorded(&plan).contains("@exact/passkeys"));
-        assert!(super::native_views::push::record(&app, &plan)
-            .unwrap()
-            .is_some());
-    }
-}
-
-#[test]
-fn passkeys_false_does_not_link_immediate_sign_in() {
-    let app = tempfile::tempdir().unwrap();
-    let account = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../modules/packages/passkeys/tests/account");
-    std::fs::copy(account.join("app.json"), app.path().join("app.json")).unwrap();
-    let text = std::fs::read_to_string(account.join("app.contract")).unwrap();
-    for (value, linked) in [
-        ("false", false),
-        ("none", false),
-        ("true", true),
-        ("known.options != \"\"", true),
-    ] {
-        let source = text.replace("Credentials=true", &format!("Credentials={value}"));
-        std::fs::write(app.path().join("app.contract"), source).unwrap();
-        let plan = android_plan(app.path());
-        assert_eq!(
-            super::native_views::push::recorded(&plan).contains("@exact/passkeys"),
-            linked,
-            "{value}"
-        );
-    }
-}
-
-#[test]
-fn passkeys_release_pins_the_selected_sign_in_adapter_even_with_updates() {
-    let app = tempfile::tempdir().unwrap();
-    let details = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../modules/packages/passkeys/tests/details");
-    std::fs::copy(details.join("app.json"), app.path().join("app.json")).unwrap();
-    let source = std::fs::read_to_string(details.join("app.contract")).unwrap()
-        .replace("use ", "use get, PasskeyResult, ")
-        .replace("  view:", "  mutation login as shape PasskeyResult\n  action enter:\n    send login = get(options=\"{}\")\n  view:")
-        .replace("    column:", "    column:\n      button \"Sign in\" press=enter");
-    let release = |text: &str| {
-        std::fs::write(app.path().join("app.contract"), text).unwrap();
-        super::native_views::inspect(app.path(), &android_plan(app.path())).unwrap()
-    };
-    let ordinary = release(&source);
-    let immediate = release(&source.replace(
-        "options=\"{}\"",
-        "options=\"{}\", preferImmediatelyAvailableCredentials=true",
-    ));
-    assert_ne!(ordinary.implementations, immediate.implementations);
-    assert!(ordinary.check(&immediate).is_err());
-}
-
-#[test]
-#[ignore = "requires the Android SDK, Gradle, Kotlin and Java 17 or newer"]
-fn passkeys_and_push_link_together() {
-    if ran_with_kotlin("native_views_tests::passkeys_and_push_link_together") {
-        return;
-    }
-    let packages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/packages");
-    let alarm = packages.join("notifications/tests/alarm");
-    let app = tempfile::tempdir().unwrap();
-    let manifest = std::fs::read_to_string(alarm.join("app.json"))
-        .unwrap()
-        .replace("\"packages\": [", "\"packages\": [\"@exact/passkeys\", ")
-        .replace("\"grants\": [", "\"grants\": [\"passkeys\", ");
-    std::fs::write(app.path().join("app.json"), manifest).unwrap();
-    std::fs::copy(
-        alarm.join("google-services.json"),
-        app.path().join("google-services.json"),
-    )
-    .unwrap();
-    let out = tempfile::tempdir().unwrap();
-    for name in ["details", "account"] {
-        let text =
-            std::fs::read_to_string(packages.join(format!("passkeys/tests/{name}/app.contract")))
-                .unwrap();
-        let source = format!("use subscribePush, PushSubscription from \"@exact/notifications\"\n{text}")
-            .replace("  view:", "  mutation registered as shape PushSubscription\n  action join:\n    send registered = subscribePush()\n  view:")
-            .replace("    column:", "    column:\n      button \"Join\" press=join");
-        std::fs::write(app.path().join("app.contract"), source).unwrap();
-        stage_package(app.path(), &out.path().join(name));
-    }
 }
 
 #[test]
@@ -1452,4 +1034,80 @@ fun main() {
         "exact.local.fit_caption.ChoicesKt",
         &[activity_types(dir.path())],
     );
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn bluetooth_virtual_sensor() {
+    run_generated_calls(
+        "bluetooth",
+        "strap",
+        "exact.modules.exact_bluetooth.SensorKt",
+    );
+}
+
+#[test]
+fn bluetooth_only_requests_location_on_old_android() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (app, used) in [
+        ("modules/packages/bluetooth/tests/strap", true),
+        ("apps/hello", false),
+    ] {
+        let out = dir.path().join(if used { "strap" } else { "hello" });
+        stage_package(&root.join(app), &out);
+        assert_eq!(out.join("Bluetooth.kt").is_file(), used);
+        assert_eq!(out.join("Central.kt").is_file(), used);
+        if used {
+            let xml = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+            assert!(xml.contains(r#"android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation""#),"{xml}");
+            assert!(xml.contains("android.permission.BLUETOOTH_CONNECT"));
+            for name in exact_module_schema::local::bluetooth::LEGACY {
+                assert!(
+                    xml.contains(&format!(r#"{name}" android:maxSdkVersion="30""#)),
+                    "{xml}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bluetooth_location_explanation_follows_the_minimum_sdk() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = &dir.path().join("app");
+    std::fs::create_dir(app).unwrap();
+    let strap = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/bluetooth/tests/strap");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(strap.join("app.json")).unwrap()).unwrap();
+    let location = "android.permission.ACCESS_FINE_LOCATION";
+    config["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove(location);
+    std::fs::copy(strap.join("app.contract"), app.join("app.contract")).unwrap();
+    let plan = android_plan(&strap);
+    for minimum in [30, 31] {
+        config["host"]["android"]["minSdkVersion"] = minimum.into();
+        std::fs::write(app.join("app.json"), config.to_string()).unwrap();
+        let preflight = contract::preflight(app, Some("android"));
+        let check = crate::check_manifests(&plan, app, minimum);
+        let out = dir.path().join("staged");
+        let stage = stage_android_native_views(&plan, app, &out);
+        if minimum == 30 {
+            assert!(preflight.unwrap_err()[0].remedy.contains(location));
+            assert!(check.unwrap_err().contains(location));
+            assert!(stage.unwrap_err().contains(location));
+        } else {
+            preflight.unwrap();
+            check.unwrap();
+            stage.unwrap();
+            for file in ["AndroidManifest.xml", "calls.kt"] {
+                let text = std::fs::read_to_string(out.join(file)).unwrap();
+                assert!(text.contains("android.permission.BLUETOOTH_SCAN"));
+                assert!(!text.contains(location));
+            }
+        }
+    }
 }

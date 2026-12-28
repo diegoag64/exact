@@ -450,10 +450,14 @@ fn an_answer_measured_by_its_changes_is_kept_as_one_measured_whole() {
             last_modified: None,
         };
         let fits = answer.to_bytes().len() <= KEPT_ENTRY_BYTES;
-        let changes = fits && expected.entries.get("notes") != Some(&next);
+        let kept = expected.entries.get("notes");
+        // An answer over the limit deletes the one before it.
+        let changes = kept != Some(&next).filter(|_| fits);
         seen[usize::from(fits) + usize::from(changes)] += 1;
-        if changes {
+        if fits {
             expected.entries.insert("notes".into(), next.clone());
+        } else {
+            expected.entries.clear();
         }
         let landing = landing(&held, &answer).filter(|_| below(4) != 0);
         let i = resource.0 as usize;

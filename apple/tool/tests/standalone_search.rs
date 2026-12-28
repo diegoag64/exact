@@ -63,6 +63,16 @@ import Foundation
 import ObjectiveC
 import UIKit
 
+enum KeyboardHost {
+  @MainActor static func firstResponder(in window: UIWindow) -> UIResponder? { nil }
+}
+extension SessionView {
+  func focusEditor(_ id: UInt32) -> Bool { views[id]?.isFirstResponder == true }
+}
+extension NSTextLayoutManager {
+  func frame(of range: NSRange, _ font: (Int) -> PlatformFont?) -> CGRect? { nil }
+}
+
 final class ShownAuthority {
   let raw = OpaquePointer(bitPattern: 0x100)!
 }
@@ -246,7 +256,7 @@ final class SessionView: UIView {
   func clearCompositionCapture(_ id: UInt32) {}
   func consumeQueuedFieldCapture(_ id: UInt32, _ capture: FieldCapture) {}
   func rememberFieldDelivery(_ id: UInt32, _ value: String) {}
-  func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {}
+  func settleFieldDelivery(_ id: UInt32, _ field: TextInputView) {}
   func holdUnpostedFieldCapture(_ id: UInt32, _ field: UITextField, _ composition: FieldComposition) {}
   func clearUnpostedFieldCapture(_ field: UITextField) {}
   func applyFieldSpacing(_ field: UITextField, _ id: UInt32) {}
@@ -538,12 +548,14 @@ struct Runner {
     own.tag = 1
     host.addSubview(own)
     host.views[1] = own
+    snap.hints[1]!.max_length_plus_one = 2
+    own.tokens = [UISearchToken(icon: nil, text: "Study"), UISearchToken(icon: nil, text: "Study")]
     host.postedTexts.removeAll()
     own.setMarkedText("hello", selectedRange: NSRange(location: 5, length: 0))
     host.edit(own)
     own.unmarkText()
     host.textInputDidEnd(own)
-    check(own.text == "hel" && host.postedTexts.last?.1 == "hel",
+    check(own.text == "h" && host.postedTexts.last?.1 == "h",
       "limit a composition in an editor of UIKit when editing ends: \(own.text ?? "")")
     for (key, range) in [("", NSRange(location: 4, length: 1)), (" ", NSRange(location: 5, length: 0))] {
       own.text = ""
@@ -551,7 +563,7 @@ struct Runner {
       host.edit(own)
       own.unmarkText()
       let accepted = host.textField(own, shouldChangeCharactersIn: range, replacementString: key)
-      check(!accepted && own.text == "hel",
+      check(!accepted && own.text == "h",
         "limit a composition in an editor of UIKit before the next edit: \(own.text ?? "")")
     }
     own.text = ""
@@ -561,8 +573,39 @@ struct Runner {
     _ = host.textPasteConfigurationSupporting(
       own, performPasteOf: NSAttributedString(string: "X"),
       to: own.textInputRange(NSRange(location: 4, length: 1))!)
-    check(own.text == "hel",
+    check(own.text == "h",
       "limit a composition in an editor of UIKit before a paste: \(own.text ?? "")")
+    check(own.tokens.count == 2, "maxlength removed a search token")
+
+    if let search = field as? UISearchTextField {
+      host.views[1] = search
+      search.frame = host.bounds.insetBy(dx: 8, dy: 100)
+      search.tokens = own.tokens
+      start("海辺", 3)
+      host.selectRange([(67, 1), (68, 1), (69, 1), (70, 0), (71, 1), (72, 2), (73, 0)], [])
+      check(search.text(in: search.selectedTextRange!) == "辺", "range included a token")
+      host.selectEditorText(1)
+      check(search.selectedTextRange == search.textualRange, "select all included tokens")
+      let caret = search.caretRect(for: search.textualRange.start)
+      let box = host.rangeFrame(1, 1, NSRange(location: 0, length: 0))
+      check(box?.minX == search.convert(caret, to: host).minX, "caret before search tokens")
+      host.writeTextInput(1, search, "語", from: nil, source: .assignment)
+      check(search.tokens.count == 2 && search.text == "語", "writing the query removed tokens")
+      search.selectedTextRange = search.textRange(
+        from: search.positionOfToken(at: 0), to: search.endOfDocument)
+      let result = host.textPasteConfigurationSupporting(
+        search, performPasteOf: NSAttributedString(string: "abcd"), to: search.selectedTextRange!)
+      check(search.text == "abc" && result == search.textualRange && search.tokens.count == 2,
+        "paste counted the token prefix")
+      snap.hints[1]!.editor_events = 2
+      host.completions.removeAll()
+      start("海", 3)
+      mark("かな")
+      report { search.unmarkText() }
+      host.textInputDidChangeSelection(search)
+      wait { !host.completions.isEmpty }
+      check(host.completions == ["かな海かな"], "composition counted the token prefix")
+    }
     host.removeFromSuperview()
   }
 
@@ -864,6 +907,13 @@ fn standalone_search_field_mounts_uisearchtextfield_with_padding_and_controlled_
         source.push_str(include_str!("../../controls/FieldCompletionReturn.swift"));
         source.push_str(include_str!("../../swift/CompositionEnd.swift"));
         source.push_str(include_str!("../../search/SearchField.swift"));
+        let (offsets, _) = include_str!("../../search/SearchTokens.swift")
+            .split_once("@MainActor func searchQueryRange")
+            .unwrap();
+        source.push_str(offsets);
+        source.push_str(include_str!("../../swift/SelectEditorText.swift"));
+        source.push_str(include_str!("../../swift/FieldRangeUIKit.swift"));
+        source.push_str(include_str!("../../swift/RangeFrames.swift"));
         let field = swift.join("Field.swift");
         let font = root().join("apple/search/SearchFont.swift");
         let insets = swift.join("InsetTextField.swift");
@@ -956,8 +1006,8 @@ fn standalone_search_field_mounts_uisearchtextfield_with_padding_and_controlled_
                 "paste",
                 false,
                 Some((
-                    "fitting(text.string, $0.units -",
-                    "fitting(text.string, 99 + $0.units -",
+                    "fitting(value, $0.units -",
+                    "fitting(value, 99 + $0.units -",
                 )),
             ),
             "a paste must keep the part that fits",

@@ -1,4 +1,4 @@
-check = "cargo test -p exact-cli --test module --test table --no-fail-fast -- --ignored --exact --test-threads=1 compiler::ios compiler::macos compiler::rust_provider macos_build::macos_icloud_signing_input_matches_the_plan_with_a_bundle_id_override"
+check = "cargo test -p exact-cli --test module --test table --no-fail-fast -- --ignored --exact --test-threads=1 compiler::ios compiler::macos compiler::rust_provider macos_build::macos_icloud_signing_input_matches_the_plan_with_a_bundle_id_override macos_build::macos_exports_report_the_same_swift_workspace"
 
 builds = "Compile native providers through the CLI for macOS and the iOS simulator."
 exclusive = ["simulator", "build-directory"]

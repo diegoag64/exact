@@ -42,21 +42,21 @@ pub(super) fn stage(
     manifest: &BundleManifest,
     store: &mut Delivery,
     id: ReleaseId,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let expected = cfg.embedded_assets[CONTRACT];
     if manifest.assets.get(CONTRACT) != Some(&expected) {
-        return Err("Sign the unchanged live GTK evolution contract with the release.".into());
+        let detail = "Sign the unchanged live GTK evolution contract with the release.";
+        return Err(Failure::new(Incompatible, id.sequence, detail));
     }
-    exact_delivery::verify_blob(
-        fs::File::open(cfg.embedded_dir.join(CONTRACT))
-            .map_err(detail)?
-            .take(expected.bytes + 1),
-        expected,
-    )
-    .map_err(detail)?;
+    let refused = Failure::of(id.sequence);
+    let contract = fs::File::open(cfg.embedded_dir.join(CONTRACT))
+        .map_err(|e| Failure::new(Storage, id.sequence, e))?;
+    // The damaged file is the installed one, not the release's.
+    exact_delivery::verify_blob(contract.take(expected.bytes + 1), expected)
+        .map_err(|e| Failure::new(Storage, id.sequence, e))?;
     store
         .stage_blob(id, expected.sha256, EVOLUTION)
-        .map_err(detail)
+        .map_err(refused)
 }
 
 fn candidate_bytes(generation: &Generation, subject: &str) -> Result<Vec<u8>, String> {
@@ -279,6 +279,8 @@ impl Owner {
 }
 
 trait Handoff<B> {
+    #[cfg(feature = "signed-network")]
+    fn tell(&self, host: &mut B) -> Result<(), String>;
     fn request(host: &mut B) -> Option<Request>;
     fn ready(host: &mut B) -> Result<bool, String>;
     fn observed(host: &B) -> bool;
@@ -288,6 +290,11 @@ trait Handoff<B> {
 }
 
 impl Handoff<Host> for Owner {
+    #[cfg(feature = "signed-network")]
+    fn tell(&self, host: &mut Host) -> Result<(), String> {
+        set_facts(host, &self.facts)
+    }
+
     fn request(host: &mut Host) -> Option<Request> {
         host.delivery.take()
     }
@@ -313,14 +320,16 @@ impl Handoff<Host> for Owner {
             return Ok(false);
         }
         let release = self.session.active_release();
+        let refused = refused::facts(&self.session);
         let mut prepared = None;
         let retired = self
             .session
             .adopt_live_pinned(id, host, |generation, current| {
-                let content = self
+                let mut content = self
                     .install
                     .candidate(id, generation)
                     .map_err(|_| Error::Schema("Invalid live GTK package"))?;
+                content.facts.refused = refused;
                 if !api::delivery::compatible(
                     (&self.app, current.engine.plan()),
                     (&content.app, &content.plan),
@@ -365,6 +374,7 @@ impl Handoff<Host> for Owner {
         };
         self.facts = retired.facts;
         self.facts.staged = false;
+        self.facts.refused = refused::facts(&self.session);
         self.app = retired.app;
         self.offer = None;
         self.check_pending = false;
@@ -410,6 +420,9 @@ struct Boundary {
     checks: online::Checks,
     #[cfg(feature = "signed-network")]
     notify: Option<Sender<Action>>,
+    /// A check ended, so the last refusal can differ from the one the window shows.
+    #[cfg(feature = "signed-network")]
+    checked: bool,
     started: bool,
     waiting: bool,
     frozen: bool,
@@ -441,6 +454,7 @@ impl Boundary {
             Event::Download(response) => {
                 if self.checks.receive(response) {
                     owner.check_pending = true;
+                    self.checked = true;
                 }
             }
             Event::Painted(step, id, at) => {
@@ -493,13 +507,23 @@ impl Boundary {
                 } else {
                     if request == Some(Request::Check) || (owner.check_pending && owner.stable) {
                         #[cfg(feature = "signed-network")]
-                        self.checks.publish(owner.stable);
+                        {
+                            self.checked |= self.checks.publish(owner.stable);
+                        }
                         owner.check(host)?;
                         #[cfg(feature = "signed-network")]
                         if owner.offer.is_some() {
                             self.checks = online::Checks::default();
                         } else if request == Some(Request::Check) {
                             self.discover(owner);
+                        }
+                    }
+                    #[cfg(feature = "signed-network")]
+                    if std::mem::take(&mut self.checked) {
+                        let refused = refused::facts(&owner.session);
+                        if owner.facts.refused != refused {
+                            owner.facts.refused = refused;
+                            owner.tell(host)?;
                         }
                     }
                     Step::None

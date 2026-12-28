@@ -19,7 +19,7 @@ use alloc::{
 pub(crate) use ask::Asking;
 pub use cold::{gives_height, ColdContext, ColdObs};
 use core::cell::RefCell;
-pub(crate) use runs::Shared;
+pub(crate) use runs::{MeasuredBy, Shared};
 pub(crate) use shaping::ShapeStore;
 
 /// The current allowance of a suspended layout operation. Only its caller refills it.
@@ -556,6 +556,15 @@ pub(crate) struct JobState {
     pub(crate) widths_asked_alone: u32,
     /// Whether a record may hold what a measuring frame asked.
     pub(crate) any_standing: bool,
+    /// Whether one was recorded since a resize last looked for them (`forget_standing`).
+    pub(crate) stands_anew: bool,
+    /// Each box whose questions were forgotten, the first layout made since then, and how many
+    /// boxes had been `edited`.
+    #[cfg(debug_assertions)]
+    pub(crate) forgotten: Vec<(NodeKey, FragmentId, usize)>,
+    /// The boxes an edit walked up from. A text whose new source keeps its one size ends its edit.
+    #[cfg(debug_assertions)]
+    pub(crate) edited: Vec<NodeKey>,
     /// Whether the general solver has answered a question.
     pub(crate) any_general: bool,
     /// Whether it did for a fast run that records.

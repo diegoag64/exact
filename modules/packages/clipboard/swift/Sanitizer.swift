@@ -2,6 +2,7 @@
 
 import ExactClipboardFFI
 import ExactModules
+import Foundation
 
 /// Runs one shared Rust sanitizer over `input`, answering its bytes or its wire code.
 func exactClipboardSanitize(
@@ -22,6 +23,18 @@ func exactClipboardSanitize(
     return .success([])
   }
   return .success(Array(UnsafeBufferPointer(start: ptr, count: buffer.len)))
+}
+
+func exactClipboardPNG(_ png: [UInt8]) throws -> Data {
+  switch exactClipboardSanitize(png, with: exact_clipboard_sanitize_png) {
+  case .success(let bytes):
+    return Data(bytes)
+  case .failure(let refusal) where refusal.code == "PAYLOAD_TOO_LARGE":
+    throw ModuleCallError.custom(
+      code: refusal.code, message: "clipboard PNG exceeds the 64 MiB cap")
+  case .failure(let refusal):
+    throw ModuleCallError.custom(code: "INVALID_PNG", message: refusal.code)
+  }
 }
 
 func exactClipboardPlainText(sanitizedHtml html: [UInt8]) throws -> String {

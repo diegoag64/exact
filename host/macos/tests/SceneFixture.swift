@@ -260,7 +260,10 @@ final class Snapshot {
 
   func tier(_ node: ExactSceneNode) -> SceneTier {
     if node.kind != SceneKind.box.rawValue || macTabContainer(self, node.node) { return .view }
-    if paints[node.node] != nil || clips[node.node] != nil || paintorders[node.node] != nil {
+    if let order = paintorders[node.node], order.rank != 1 || order.isolated != 0 {
+      return .view
+    }
+    if paints[node.node] != nil || clips[node.node] != nil {
       return .view
     }
     if (node.flags & (SceneFlag.pressable | SceneFlag.focusable | SceneFlag.nativeHover)) != 0 {

@@ -59,7 +59,8 @@ extension Snapshot {
       if live & SceneTable.authoredBit != 0 {
         let role = role(n.node)
         // The compiler hides the texts it joins into a name, so only this box can say them.
-        if role == .listbox || macosHasHeading && role == .heading || macTabContainer(role)
+        if role == .listbox || macCollectionRole(role) || macosHasHeading && role == .heading
+          || macTabContainer(role)
           || role != .none && hasLabel(n.node) || macWindowRegion(self, n.node).hits
         {
           return .view
@@ -99,3 +100,5 @@ extension Snapshot {
     return displayChanges.isEmpty ? hidden : hidden + displayChanges
   }
 }
+
+@inline(__always) private func macCollectionRole<T>(_: T) -> Bool { false }

@@ -35,6 +35,7 @@ class NotificationManager {
     val shown = mutableMapOf<String, Notification>()
     private fun key(tag: String, id: Int) = if (id == 0) tag else "$tag $id"
     fun areNotificationsEnabled() = enabled
+    val notificationChannels get() = channels.values.toList()
     fun createNotificationChannel(made: NotificationChannel) { channels.getOrPut(made.id) { made }.name = made.name }
     fun createNotificationChannels(made: List<NotificationChannel>) = made.forEach(::createNotificationChannel)
     fun getNotificationChannel(id: String) = channels.getValue(id)

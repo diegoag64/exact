@@ -11,13 +11,23 @@ mod paint_field;
 #[path = "../../plan/build/product.rs"]
 mod product;
 
+fn accessibility_actions() -> bool {
+    opens_any_plan() || env::var_os("CARGO_CFG_EXACT_ACCESSIBILITY_ACTIONS").is_some()
+}
+
 fn properties() -> impl Iterator<Item = PropId> {
     let interest = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
         || env::var_os("CARGO_CFG_EXACT_INTEREST").is_some();
+    let window = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_WINDOW_REQUESTS").is_some();
     let invokers = opens_invokers() || env::var_os("CARGO_CFG_EXACT_INVOKERS").is_some();
     PropId::ALL
         .into_iter()
+        .filter(|&id| id != PropId::AccessibilityAction || accessibility_actions())
         .filter(move |&id| interest || id != PropId::Interestfor)
+        .filter(move |&id| {
+            window || !matches!(id, PropId::Screencapture | PropId::Screenbrightness)
+        })
         .filter(move |&id| {
             invokers
                 || !matches!(
@@ -88,12 +98,15 @@ macro_rules! admission {
         field_events { $($field:literal,)* }
     ) => {
         fn styles() -> Vec<StyleId> {
-            let [inline, grid_rows, order, text_fit, face_options] = product::style_readers();
+            let [inline, grid_rows, order, text_fit, face_options, text_limit, numerals, decoration_ink] = product::style_readers();
             StyleId::ALL.into_iter()
                 .filter(|id| grid_rows || *id != StyleId::GridTemplateRows)
                 .filter(|id| order || *id != StyleId::Order)
                 .filter(|id| text_fit || *id != StyleId::Fit)
                 .filter(|id| face_options || !FACE_OPTIONS.contains(id))
+                .filter(|id| text_limit || *id != StyleId::MaxTextSize)
+                .filter(|id| numerals || *id != StyleId::ContentTransition)
+                .filter(|id| decoration_ink || *id != StyleId::TextDecorationColor)
                 .filter(|id| inline || ![$(StyleId::$side),*].contains(id))
                 .collect()
         }
@@ -135,6 +148,7 @@ macro_rules! admission {
             }
             let host_tool = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none();
             let vectors = host_tool || env::var_os("CARGO_CFG_EXACT_VECTORS").is_some();
+            let inset = host_tool || env::var_os("CARGO_CFG_EXACT_INSET_CLIP").is_some();
             let clips = host_tool || env::var_os("CARGO_CFG_EXACT_VECTOR_CLIPS").is_some();
             let gradients = host_tool || env::var_os("CARGO_CFG_EXACT_VECTOR_GRADIENTS").is_some();
             let field = if vectors {
@@ -177,6 +191,8 @@ macro_rules! admission {
             let order = styles.contains(&StyleId::Order);
             let text_fit = styles.contains(&StyleId::Fit);
             let face_options = styles.contains(&StyleId::FontVariantCaps);
+            let text_limit = styles.contains(&StyleId::MaxTextSize);
+            let decoration_ink = styles.contains(&StyleId::TextDecorationColor);
             $(if (localized || !matches!($key, "header.locale" | "table.locales" | "table.texts"))
                 && (results || $key != "table.route_results")
                 && (dates || $key != "table.date_styles")
@@ -185,9 +201,13 @@ macro_rules! admission {
                 && (order || $key != "style.order")
                 && (text_fit || $key != "style.fit")
                 && (face_options || !matches!($key, "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"))
+                && (text_limit || $key != "style.max_text_size")
+                && (styles.contains(&StyleId::ContentTransition) || $key != "style.content_transition")
+                && (decoration_ink || $key != "style.text_decoration_color")
                 && (image_nodes || $key != "node.Image")
                 && (vectors && !host_tool || $key != "style.transform")
-                && (clips || !matches!($key, "node.SvgClipPath" | "node.SvgMask" | "style.clip_path" | "style.svg_mask"))
+                && (clips || !matches!($key, "node.SvgClipPath" | "node.SvgMask" | "style.svg_mask"))
+                && (clips || inset || $key != "style.clip_path")
                 && (gradients || !matches!($key, "node.SvgLinearGradient" | "node.SvgRadialGradient" | "node.SvgStop" | "style.stop_color" | "style.stop_opacity"))
                 && (clips || gradients || $key != "node.SvgDefs") {
                 emit($key, stringify!($lower));
@@ -220,6 +240,7 @@ macro_rules! admission {
             let readers = |out: &mut String| {
                 $($(if match PropId::$reader {
                     PropId::Maxlength => field_length,
+                    PropId::KeyboardContext => env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none() || env::var_os("CARGO_CFG_EXACT_KEYBOARD_CONTEXT").is_some(),
                     PropId::KeyboardAccessory => accessory,
                     PropId::WritingSuggestions => writing,
                     _ => true,
@@ -319,13 +340,18 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_android_frames)");
     println!("cargo:rustc-check-cfg=cfg(exact_hover_look)");
     println!("cargo:rustc-check-cfg=cfg(exact_modal_blur)");
+    println!("cargo:rustc-check-cfg=cfg(exact_access_disabled)");
+    println!("cargo:rustc-check-cfg=cfg(exact_access_sets)");
     println!("cargo:rustc-check-cfg=cfg(exact_field_decorations)");
     println!("cargo:rustc-check-cfg=cfg(exact_file_error)");
+    println!("cargo:rustc-check-cfg=cfg(exact_show_picker)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_file_drops)");
     println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");
     println!("cargo:rustc-check-cfg=cfg(exact_vertical_input)");
+    println!("cargo:rustc-check-cfg=cfg(exact_window_requests)");
     println!("cargo:rustc-check-cfg=cfg(exact_atom_press)");
     println!("cargo:rustc-check-cfg=cfg(exact_live_options)");
+    product::fixed_boxes();
     product::marked("exact_format_hours", product::code_links::FORMAT_HOURS);
     product::marked("exact_live_time", product::code_links::LIVE_TIME);
     product::marked("exact_transitions", product::code_links::TRANSITIONS);
@@ -376,22 +402,28 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_composition)");
     println!("cargo:rustc-check-cfg=cfg(exact_paste)");
+    println!("cargo:rustc-check-cfg=cfg(exact_keyboard_context)");
     println!("cargo:rustc-check-cfg=cfg(exact_keyboard_accessory)");
     println!("cargo:rustc-check-cfg=cfg(exact_writing_suggestions)");
     println!("cargo:rustc-check-cfg=cfg(exact_audio_reports)");
     println!("cargo:rustc-check-cfg=cfg(exact_media_seek)");
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_capture)");
+    println!("cargo:rustc-check-cfg=cfg(exact_show_file)");
     println!("cargo:rustc-check-cfg=cfg(exact_motion_transaction)");
     println!("cargo:rustc-check-cfg=cfg(exact_motion_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_picture)");
     println!("cargo:rustc-check-cfg=cfg(exact_reveal_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_swipe_toggles)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_ranges)");
+    println!("cargo:rustc-check-cfg=cfg(exact_share_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_metrics)");
+    println!("cargo:rustc-check-cfg=cfg(exact_point_reads)");
+    println!("cargo:rustc-check-cfg=cfg(exact_page_scroll)");
     println!("cargo:rustc-check-cfg=cfg(exact_range_frames)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_text_export)");
     println!("cargo:rustc-check-cfg=cfg(exact_document_commands)");
+    println!("cargo:rustc-check-cfg=cfg(exact_reader_lost)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_export_check)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_copy_image)");
@@ -402,6 +434,7 @@ fn main() {
     if gradient_layers() {
         println!("cargo:rustc-cfg=gradient_layers");
     }
+    println!("cargo:rustc-check-cfg=cfg(exact_inset_clip)");
     println!("cargo:rustc-check-cfg=cfg(exact_vector_clips)");
     println!("cargo:rustc-check-cfg=cfg(exact_vector_gradients)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_dynamic)");
@@ -413,11 +446,16 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_mac_table)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_paragraph_menus)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_type_select)");
+    println!("cargo:rustc-check-cfg=cfg(exact_list_pins)");
+    if opens_any_plan() {
+        println!("cargo:rustc-cfg=exact_list_pins");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_list_selection)");
     if opens_any_plan() {
         println!("cargo:rustc-cfg=exact_list_selection");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
+    println!("cargo:rustc-check-cfg=cfg(exact_text_root_admission)");
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
     let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();
@@ -469,7 +507,19 @@ fn main() {
         }
         let id = PropId::ALL.into_iter().find(|p| p.name() == prop);
         let id = id.expect("a state's property is in the kernel schema") as u16;
+        if id == PropId::AccessibilityDisabled as u16
+            && !opens_any_plan()
+            && env::var_os("CARGO_CFG_EXACT_ACCESS_DISABLED").is_none()
+        {
+            continue;
+        }
         let word = state["word"].as_str().unwrap_or_default();
+        if id == PropId::AccessibilityAction as u16 {
+            assert!(exact_schema::AccessibilityAction::from_name(word).is_some());
+            if !accessibility_actions() {
+                continue;
+            }
+        }
         writeln!(out, "({id}, {}, {word:?}),", 1u32 << bit).unwrap();
     }
     out.push_str("];\n");
@@ -514,6 +564,12 @@ fn main() {
     }
     if !selected.dials {
         tables.retain(|t| t["name"] != "dials");
+    }
+    if !selected.restoration_state {
+        tables.retain(|t| t["name"] != "restoration_state");
+    }
+    if !selected.surface_colors {
+        tables.retain(|t| t["name"] != "surface_colors");
     }
     if !selected.functions {
         tables.retain(|t| t["function_extension"] != true);

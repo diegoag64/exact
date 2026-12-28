@@ -6,7 +6,7 @@ import UIKit
 @MainActor
 func viewportPreferences(_ view: SessionView) -> UInt32 {
   let traits = view.window?.windowScene?.traitCollection ?? view.traitCollection
-  var bits: UInt32 = 0
+  var bits = resourcePreference(view)
   if UIAccessibility.isReduceMotionEnabled { bits |= 1 }
   if UIAccessibility.isReduceTransparencyEnabled { bits |= 2 }
   if traits.accessibilityContrast == .high { bits |= 4 }
@@ -26,8 +26,12 @@ struct LinkedSetting {
 @inline(__always) private func colorDifferentiation<T: UIView>(_: T) -> LinkedSetting? { nil }
 @inline(__always) private func visibleBorders<T: UIView>(_: T) -> LinkedSetting? { nil }
 
+@inline(__always) private func resourcePreference<T: UIView>(_: T) -> UInt32 { 0 }
+@inline(__always) private func observeResourcePreference<T: UIView>(_: T, active: Bool) {}
+
 @MainActor
 func observeViewportPreferences(_ view: SessionView, active: Bool) {
+  observeResourcePreference(view, active: active)
   let center = NotificationCenter.default
   for name in [
     UIAccessibility.voiceOverStatusDidChangeNotification,

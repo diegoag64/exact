@@ -17,6 +17,9 @@ const MEASURES_FOR: Duration = Duration::from_secs(60);
 
 pub struct Terminal {
     grid: Grid,
+    line: String,
+    draft: String,
+    marked: [u32; 2],
     glyphs: Box<dyn Glyphs>,
     source: Source,
     waker: Waker,
@@ -75,6 +78,71 @@ impl Terminal {
             }
             self.grid.set(row, 0, &cells);
         }
+        if self.top.is_none() && (!self.line.is_empty() || !self.draft.is_empty()) {
+            self.grid.set(shown - 1, 0, &self.prompt(columns));
+        }
+    }
+
+    fn prompt(&self, columns: usize) -> Vec<Cell> {
+        let mut cells = vec![Cell::default(); columns];
+        let mut offset = 0;
+        let draft = self.draft.chars().map(|letter| {
+            let marked = (self.marked[0]..self.marked[1]).contains(&offset);
+            offset += letter.len_utf16() as u32;
+            (letter, marked)
+        });
+        let line = "$ ".chars().chain(self.line.chars());
+        let skip = (line.clone().count() + self.draft.chars().count()).saturating_sub(columns);
+        let letters = line.map(|c| (c, false)).chain(draft).skip(skip);
+        for (cell, (letter, marked)) in cells.iter_mut().zip(letters) {
+            cell.glyph = letter.into();
+            cell.foreground = INK;
+            if marked {
+                cell.flags = exact_gpu_cells::cell_flag::UNDERLINE;
+            }
+        }
+        cells
+    }
+
+    /// The prompt stays at the end of the line, so a forward delete has no target.
+    fn edit(&mut self, edit: &Edit) {
+        self.top = None;
+        match edit {
+            Edit::Compose { text, marked } => {
+                self.draft.clone_from(text);
+                self.marked = *marked;
+            }
+            Edit::Commit(text) => {
+                self.draft.clear();
+                for letter in text.chars() {
+                    if letter == '\n' {
+                        self.source
+                            .log
+                            .lock()
+                            .unwrap()
+                            .add(format!("$ {}", self.line));
+                        self.line.clear();
+                    } else if self.line.len() < 4096 {
+                        self.line.push(letter);
+                    }
+                }
+            }
+            Edit::Delete {
+                before,
+                code_points,
+                ..
+            } => {
+                let mut left = *before;
+                while left > 0 {
+                    let Some(letter) = self.line.pop() else { break };
+                    left = left.saturating_sub(if *code_points {
+                        1
+                    } else {
+                        letter.len_utf16() as u32
+                    });
+                }
+            }
+        }
     }
 
     /// Changes every cell, and says after a minute how many of the display's updates had no
@@ -130,6 +198,9 @@ impl Surface for Terminal {
     fn new(cx: &mut Cx) -> Result<Self, Refusal> {
         Ok(Self {
             grid: Grid::new(80, 24),
+            line: String::new(),
+            draft: String::new(),
+            marked: [0, 0],
             glyphs: cx.glyphs(),
             source: Source::new(cx.waker()),
             waker: cx.waker(),
@@ -167,6 +238,7 @@ impl Surface for Terminal {
                 let down = matches!(finger.phase, Phase::Down | Phase::Move);
                 self.held = down.then_some(at);
             }
+            Input::Edit(edit) => self.edit(edit),
             Input::Message("newest") => self.top = None,
             _ => {}
         }
@@ -246,6 +318,56 @@ mod tests {
             assert!(Instant::now() < end, "The thread did nothing.");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn the_prompt_keeps_the_end_in_view_and_marks_only_the_range() {
+        let mut stage = stage("rest");
+        stage.input(Input::Edit(&Edit::Compose {
+            text: "a🙂éb".into(),
+            marked: [3, 4],
+        }));
+        let cells = stage.surface().prompt(3);
+        assert_eq!(cells[0].glyph, '🙂' as u32);
+        assert_eq!(cells[1].glyph, 'é' as u32);
+        assert_eq!(cells[2].glyph, 'b' as u32);
+        assert_eq!(
+            cells.iter().map(|c| c.flags).collect::<Vec<_>>(),
+            [0, exact_gpu_cells::cell_flag::UNDERLINE, 0]
+        );
+    }
+
+    #[test]
+    fn a_draft_replaces_its_preview_and_commits_once() {
+        let mut stage = stage("rest");
+        let input = |stage: &mut Stage<Terminal>, edit| stage.input(Input::Edit(&edit));
+        input(&mut stage, Edit::Commit("a🙂".into()));
+        input(
+            &mut stage,
+            Edit::Delete {
+                before: 2,
+                after: 0,
+                code_points: false,
+            },
+        );
+        for text in ["e", "é"] {
+            input(
+                &mut stage,
+                Edit::Compose {
+                    text: text.into(),
+                    marked: [0, 1],
+                },
+            );
+            assert_eq!(stage.surface().line, "a");
+            assert_eq!(stage.surface().draft, text);
+        }
+        input(&mut stage, Edit::Commit("é".into()));
+        assert!(stage.surface().draft.is_empty());
+        input(&mut stage, Edit::Commit("\n".into()));
+        assert_eq!(
+            stage.surface().source.log.lock().unwrap().line(0),
+            Some("$ aé")
+        );
     }
 
     #[test]

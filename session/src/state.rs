@@ -44,6 +44,7 @@ enum Entry {
     /// `None`: the turn was a delivery the session did not make, so it cannot replay it.
     Deliver(Ticket, Option<Reply>),
     Stream(Ticket, exact_core_engine::StreamTurn),
+    StreamChange,
     /// An edit the engine recorded as a turn; the session replays its own between turns.
     Edit,
 }
@@ -598,6 +599,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
             Op::Named(name) => Answer::Named(self.engine.named(&name)),
+            Op::ElementActions(node) => Answer::ElementActions(self.engine.element_actions(node)),
             Op::TestName(target) => return Ok(Answer::TestName(self.test_name(&target))),
             Op::TestFocus(target) => return Ok(Answer::TestFocus(self.test_focus(&target))),
             Op::DragOffer(target) => return Ok(Answer::DragOffer(self.drag_formats(&target))),
@@ -671,6 +673,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             | Op::StartLiveOpen { .. }
             | Op::WaitHandle { .. }
             | Op::Handles
+            | Op::VerifierExecutable { .. }
             | Op::StartVerify(_)
             | Op::Close
             | Op::Host { .. }
@@ -867,6 +870,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                         .is_some_and(|d| d.secure_input) =>
                 {
                     Entry::SecureInput
+                }
+                Cause::Event(Event::Clock { .. })
+                    if matches!(admitted, Some((_, Entry::StreamChange))) =>
+                {
+                    Entry::StreamChange
                 }
                 Cause::Event(event) => Entry::Event(event, turn.arrival),
                 Cause::ClockFired(firing) => Entry::Clock(firing),

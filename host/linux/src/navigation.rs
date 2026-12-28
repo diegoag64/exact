@@ -1,7 +1,7 @@
 //! Visibility of the applied scene. A newer router value can be waiting on the frame clock.
 use crate::paint::Palette;
 use exact_core_engine::TerminalCompanion;
-use exact_scene::{PaintOrder, Snapshot};
+use exact_scene::{fixed::Fixed, PaintOrder, Snapshot};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -13,11 +13,15 @@ pub(crate) struct Navigation {
     pub back: bool,
     modal: bool,
     pub panels: Vec<(u32, u32)>,
+    pub fixed: Vec<Fixed>,
 }
 
 impl Navigation {
     pub fn read(scene: &Snapshot, companion: &TerminalCompanion, palette: Palette) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            fixed: scene.fixed(),
+            ..Self::default()
+        };
         let entries = scene.entries();
         let active = entries.iter().rfind(|(entry, _)| entry.stack().is_some());
         if let Some((entry, _)) = active.or_else(|| entries.last()) {
@@ -96,7 +100,7 @@ impl Navigation {
         // even; an odd one comes from the position or `order` of an item.
         for (order, _) in scene.rows::<PaintOrder>().values() {
             let node = order.node;
-            if order.rank <= 0 || order.rank % 2 != 0 {
+            if order.rank <= 0 || order.rank % 2 != 0 || order.pinned() {
                 continue;
             }
             let Some(parent) = scene.parent(node).and_then(|id| scene.item(id)) else {
@@ -131,7 +135,11 @@ impl Navigation {
             }
             result.panels.push((node, n.generation));
             for &child in &parent.children {
-                if scene.row::<PaintOrder>(child).map_or(0, |(p, _)| p.rank) < order.rank {
+                // A fixed box in a lower sibling can still be above the panel.
+                let holds_fixed = |f: &Fixed| f.node == child || f.path.contains(&child);
+                if scene.row::<PaintOrder>(child).map_or(0, |(p, _)| p.rank) < order.rank
+                    && !result.fixed.iter().any(holds_fixed)
+                {
                     result.hidden.insert(child);
                 }
             }

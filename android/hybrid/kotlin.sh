@@ -1,5 +1,5 @@
-# Selects the Kotlin compiler and its standard library. build.sh sources this file, and `exact setup`
-# runs it, so both accept the same installations.
+# Selects the Kotlin compiler and its standard library, and checks the tools of the Android SDK.
+# build.sh sources this file, and `exact setup` runs it, so both accept the same installations.
 given_kotlinc="${KOTLINC:-/Applications/Android Studio.app/Contents/plugins/Kotlin/kotlinc/bin/kotlinc}"
 kotlinc=$given_kotlinc
 if [ ! -x "$kotlinc" ]; then
@@ -67,5 +67,21 @@ fi
 require_kotlin() {
     { [ -n "$kotlin_compiler_jar" ] || [ -f "$kotlinc" ]; } && [ -f "$kotlin_stdlib" ] && return
     echo "The Kotlin compiler or kotlin-stdlib.jar is missing; put kotlinc on PATH, or set KOTLINC and KOTLIN_STDLIB" >&2
+    exit 2
+}
+# Packaging always needs these three tools. A host DEX built without R8 also needs d8.
+require_build_tools() {
+    for sdk_tool in aapt2 zipalign apksigner "$@"; do
+        [ -x "$build_tools/$sdk_tool" ] && continue
+        echo "Missing $sdk_tool in $sdk/build-tools. Run sdkmanager 'build-tools;37.0.0'" >&2
+        exit 2
+    done
+}
+require_ndk() {
+    [ -x "$clang" ] && return
+    echo "The Android NDK lacks ${clang##*/}. Set host.android.minSdkVersion to a supported API or install an NDK for API $api_level." >&2
+    if [ "$api_level" -le 35 ]; then
+        echo "Run sdkmanager 'ndk;27.1.12297006'" >&2
+    fi
     exit 2
 }

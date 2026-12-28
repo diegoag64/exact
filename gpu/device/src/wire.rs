@@ -175,8 +175,9 @@ impl<T: Wire, const N: usize> Wire for [T; N] {
     }
 }
 macro_rules! record {
-    ($name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $($field:ident : $ty:ty),* $(,)? }) => {
         #[doc = concat!(stringify!($name), " is a wire record; invalid uses are refused by validate.")]
+        $(#[$meta])*
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct $name { $(pub $field: $ty),* }
         impl crate::wire::Wire for $name {

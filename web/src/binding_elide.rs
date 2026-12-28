@@ -295,8 +295,9 @@ pub(crate) fn enter_row(
         return Ok((None, Some(inner)));
     }
     let rp = crate::bindings::row_plan(plan, id, scope, development)?;
-    // A button with no changing inputs already keeps its literal caption.
-    // Keep the child's DOM key without a second cache entry.
+    // The entry of a native button with no changing inputs can hold its literal caption, so
+    // the caption keeps its DOM key without an entry of its own. A row with a key needs no
+    // such case: `dominated` leaves out a caption whose inputs equal the button's.
     if !development && rp.key.is_none() && rp.fast.is_empty() && rp.deps.is_empty() {
         let site = exact_plan::NodesId(id as u32);
         let node = plan.node(site);

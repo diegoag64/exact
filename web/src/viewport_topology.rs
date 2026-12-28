@@ -30,6 +30,8 @@ pub(super) enum Field {
     AnyHover,
     AnyPointer,
     Visual,
+    OrientationType,
+    OrientationAngle,
 }
 
 /// The order of a segment's numbers in a sample.
@@ -38,7 +40,7 @@ pub(super) const FRAME: [&str; 4] = ["x", "y", "width", "height"];
 pub(super) const VISUAL: [&str; 5] = ["width", "height", "offsetLeft", "offsetTop", "scale"];
 
 impl Field {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 22] = [
         Self::PixelRatio,
         Self::ColorScheme,
         Self::Contrast,
@@ -59,6 +61,8 @@ impl Field {
         Self::AnyHover,
         Self::AnyPointer,
         Self::Visual,
+        Self::OrientationType,
+        Self::OrientationAngle,
     ];
 
     pub(super) fn named(name: &str) -> Option<Self> {
@@ -92,6 +96,8 @@ impl Field {
             Self::AnyHover => ("anyHover", "platformAnyHover"),
             Self::AnyPointer => ("anyPointer", "platformAnyPointer"),
             Self::Visual => ("visualViewport", "platformVisualViewport"),
+            Self::OrientationType => ("orientationType", "platformOrientation"),
+            Self::OrientationAngle => ("orientationAngle", "platformOrientation"),
         }
     }
 
@@ -109,6 +115,10 @@ impl Field {
                 format!("{watcher}.filter(([,q])=>q.matches).map(([kind])=>kind)")
             }
             Self::Segments => format!("{watcher}()"),
+            Self::OrientationType => format!(
+                "({watcher}?.type??(screen.width>screen.height?'landscape-primary':'portrait-primary'))"
+            ),
+            Self::OrientationAngle => format!("({watcher}?.angle??0)"),
             Self::SafeArea(_, edge) => format!("{watcher}.{edge}()"),
             _ => format!("{watcher}.read()"),
         }
@@ -126,6 +136,26 @@ impl Field {
             Self::Hover => Some("(hover: hover)"),
             Self::AnyHover => Some("(any-hover: hover)"),
             _ => None,
+        }
+    }
+
+    /// The object that holds the answer and sends `change` for it.
+    fn target(self) -> Option<String> {
+        match self {
+            Self::OrientationType | Self::OrientationAngle => Some("screen.orientation".into()),
+            _ => Some(format!("matchMedia('{}')", self.media_query()?)),
+        }
+    }
+
+    fn listener(self, action: &str, changed: &str) -> String {
+        let watcher = self.names().1;
+        if matches!(self, Self::OrientationType | Self::OrientationAngle) {
+            // Without ScreenOrientation, a resize can still change the display's shape.
+            format!(
+                "({watcher}??window).{action}EventListener({watcher}?'change':'resize',{changed});"
+            )
+        } else {
+            format!("{watcher}.{action}EventListener('change',{changed});")
         }
     }
 
@@ -174,10 +204,10 @@ impl Field {
                 order.len()
             ),
             Self::SafeArea(..) => format!("(Number.isFinite({input})&&{input}>=0)"),
-            Self::KeyboardHeight => {
+            Self::KeyboardHeight | Self::OrientationAngle => {
                 format!("(Number.isInteger({input})&&{input}>=0)")
             }
-            Self::DisplayMode => format!("typeof {input}==='string'"),
+            Self::DisplayMode | Self::OrientationType => format!("typeof {input}==='string'"),
             Self::Posture => format!("({input}==='continuous'||{input}==='folded')"),
             Self::Horizontal | Self::Vertical => {
                 format!("Number.isInteger({input})&&{input}>=1&&{input}<=4294967295")
@@ -268,8 +298,9 @@ impl<'a> Watches<'a> {
                     "const {watcher}=watchViewportSegments('{axis}',{changed});"
                 )
                 .unwrap();
-            } else if let Some(query) = field.media_query() {
-                write!(script, "const {watcher}=matchMedia('{query}');{watcher}.addEventListener('change',{changed});").unwrap();
+            } else if let Some(target) = field.target() {
+                write!(script, "const {watcher}={target};").unwrap();
+                script.push_str(&field.listener("add", changed));
             } else if matches!(field, Field::Contrast) {
                 let baked = Viewport::default();
                 let differs = changes_answer(self.reads, field.names().0, baked);
@@ -325,8 +356,8 @@ impl<'a> Watches<'a> {
         use std::fmt::Write;
         for field in self.subscriptions() {
             let watcher = field.names().1;
-            if field.media_query().is_some() {
-                write!(script, "{watcher}.removeEventListener('change',{changed});").unwrap();
+            if field.target().is_some() {
+                script.push_str(&field.listener("remove", changed));
             } else if field.keywords() {
                 write!(
                     script,
@@ -342,7 +373,7 @@ impl<'a> Watches<'a> {
     pub(super) fn refresh(&self, script: &mut String) {
         use std::fmt::Write;
         for field in self.subscriptions() {
-            if field.media_query().is_none()
+            if field.target().is_none()
                 && !field.keywords()
                 && !matches!(field, Field::SafeArea(..) | Field::Visual)
             {

@@ -44,3 +44,56 @@ fn a_row_released_in_place_finishes_its_scale() {
         "the copy vanished at scale {scale}"
     );
 }
+
+#[test]
+fn copying_the_last_row_beside_itself_needs_no_move_confirmation() {
+    let mut engine = Engine::new();
+    let mut reorder = ReorderSession::new();
+    let (list, handles) = make_list(
+        10,
+        "rows",
+        None,
+        0.,
+        0.,
+        320.,
+        220.,
+        0.,
+        2,
+        0..2,
+        74.,
+        100,
+        200,
+        &["a", "b"],
+    );
+    reorder.sync_lists(vec![list], handles, &mut engine, 0.);
+    reorder.step_pointer_root(
+        1,
+        PointerPhase::Down,
+        20.,
+        111.,
+        0.,
+        &[201],
+        8.,
+        &mut engine,
+    );
+    reorder.step_pointer_root(1, PointerPhase::Move, 20., 90., 0.05, &[], 8., &mut engine);
+    let (_, events) = reorder.step_pointer_with_copy(
+        1,
+        PointerPhase::Up,
+        20.,
+        90.,
+        0.1,
+        &[],
+        8.,
+        &mut engine,
+        true,
+    );
+    let drops = commits(&events);
+    assert_eq!(drops.len(), 1);
+    assert_eq!(
+        drops[0].format_payload(),
+        r#"["b",null,"rows","rows","copy"]"#
+    );
+    assert_eq!(reorder.phase(), ReorderPhase::Idle);
+    assert!(!reorder.is_row_hidden(101, &engine));
+}

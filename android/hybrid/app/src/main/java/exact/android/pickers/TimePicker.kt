@@ -1,8 +1,8 @@
 package exact.android
 
-import android.app.Activity
 import android.app.Dialog
 import android.app.TimePickerDialog
+import android.content.Context
 import android.os.Build
 import android.text.format.DateFormat
 import android.window.OnBackInvokedDispatcher
@@ -91,14 +91,14 @@ internal data class TimeValue(
         style.withLocale(locale)
     }.format(at)
 
-    override fun dialog(activity: Activity, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit): Dialog {
+    override fun dialog(context: Context, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit): Dialog {
         val now = LocalDateTime.now()
         val start = parsed ?: if (dated) now else now.toLocalTime().atDate(LocalDate.ofEpochDay(0))
         val open = nearest(start) ?: start
         fun clock(at: LocalDateTime, back: (() -> Unit)?) = object : TimePickerDialog(
-            activity, theme,
+            context, theme,
             { _, hour, minute -> nearest(at.toLocalDate().atTime(hour, minute))?.let { commit(text(it)) } },
-            at.hour, at.minute, DateFormat.is24HourFormat(activity),
+            at.hour, at.minute, DateFormat.is24HourFormat(context),
         ) {
             // Cancel and a tap outside do not come here, and close the dialog.
             @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
@@ -122,7 +122,7 @@ internal data class TimeValue(
             shown.toString(),
             days.first.takeIf { it != YEARS.first }?.let(::day),
             days.last.takeIf { it != YEARS.last }?.let(::day),
-        ).dateDialog(activity, theme) { picked ->
+        ).dateDialog(context, theme) { picked ->
             val date = LocalDate.parse(picked)
             val at = date.atTime(open.toLocalTime())
             // A limit can fall within the chosen day. A step can also leave a day without a time.

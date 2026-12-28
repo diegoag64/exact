@@ -779,3 +779,33 @@ component App:
         }
     }
 }
+
+#[test]
+fn a_slider_keeps_the_current_symbol_level_inline() {
+    let p = plan(
+        r#"component App:
+  state level = 0
+  action toggle:
+    level = 1 - level
+  view:
+    image "symbol:sf/wifi" alt="Wi-Fi" -exact-symbol-value=level
+"#,
+    );
+    let paint = rows(&p).unwrap();
+    let image = p
+        .nodes
+        .iter()
+        .position(|n| crate::sites::node_bindings(&p, &n).any(|b| b.is_style(StyleId::SymbolValue)))
+        .unwrap() as u32;
+    let choice = |value| paint.choice_index(&p, image, StyleId::SymbolValue as u16, &value);
+    for n in [0., 0.375, 1., -0.] {
+        assert_eq!(
+            choice(Value::Number(n)),
+            Some((n as f32).abs().to_bits() + 1)
+        );
+    }
+    assert_eq!(choice(Value::str("none")), Some(0));
+    for n in [-0.1, 1.1, f64::NAN] {
+        assert_eq!(choice(Value::Number(n)), None);
+    }
+}

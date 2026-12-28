@@ -52,7 +52,21 @@ pub(super) fn face<const HARDWARE: bool>(
 ) -> Radii {
     let disabled = flags & flag::DISABLED != 0;
     let field = native_field.map(|(palette, _)| palette);
-    let colours = palette.face(kind == Kind::Field, field, disabled);
+    let mut colours = palette.face(kind == Kind::Field, field, disabled);
+    if cfg!(windows) && kind == Kind::Button && !disabled {
+        let style = view.companion.node(id).and_then(|meta| {
+            let index = usize::from(meta.button_style).checked_sub(1)?;
+            exact_schema::BUTTON_STYLES.get(index).copied()
+        });
+        if style == Some("bordered-prominent") {
+            use exact_scene::ColourRole::{AccentColor, AccentColorText};
+            if let (Some(fill), Some(text)) =
+                (palette.role(AccentColor), palette.role(AccentColorText))
+            {
+                colours = [fill, text, fill];
+            }
+        }
+    }
     let [ground, ink, edge] = colours.map(|colour| faded(colour, alpha));
     let frame = &mut out.frame;
     let grid = native.grid();

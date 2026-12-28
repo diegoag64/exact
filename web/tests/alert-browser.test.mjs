@@ -17,6 +17,9 @@ const source = `type Page = { platform: string }
 component App:
   resource page = exactPage() as shape Page
   state who = "Robin"
+  state cancels = 0
+  action abandon:
+    cancels = cancels + 1
   action rename:
     who = "Sam"
   view:
@@ -28,6 +31,12 @@ component App:
       dialog id="sheet" testId="sheet" aria-label="Details":
         text "Details"
         button "Close" commandfor="sheet" command="close"
+      button "Rename" testId="open" commandfor="edit" command="show-modal"
+      dialog id="edit" role="alertdialog" aria-label="Rename":
+        input aria-label="Name"
+        button "Save" press=rename commandfor="edit" command="close"
+        button "Keep name" press=abandon -exact-button-role="cancel" commandfor="edit" command="close"
+      text cancels.toString() testId="cancels"
 `;
 
 const dir = mkdtempSync(join(tmpdir(), 'exact-alert-'));
@@ -83,6 +92,21 @@ for (const engine of engines) for (const mode of ['', '--dev']) {
     await page.close();
   }, 60000);
 }
+
+test('a prompt counts its Cancel button and Escape once each', async () => {
+  const page = await (await suiteBrowser('chromium')).newPage();
+  await page.goto(`http://127.0.0.1:${server.port}/site/`);
+  const dialog = page.locator('#edit');
+  for (const [choice, count] of [['Keep name', '1'], ['Escape', '2'], ['Save', '2'], ['close', '2']]) {
+    await page.getByTestId('open').click();
+    if (choice === 'Escape') await page.keyboard.press(choice);
+    else if (choice === 'close') await dialog.evaluate(node => node.close());
+    else await dialog.getByRole('button', {name: choice}).click();
+    await dialog.waitFor({state: 'hidden'});
+    expect(await page.getByTestId('cancels').textContent()).toBe(count);
+  }
+  await page.close();
+});
 
 test('a screen reader hears the question as the name of the alert and not again in it', async () => {
   const browser = await suiteBrowser('chromium');

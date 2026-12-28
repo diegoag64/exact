@@ -13,6 +13,8 @@ fn main() {
         exact_schema::BUTTON_SPINNER
     );
     let [inline_sides, _, item_order, ..] = product::style_readers();
+    product::fixed_boxes();
+    product::marked("exact_safe_alignment", product::code_links::SAFE_ALIGNMENT);
     product::marked("exact_text_language", product::code_links::TEXT_LANGUAGE);
     product::marked("exact_run_room", product::code_links::RUN_ROOM);
     product::marked("exact_list_refresh", product::code_links::LIST_REFRESH);

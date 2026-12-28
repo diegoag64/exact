@@ -61,7 +61,7 @@ const scanSeed = process.argv.includes('--seed-control-scan');
 const tokenSeed = process.argv.includes('--seed-control-token');
 const controlSeeds = [
   ['--seed-control-ime', 'ime-update-heard', 'if(input&&n.composing){', 'if(input&&n.composing){return;'],
-  ['--seed-control-return', 'return-restored-no-reader', "if(hidden||e.persisted||performance", "if(true||e.persisted||performance"],
+  ['--seed-control-return', 'return-restored-no-reader', "if(e.persisted||performance", "if(true||e.persisted||performance"],
   ['--seed-control-input-only', inputOnly.id, "if(n.composing||n._hold){", "if(false){"],
 ];
 

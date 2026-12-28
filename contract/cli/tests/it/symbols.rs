@@ -243,6 +243,21 @@ fn exact_ranges_cover_declarations_sources_locals_fields_and_ids() {
 }
 
 #[test]
+fn forget_names_the_state_even_when_a_parameter_shadows_it() {
+    let source = r#"component App:
+  state units = "C" persist
+  action reset(units: string):
+    forget units
+"#;
+    let f = Fixture::new("forget");
+    let graph = f.editor_query(source);
+    let found = at_line(&graph, "units", line(source, "forget units"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(target(&graph, found[0])["kind"], "state");
+    assert_eq!(spelling(found[0]), "units");
+}
+
+#[test]
 fn parameters_and_branch_bindings_shadow_reads_but_never_assignment_targets() {
     let f = Fixture::new("shadow");
     let graph = f.query(SOURCE);

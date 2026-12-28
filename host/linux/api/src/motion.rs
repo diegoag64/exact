@@ -10,18 +10,57 @@ use exact_motion::{
 };
 use exact_plan::NodesId;
 
-pub(super) const REFUSAL: &str = "This Linux window plays no transition, animation, exit animation or transform. An app has none with a collection, an account, Rust packages or queries, live activities, build facts, signed updates, server regions or a game. Remove transition, animation, -exact-exit-animation, scale, translate, rotate, transform and transform-origin from its Linux entry.";
+/// Refuse what the app's window has no runner for, by the part of the app that chose the window.
+pub(super) fn owned(app: &App, p: &Plan, presenter: Provider, drags: bool) -> Result<(), String> {
+    let window = matches!(presenter, Provider::Motion | Provider::MotionWindow(_));
+    if window || !drags && !used(p) {
+        return Ok(());
+    }
+    let part = match &app.payload {
+        _ if app.regions.is_some() => "server regions",
+        _ if app.world.is_some() => "a game",
+        #[cfg(feature = "providers")]
+        Some(Payload::Providers(_)) => "Rust packages",
+        #[cfg(feature = "activities")]
+        Some(Payload::Activities(_)) => "live activities",
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(..)) => "live activities",
+        #[cfg(feature = "facts")]
+        Some(Payload::Facts(_)) => "build facts",
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(_)) => "signed updates",
+        #[cfg(feature = "queries")]
+        Some(Payload::Queries(_)) => "Rust queries",
+        #[cfg(feature = "script")]
+        Some(Payload::DeviceScript(..)) => "a collection and app.ts",
+        #[cfg(feature = "account")]
+        Some(Payload::Account(_)) => "an account",
+        Some(Payload::Device(_)) => "a collection",
+        _ => return Ok(()),
+    };
+    if drags {
+        return Err(no_drags(part));
+    }
+    Err(format!("The Linux window of an app with {part} plays no transition, animation, exit animation or transform. Remove transition, animation, -exact-exit-animation, scale, translate, rotate, transform, transform-origin and the styles of a drag timeline from its Linux entry"))
+}
 
-/// Opacity comes first, because it is all that a dialog plays.
-const PLAYED: [Property; 5] = [
+pub(super) fn no_drags(part: &str) -> String {
+    format!("The Linux window of an app with {part} takes no gesture, no row that a drag reorders and no sheet that a drag sizes. Remove them from its Linux entry")
+}
+
+/// Opacity comes first, because it is all that a dialog plays, and color last, because only a text
+/// plays it.
+const PLAYED: [Property; 6] = [
     Property::Opacity,
     Property::Scale,
     Property::Translate,
     Property::Rotate,
     Property::BackgroundColor,
+    Property::Color,
 ];
 
-/// Styles that `transition: all` would animate elsewhere, and this host changes at once.
+/// Styles that `transition: all` would animate elsewhere, and this host changes at once. A text
+/// plays its color.
 const AT_ONCE: [(StyleId, Property); 8] = [
     (StyleId::TextColor, Property::Color),
     (StyleId::Height, Property::Height),
@@ -34,22 +73,23 @@ const AT_ONCE: [(StyleId, Property); 8] = [
 ];
 
 /// The player reads every list from its text, also one that the shared parser refuses, such as
-/// one with `steps()`. `check` has read them all by then.
+/// one with `steps()`. `check` has read them all by then. No window follows a scroller.
 pub(super) const STYLES: exact_core_plan::StyleUnit = {
     const BASE: exact_core_plan::Links =
         exact_core_link::dynamic_window(exact_core_plan::StyleColumn::Neutral, true);
     exact_core_plan::StyleUnit {
         parse: |p, b, value| {
             let read = const { BASE.styles.unwrap().parse };
-            read(p, b, value).or_else(|| {
-                let text = transition_text(value)?;
-                let exit = b.is_style(StyleId::ExitAnimation);
-                if exit || b.is_style(StyleId::Animation) {
-                    return Some(Declaration::KeyframeAnims(named_by(text, exit)));
-                }
-                b.is_style(StyleId::Transition)
-                    .then_some(Declaration::Clear)
-            })
+            if let Some(read) = read(p, b, value) {
+                return (!exact_core_link::follows_view(&read)).then_some(read);
+            }
+            let text = transition_text(value)?;
+            let exit = b.is_style(StyleId::ExitAnimation);
+            if exit || b.is_style(StyleId::Animation) {
+                return Some(Declaration::KeyframeAnims(named_by(text, exit)));
+            }
+            b.is_style(StyleId::Transition)
+                .then_some(Declaration::Clear)
         },
         ..*BASE.styles.unwrap()
     }
@@ -88,6 +128,15 @@ pub(super) fn moves(style: StyleId) -> bool {
             | Transition
             | Animation
             | ExitAnimation
+    ) || names_drag(style)
+}
+
+/// The styles that give a drag a name and let an animation follow it.
+pub(super) fn names_drag(style: StyleId) -> bool {
+    use StyleId::*;
+    matches!(
+        style,
+        DragTimeline | TimelineScope | AnimationTimeline | AnimationRange
     )
 }
 
@@ -133,8 +182,11 @@ fn played(p: &Plan, n: &exact_plan::NodesRow) -> &'static [Property] {
     let tag = own(p, n, PropId::SemanticTag);
     if tag.is_some_and(|b| b.direct_text(p) == Some("dialog")) {
         &PLAYED[..1]
-    } else {
+    } else if NodeType::from_wire(n.node_type) == Some(NodeType::Text) {
+        // Text inside another box only inherits its color.
         &PLAYED
+    } else {
+        &PLAYED[..5]
     }
 }
 
@@ -156,7 +208,10 @@ fn never_moves(p: &Plan, n: &exact_plan::NodesRow) -> Option<&'static str> {
             })
             .is_none()
     });
-    let row = around.is_some_and(|list| own(p, &list, PropId::ReorderGroup).is_some());
+    let drops = exact_plan::EventKind::Reorderdrop;
+    let row = around.is_some_and(|list| {
+        own(p, &list, PropId::ReorderGroup).is_some() || exact_core_plan::handles(p, &list, drops)
+    });
     if sticky {
         Some("A sticky box")
     } else if own(p, n, PropId::Popover).is_some() {
@@ -198,6 +253,9 @@ pub(super) fn check(p: &Plan) -> Result<(), String> {
         }
     }
     for (id, n, b) in motions(p) {
+        if b.style_id().is_some_and(names_drag) {
+            continue;
+        }
         let changes = |style: StyleId| {
             let mut own = n.bindings.iter().map(|id| p.binding(id));
             own.any(|b| b.is_style(style) && exact_core_plan::literal_value(p, &b).is_none())
@@ -269,7 +327,7 @@ fn transitions(
         Err(if played.len() == 1 {
             format!("Linux plays no transition of {name} on a dialog. Name only opacity there, and put the rest on a box inside the dialog")
         } else {
-            format!("Linux plays no transition of {name}. Name the properties to animate: opacity, scale, translate, rotate, transform or background-color")
+            format!("Linux plays no transition of {name}. Name the properties to animate: opacity, scale, translate, rotate, transform, background-color, or color on a text")
         })
     };
     let starts = |property| list.matching(property).is_some_and(|t| t.starts());
@@ -296,9 +354,8 @@ fn transitions(
         }
     }
     let fill = (StyleId::BackgroundColor, Property::BackgroundColor);
-    let fill = Some(&fill).filter(|(_, p)| !played.contains(p));
-    let mut kept = AT_ONCE.iter().chain(fill).filter(|(s, _)| changes(*s));
-    match kept.find(|(_, property)| starts(*property)) {
+    let mut kept = AT_ONCE.iter().chain([&fill]).filter(|(s, _)| changes(*s));
+    match kept.find(|(_, property)| !played.contains(property) && starts(*property)) {
         Some((_, property)) => refuse(property.name()),
         None => Ok(()),
     }
@@ -314,8 +371,13 @@ fn animations(p: &Plan, text: &str, played: &[Property]) -> Result<bool, String>
         let listed =
             played.len() == 1 && animation.keyframes.0.iter().any(|f| f.transform.is_some());
         if let Some(name) = unplayed.or(listed.then_some("transform")) {
+            let color = if name == Property::Color.name() {
+                ", or play them on a text"
+            } else {
+                ""
+            };
             return Err(format!(
-                "Linux plays no keyframes of {name}{}. Remove it from the keyframes {:?}",
+                "Linux plays no keyframes of {name}{}. Remove it from the keyframes {:?}{color}",
                 if played.len() == 1 {
                     " on a dialog"
                 } else {

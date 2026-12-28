@@ -375,6 +375,75 @@ pub fn visit_scoped<'a>(
     }
 }
 
+/// Visit the name and the arguments of each command, with the scope that the arguments see.
+pub fn visit_commands<'a>(
+    stmts: &'a [Stmt],
+    scope: &Scope,
+    shapes: &Shapes,
+    visit: &mut dyn FnMut(&'a str, &'a [Expr], &Scope),
+) {
+    let mut scope = scope.clone();
+    let bound = |scope: &Scope, binds: Vec<(String, Ty)>| {
+        let mut inner = scope.clone();
+        let locals = binds.into_iter().enumerate();
+        inner.push(
+            locals
+                .map(|(i, (b, t))| (b, Ref::Local(i as u32), t))
+                .collect(),
+        );
+        inner
+    };
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { name, expr, .. } => {
+                let ty = infer(expr, &scope, shapes).unwrap_or(Ty::Unknown);
+                scope = bound(&scope, vec![(name.clone(), ty)]);
+            }
+            Stmt::Command { name, args, .. } => visit(name, args, &scope),
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                visit_commands(then, &scope, shapes, visit);
+                visit_commands(otherwise, &scope, shapes, visit);
+            }
+            Stmt::Match {
+                subject,
+                some,
+                none,
+                ..
+            } => {
+                let payload = match infer(subject, &scope, shapes) {
+                    Ok(Ty::Option(payload)) => *payload,
+                    _ => Ty::Unknown,
+                };
+                let inner = bound(&scope, vec![(some.0.clone(), payload)]);
+                visit_commands(&some.1, &inner, shapes, visit);
+                visit_commands(none, &scope, shapes, visit);
+            }
+            Stmt::MatchArms {
+                subject,
+                outcome,
+                arms,
+                ..
+            } => {
+                let kind = crate::match_arms::classify(subject, outcome.as_deref(), &scope, shapes)
+                    .unwrap_or(crate::match_arms::MatchKind::Unknown);
+                for arm in arms {
+                    let binds =
+                        crate::match_arms::arm_bindings_lenient(&kind, &arm.pattern, shapes);
+                    visit_commands(&arm.body, &bound(&scope, binds), shapes, visit);
+                }
+            }
+            Stmt::Call { body, .. } => visit_commands(body, &scope, shapes, visit),
+            Stmt::Assign { .. }
+            | Stmt::Send { .. }
+            | Stmt::Refresh { .. }
+            | Stmt::More { .. }
+            | Stmt::Retry { .. } => {}
+        }
+    }
+}
+
 /// Check every action that a call passes to a typed `action(T...)` prop.
 fn check_typed_action_args(
     node: &Node,

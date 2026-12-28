@@ -70,9 +70,13 @@ final class AccessibilityChecks {
     }
     guard snapshot.header.revision > waitingFor, host.acknowledgement == nil, host.failure == nil
     else { return poll() }
+    if CommandLine.arguments.contains("--collection-items") { return checkItems(host, snapshot) }
     if visibilityWork { return measureVisibility(host, snapshot) }
     if CommandLine.arguments.contains("--inline-controls") { return checkInline(host, snapshot) }
     if CommandLine.arguments.contains("--editor-hints") { return checkEditors(host, snapshot) }
+    if CommandLine.arguments.contains("--system-actions") {
+      return checkActionsInPage(host, snapshot)
+    }
     if CommandLine.arguments.contains("--input-labels") { return checkNames(host, snapshot) }
     if CommandLine.arguments.contains("--access-focus") { return checkFocus(host, snapshot) }
     if CommandLine.arguments.contains("--button-value") { return checkValues(host, snapshot) }
@@ -159,6 +163,144 @@ final class AccessibilityChecks {
     else { return poll() }
     record(field)
     finish()
+  }
+  private func checkActionsInPage(_ host: SessionView, _ scene: Snapshot) {
+    func button(_ name: String) -> UIControl? {
+      host.views.values.first { $0.accessibilityIdentifier == name } as? UIControl
+    }
+    func shows(_ text: String) -> Bool { scene.all.contains { scene.text($0) == text } }
+    guard let window = host.window, window.isKeyWindow, let root = window.rootViewController,
+      let control = button(step == 0 || step >= 10 ? "open" : "play"),
+      let page = sequence(first: control as UIResponder, next: \.next)
+        .compactMap({ $0 as? UIViewController }).first,
+      let nav = page.navigationController, nav.topViewController === page,
+      nav.transitionCoordinator == nil, control.window === window
+    else { return poll() }
+    func gesture(_ magic: Bool, from start: UIView? = nil) {
+      var posts = 0
+      host.pressSink = { target in
+        posts += 1
+        if !scene.acceptsTarget(target.node, generation: target.generation)
+          || scene.acceptsTarget(target.node, generation: target.generation &+ 1)
+        {
+          self.failures.append("wrong generation at step \(self.step)")
+        }
+      }
+      let focus = UIAccessibility.focusedElement(using: .notificationVoiceOver) as AnyObject?
+      let handled: Bool
+      if let start {
+        handled = sequence(first: start as UIResponder, next: \.next).contains {
+          magic ? $0.accessibilityPerformMagicTap() : $0.accessibilityPerformEscape()
+        }
+      } else {
+        handled =
+          magic ? page.view.accessibilityPerformMagicTap() : page.view.accessibilityPerformEscape()
+      }
+      host.pressSink = nil
+      if posts != (handled ? 1 : 0) { failures.append("step \(step) posted \(posts) times") }
+      if focus !== UIAccessibility.focusedElement(using: .notificationVoiceOver) as AnyObject? {
+        failures.append("focus moved at step \(step)")
+      }
+      records.append([magic ? "magic" : "escape": handled])
+    }
+    let other = page.toolbarItems?.first { $0.title == "Other" }
+    let cancel = page.navigationItem.rightBarButtonItems?.first { $0.title == "Cancel" }
+    func tap(_ id: String) { button(id)?.sendActions(for: .touchUpInside) }
+    switch step {
+    case 0:
+      gesture(true)
+      tap("open")
+    case 1:
+      guard
+        let scroll = sequence(first: control as UIView, next: \.superview)
+          .compactMap({ $0 as? UIScrollView }).first
+      else { return poll() }
+      let offset = scroll.contentOffset
+      scroll.contentOffset.y += 120
+      gesture(true)
+      scroll.contentOffset = offset
+      gesture(true)
+    case 2:
+      guard shows("Press count 1") else { return poll() }
+      tap("compete")
+    case 3:
+      guard other?.isEnabled == true else { return poll() }
+      gesture(true)
+      tap("compete")
+    case 4:
+      guard other?.isEnabled == false else { return poll() }
+      tap("sheet")
+    case 5:
+      guard let sheet = root.presentedViewController, !sheet.isBeingPresented,
+        sheet.transitionCoordinator == nil, button("done")?.window === window
+      else { return poll() }
+      gesture(true)
+      tap("done")
+    case 6:
+      guard root.presentedViewController == nil else { return poll() }
+      tap("confirm")
+    case 7:
+      guard let alert = root.presentedViewController as? UIAlertController,
+        !alert.isBeingPresented, alert.transitionCoordinator == nil
+      else { return poll() }
+      gesture(true)
+      gesture(false)
+      if !alert.view.accessibilityPerformEscape() { failures.append("alert refused Escape") }
+    case 8:
+      guard root.presentedViewController == nil else { return poll() }
+      if cancel == nil {
+        failures.append("missing Cancel in navigation bar")
+      }
+      host.acknowledgement = CFRunLoopObserverCreateWithHandler(nil, 0, false, 0) { _, _ in }
+      gesture(false)
+      host.acknowledgement = nil
+      gesture(true, from: nav.navigationBar)
+      gesture(false, from: nav.navigationBar)
+    case 9:
+      guard shows("Press count 2"), cancel == nil else { return poll() }
+      gesture(false)
+      if !nav.navigationBar.accessibilityPerformEscape() {
+        failures.append("navigation refused Escape")
+      }
+      if nav.transitionCoordinator == nil || control.window == nil {
+        failures.append("missing animated pop")
+      }
+      gesture(true)
+    case 10:
+      gesture(true)
+      tap("player")
+    case 11:
+      guard let modal = root.presentedViewController as? UINavigationController,
+        modal.transitionCoordinator == nil, !modal.isBeingPresented,
+        let body = modal.topViewController?.viewIfLoaded
+      else { return poll() }
+      func toolbarButton(_ view: UIView) -> UIView? {
+        if view.isHidden || view.isDescendant(of: body) { return nil }
+        if view.accessibilityIdentifier == "playerInfo" && !view.bounds.isEmpty { return view }
+        for child in view.subviews {
+          if let item = toolbarButton(child) { return item }
+        }
+        return nil
+      }
+      guard let info = toolbarButton(modal.view) else { return poll() }
+      gesture(true, from: info)
+    case 12:
+      guard root.presentedViewController == nil else { return poll() }
+      tap("present")
+    case 13:
+      guard let sheet = root.presentedViewController, !sheet.isBeingPresented,
+        sheet.transitionCoordinator == nil, button("show")?.window === window
+      else { return poll() }
+      tap("show")
+    case 14:
+      guard let listen = button("listen"), listen.window === window else { return poll() }
+      gesture(true, from: listen)
+    default:
+      guard shows("Heard 1") else { return poll() }
+      return finish()
+    }
+    step += 1
+    poll()
   }
   /// The names that Voice Control and VoiceOver get, before and after a press and a removal.
   private func checkNames(_ host: SessionView, _ snapshot: Snapshot) {
@@ -296,6 +438,43 @@ final class AccessibilityChecks {
     if !control.accessibilityActivate() { failures.append("no press at step \(step)") }
     poll()
   }
+  private func checkItems(_ host: SessionView, _ snapshot: Snapshot) {
+    let groups = host.accessibilityElements as? [NSObject] ?? []
+    guard groups.map({ $0.accessibilityLabel }) == ["Fruits", "Folders", "Seats"],
+      groups.map({ $0.accessibilityContainerType }) == [.list, .list, .semanticGroup],
+      let list = groups.first,
+      let items = list.accessibilityElements as? [NSObject],
+      items.map({ $0.accessibilityLabel }) == ["Apple", "Banana", "Cherry"],
+      items.allSatisfy({ $0.isAccessibilityElement && !$0.accessibilityTraits.contains(.button) })
+    else {
+      failures.append("expected Fruits, Folders and Seats with three options in Fruits")
+      return finish()
+    }
+    let selected = items.filter { $0.accessibilityTraits.contains(.selected) }
+    records.append(["selected": selected.compactMap { $0.accessibilityLabel }])
+    guard items.map({ $0.accessibilityTraits.contains(.notEnabled) }) == [true, false, false] else {
+      failures.append("expected only Apple to be disabled")
+      return finish()
+    }
+    for (group, name) in zip(groups.dropFirst(), ["Projects", "A1"]) {
+      guard let members = group.accessibilityElements as? [NSObject], members.count == 1,
+        members[0].accessibilityLabel == name, members[0].isAccessibilityElement,
+        members[0].accessibilityTraits.contains(.selected)
+      else {
+        failures.append("expected one selected item named \(name)")
+        return finish()
+      }
+    }
+    guard step == 0 else { return finish() }
+    waitingFor = snapshot.header.revision
+    step += 1
+    guard items[2].accessibilityActivate() else {
+      failures.append("Cherry refused activation")
+      return finish()
+    }
+    poll()
+  }
+
   /// The state that VoiceOver reads, the side of the chevron, and the lines in the card.
   private func checkDisclosure(_ host: SessionView, _ snapshot: Snapshot) {
     func view(_ name: String) -> UIView? {
@@ -428,12 +607,18 @@ final class AccessibilityChecks {
       }
     }
   }
+  private func inlineElements(_ container: NSObject) -> [NSObject] {
+    let items = (container.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+    checkOnce(items)
+    return items.flatMap { item in
+      item is UIScrollView && !item.isAccessibilityElement ? inlineElements(item) : [item]
+    }
+  }
   private var listen: UIAccessibilityCustomAction?
   /// The sentence and the viewless link offer the button's press until it is disabled, and
   /// again from the button that replaces it. Returns whether the press has been published.
   private func checkActions(_ host: SessionView, _ snapshot: Snapshot) -> Bool {
-    let objects = (host.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-    checkOnce(objects)
+    let objects = inlineElements(host)
     let owners = ["Example sentence", "Speed"].compactMap { name in
       objects.first { $0.accessibilityLabel == name }
     }
@@ -538,7 +723,7 @@ final class AccessibilityChecks {
       failures.append("stale hint on \(element.accessibilityLabel ?? "-") at step \(step)")
     }
     if step == 2 && plot?.accessibilityHint != nil { failures.append("held plot has stale hint") }
-    let objects = (host.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+    let objects = inlineElements(host)
     checkSpeech(objects)
     let charts = objects.filter { $0.accessibilityLabel == "Chart" }
     if charts.count != 1 || !charts[0].isAccessibilityElement
@@ -567,6 +752,33 @@ final class AccessibilityChecks {
     else {
       failures.append("missing or duplicate inline element")
       return finish()
+    }
+    if #available(iOS 18, *) {
+      let middle = element("middle")
+      if let middle, let passage = middle.superview {
+        for key in [\UIView.isHidden, \UIView.accessibilityElementsHidden] {
+          passage[keyPath: key] = true
+          if wrapped.accessibilityNextTextNavigationElement as? UIView !== actions
+            || actions.accessibilityPreviousTextNavigationElement as? UIView !== wrapped
+          {
+            failures.append("hidden paragraph in reading order")
+          }
+          passage[keyPath: key] = false
+        }
+      }
+      let order = [wrapped, middle, actions].compactMap { $0 }
+      if order.count != (step == 0 ? 3 : 2) {
+        failures.append("wrong paragraph count at step \(step)")
+      }
+      for (index, paragraph) in order.enumerated() {
+        let previous = index == 0 ? nil : order[index - 1]
+        let next = index + 1 == order.count ? nil : order[index + 1]
+        if paragraph.accessibilityNextTextNavigationElement as? UIView !== next
+          || paragraph.accessibilityPreviousTextNavigationElement as? UIView !== previous
+        {
+          failures.append("wrong neighbours for paragraph \(index) at step \(step)")
+        }
+      }
     }
     let hint = step == 0 ? "Shows only favorites" : "Shows all items"
     if filter.accessibilityLabel != "Favorites" || filter.accessibilityHint != hint {

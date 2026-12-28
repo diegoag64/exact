@@ -1063,3 +1063,202 @@ require('node:assert/strict').match(walk(root)[0], /^AAa/);
 ";
     runs_alike("Card", source, 4, events);
 }
+
+/// `press` and `resize` for the events of `runs_alike`; each shows the page after it.
+const STEPS: &str = "
+const press = (...at) => { for (const i of at) { buttons(root)[i].onclick(ev()); show(); } };
+const resize = width => {
+  globalThis.innerWidth = width;
+  for (const f of listeners.get('resize') || []) f({ type: 'resize' });
+  frame(clockNow + 16);
+  show();
+};
+";
+
+#[test]
+fn a_statement_gives_the_bare_action_of_its_call_an_argument() {
+    let source = r#"component App:
+  state log = ""
+  action pick(id, n):
+    log = `${log}p${id}${n} `
+  action drop(from: string, id, n):
+    log = `${log}d${from}${id}${n} `
+  view:
+    column:
+      text log
+      Row(id="a", pick=pick)
+      for id in ["b", "c"] key=id:
+        Row(id=id, pick=drop(id))
+component Row(id: string, pick: action):
+  state taps = 0
+  action go:
+    let next = taps + 1
+    taps = next
+    pick(id, next)
+  view:
+    button press=go appearance="none":
+      text `${id}${taps}`
+"#;
+    let events = format!(
+        "{STEPS}press(0, 0, 1, 2, 2);
+require('node:assert/strict').equal(walk(root)[0], 'pa1 pa2 dbb1 dcc1 dcc2 ');"
+    );
+    runs_alike("Row", source, 2, &events);
+}
+
+#[test]
+fn a_shared_card_reads_the_viewport_of_now_in_and_out_of_a_dialog() {
+    let source = r#"type Viewport = { width: number }
+component App:
+  state log = ""
+  action pick(id: string):
+    log = `${log}${id}`
+  view:
+    column:
+      text log
+      Card(title="a", pick=pick)
+      dialog id="one" aria-label="One":
+        Card(title="b", pick=pick)
+        Card(title="c", pick=pick)
+        Card(title="d", pick=pick)
+      dialog id="two" aria-label="Two":
+        Card(title="e", pick=pick)
+component Note(note: string):
+  resource viewport = exactViewport() as shape Viewport
+  view:
+    row role="note":
+      text `${note} ${viewport.width > 600 ? "wide" : "narrow"}`
+      if viewport.width > 600:
+        text `${viewport.width}`
+component Card(title: string, pick: action(string)):
+  state taps = 0
+  action tap:
+    taps = taps + 1
+    pick(title)
+  view:
+    column:
+      button press=tap appearance="none":
+        text `${title}${taps}`
+      Note(note=title)
+"#;
+    let events = format!(
+        "{STEPS}resize(601); press(0, 1, 1); resize(600); press(3, 4); resize(1024);
+require('node:assert/strict').equal(walk(root).filter(t => t === '1024').length, 5);"
+    );
+    runs_alike("Card", source, 5, &events);
+}
+
+#[test]
+fn shared_lists_keep_their_own_rows() {
+    let page = |view: &str| {
+        format!(
+            r#"component App:
+  state end = false
+  state items = ["x", "y"]
+  state log = ""
+  action flip:
+    end = !end
+  action add:
+    items = items.concat(["z"])
+  action pick(id: string):
+    log = `${{log}}${{id}} `
+  view:
+    column:
+      text log
+      button "Flip" press=flip
+      button "Add" press=add
+      Rows(id="a", items=items, end=end, pick=pick)
+      Rows(id="b", items=["x"], end=!end, pick=pick)
+      text "between"
+      Rows(id="c", items=items, end=!end, pick=pick)
+      for id in ["d", "e"] key=id:
+        Rows(id=id, items=items, end=end, pick=pick)
+component Rows(id: string, items: string[], end: bool, pick: action(string)):
+  state picked = ""
+  action choose(item: string):
+    picked = item
+    pick(`${{id}}-${{item}}`)
+  view:
+{view}"#
+        )
+    };
+    let list = r#"    list id=id height=120 listStyle="none":
+      for item in items key=item:
+        button press=choose(item) appearance="none":
+          text `${item}${picked == item ? "!" : ""}`
+"#;
+    let arms = r#"    if end:
+      scroll max-height=90:
+        for item in items key=item:
+          button press=choose(item) appearance="none":
+            text `${item}${picked == item ? "!" : ""}`
+    else:
+      list height=120:
+        for item in items key=item:
+          text `${item}${picked == item ? "!" : ""}`
+"#;
+    for view in [list, arms] {
+        let events = format!("{STEPS}press(2, 3, 1, 4, 5, 0, 2, 4, 1, 0, 3);");
+        runs_alike("Rows", &page(view), 4, &events);
+    }
+}
+
+/// A reference to an `id` in a shared body finds no element, so such a call stays in the page.
+#[test]
+fn a_page_names_an_element_of_a_card_in_its_dialog() {
+    let source = r#"component App:
+  view:
+    column:
+      Card(id="a")
+      Card(id="b")
+      dialog id="one" aria-labelledby="c":
+        Card(id="c")
+      dialog id="two" aria-labelledby="d":
+        Card(id="d")
+component Card(id: string):
+  state taps = 0
+  action tap:
+    taps = taps + 1
+  view:
+    column:
+      text `Card ${id}` id=id
+      button press=tap appearance="none":
+        text `${taps}`
+"#;
+    let page = super::tests::component_page(CALLS, source);
+    let scripts = super::component_dom::extract_scripts(&page);
+    assert_eq!(scripts.matches("..._c0(").count(), 2);
+    for id in ["c", "d"] {
+        assert!(page.contains(&format!("aria-labelledby=\"{id}\"")), "{id}");
+    }
+}
+
+/// A call with a constant condition keeps one arm when it expands. A shared body keeps both, and
+/// the `id` in one is no target for the reference in the other.
+#[test]
+fn a_card_in_a_dialog_names_an_id_that_only_its_other_arm_has() {
+    let source = r#"component App:
+  view:
+    column:
+      dialog id="one" aria-label="One":
+        Card(id="a", open=true)
+        Card(id="b", open=true)
+component Card(id: string, open: bool):
+  state taps = 0
+  action tap:
+    taps = taps + 1
+  view:
+    column:
+      button press=tap appearance="none":
+        text `${taps}`
+      if open:
+        text `Card ${id}` id=id
+      else:
+        column role="region" aria-labelledby=id:
+          text "Closed"
+"#;
+    let page = super::tests::component_page(CALLS, source);
+    for id in ["a", "b"] {
+        assert!(page.contains(&format!("id=\"{id}\"")), "{id}");
+    }
+}

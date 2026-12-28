@@ -38,6 +38,11 @@ fn compact_intrinsic_key_round_trips_all_solvers_and_extremes() {
                         ignore_inline_bounds: db.is_some(),
                         max_content_only: b0 == db,
                         fits_nested_table: b1 == db,
+                        height_known: match (b1, db) {
+                            (Some(_), None) => HeightKnown::Late,
+                            (Some(_), Some(_)) => HeightKnown::Limited,
+                            _ => HeightKnown::First,
+                        },
                     };
                     for stretch_fit in [[None; 2], [b1, db]] {
                         let input = IntrinsicInput {
@@ -63,7 +68,7 @@ fn an_intrinsic_content_measurement_keeps_the_ignored_block_preference() {
             ignore_own_size: [false, ignore],
             ..Default::default()
         }
-        .intrinsic_input(Epoch(7))
+        .intrinsic_input(Epoch(7), HeightKnown::First)
     };
     let content = question(true);
     let preferred = question(false);
@@ -73,6 +78,26 @@ fn an_intrinsic_content_measurement_keeps_the_ignored_block_preference() {
     cache.store_intrinsic(crate::Solver::Flex, content, size);
     assert_eq!(cache.intrinsic(crate::Solver::Flex, preferred), None);
     assert_eq!(cache.intrinsic(crate::Solver::Flex, content), Some(size));
+}
+
+#[test]
+fn a_width_answers_only_for_a_height_known_as_early() {
+    use HeightKnown::{First, Late, Limited};
+    let arena = FragmentArena::default();
+    let question = |height_known| IntrinsicInput {
+        percent_basis: [None, Some(LayoutUnit::from_raw(640))],
+        height_known,
+        ..IntrinsicInput::new(HeightKnown::First)
+    };
+    let size = MinMaxSizes::fixed(LayoutUnit::from_raw(640));
+    for kept in [First, Late, Limited] {
+        let mut cache = NodeCache::new(&arena, NodeKey::default());
+        cache.store_intrinsic(crate::Solver::Grid, question(kept), size);
+        for asked in [First, Late, Limited] {
+            let found = cache.intrinsic(crate::Solver::Grid, question(asked));
+            assert_eq!(found.is_some(), asked == kept);
+        }
+    }
 }
 
 #[test]
@@ -92,7 +117,7 @@ fn intrinsic_cache_distinguishes_stretch_room_at_the_same_percentage_basis() {
         percent_basis: [length(200); 2],
         stretch_fit,
         definite_block,
-        ..Default::default()
+        ..IntrinsicInput::new(HeightKnown::First)
     };
     let blocks = [None, length(30)];
     for block in blocks {
@@ -164,7 +189,7 @@ fn compact_node_cache_keeps_four_way_lru_and_single_slot_fast_paths() {
     }
     let mk_key = |e: u64| IntrinsicInput {
         epoch: Epoch(e),
-        ..IntrinsicInput::default()
+        ..IntrinsicInput::new(HeightKnown::First)
     };
     let sz = |v: i32| MinMaxSizes {
         min_content: LayoutUnit::from_raw(v),
@@ -233,7 +258,7 @@ fn check_rollback_slots(stretch_fit: [Option<LayoutUnit>; 2]) {
     let input = |epoch| IntrinsicInput {
         epoch,
         stretch_fit,
-        ..Default::default()
+        ..IntrinsicInput::new(HeightKnown::First)
     };
     let store = |cache: &mut NodeCache, solver, epoch| {
         let id = arena.insert(Fragment {
@@ -303,7 +328,7 @@ fn evict_epochs_releases_empty_overflow_and_intrinsic_boxes() {
             IntrinsicInput {
                 epoch: Epoch(1),
                 definite_block: Some(LayoutUnit::from_raw(50 + i)),
-                ..Default::default()
+                ..IntrinsicInput::new(HeightKnown::First)
             },
             MinMaxSizes::default(),
         );

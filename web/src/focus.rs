@@ -92,6 +92,10 @@ pub(crate) fn validate(
         return Ok(());
     }
     let origin = from.map_or_else(Vec::new, |site| row_sites(plan, site));
+    // The acting row breaks ties between mounted copies after the action commits.
+    if command == "focus" && !origin.is_empty() {
+        return Ok(());
+    }
     let mut nearest = 0;
     let mut same_row_mounted = 0usize;
     let mut mounted = 0usize;
@@ -191,7 +195,7 @@ pub(crate) fn targets(covers: bool) -> &'static str {
     choose(
         covers,
         "commandTargets(group,key)",
-        "focusRowTargets(group.rows,key)||group.nodes",
+        "focusRowTargets(group.rows,key,group.nodes)||group.nodes",
     )
 }
 
@@ -201,6 +205,7 @@ pub(crate) fn language(covers: bool) -> String {
 }
 
 pub(crate) fn runtime(
+    plan: &Plan,
     development: bool,
     select_text: bool,
     reveal: bool,
@@ -240,6 +245,16 @@ pub(crate) fn runtime(
     let missing = "const outside=r.ownerDocument.getElementById(id);return warnFocus(id,outside&&!r.contains(outside)?'outside the mount':'missing');";
     let mut target =
         crate::routes::select_template(include_str!("focus-target.js"), "covered", covers);
+    let keyed = plan.regions.iter().any(|row| row.kind == RegionKind::Each);
+    target = crate::routes::select_template(&target, "keyed", keyed);
+    if keyed {
+        let blocked = if covers || crate::plan::has_prop(plan.bindings.iter(), PropId::Inert) {
+            inert.blocks("node")
+        } else {
+            "false".into()
+        };
+        target = target.replace("ROW_BLOCKED", &blocked);
+    }
     target = crate::routes::select_template(&target, "focus-claim", claims);
     if let Some(pages) = pages {
         target = target
@@ -280,8 +295,20 @@ pub(crate) fn runtime(
     }
     if select_text {
         let claim = choose(claims, "r._claim=true;", "");
+        // WebKit places a caret on release after focus has selected the text.
+        // A drag can end outside the mount, so clear the request on the next press too.
         script.push_str(&format!(
-            "function selectTextById(id,key){{focusById(id,key,node=>{{{claim}node.select?.();}});}}\n"
+            "let selectedOnPress;
+for(const type of ['mousedown','mouseup'])r.addEventListener(type,e=>{{
+  const node=selectedOnPress?.deref();
+  selectedOnPress=null;
+  if(type==='mouseup'&&!e.button&&node?.contains(e.target)&&node.matches(':focus'))e.preventDefault();
+}},true);
+function selectTextById(id,key){{focusById(id,key,node=>{{
+  {claim}node.select?.();
+  if(node.select&&node.matches(':active'))selectedOnPress=new WeakRef(node);
+}});}}
+"
         ));
     }
     script.push_if(development, "function warnFocus(id,reason){console.warn('Focus target '+id+' is '+reason+'. Use a visible, unique id inside the mount.');}\n");

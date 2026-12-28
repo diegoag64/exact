@@ -14,4 +14,5 @@ public final class InputMethodManager {
         return true;
     }
     public void restartInput(android.view.View view) {}
+    public void updateSelection(android.view.View view, int start, int end, int from, int to) {}
 }

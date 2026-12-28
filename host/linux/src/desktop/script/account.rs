@@ -14,7 +14,7 @@ pub(in crate::desktop) struct AccountCalls<C> {
     start: SyncSender<()>,
 }
 
-impl<C> AccountCalls<C> {
+impl<C: Clone> AccountCalls<C> {
     pub(in crate::desktop) fn open(plan: Plan, module: Vec<u8>) -> Result<Self, String> {
         Self::spawn(move |batch| {
             let Ok(mut app) = api::script::IbexAppCarrier::from_plan(
@@ -92,7 +92,7 @@ impl<C> AccountCalls<C> {
             };
             (generation, CollectionCalls::attach(worker, input.clone()))
         });
-        current.dispatch(calls, |_| None);
+        current.dispatch(calls, false, |_| None);
     }
 
     pub(in crate::desktop) fn drain(&mut self, deliver: impl FnMut(C, Reply)) {

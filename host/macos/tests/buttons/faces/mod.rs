@@ -3,6 +3,12 @@ use super::*;
 /// The rule in `Links.swift` that a fixture of this name breaks, and what it reads instead.
 pub(in super::super) fn seed(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
+        "FacesRole" => Some((
+            "button.hasDestructiveAction = destructive",
+            "button.hasDestructiveAction = false",
+        )),
+        "FacesAttach" => Some(("cell.destructive != destructive", "true")),
+        "FacesShape" => Some(("corner == 5 ? .capsule : .roundedRectangle", ".automatic")),
         "FacesOblong" => Some((
             "size.width = size.height + CGFloat(max(0, -difference))",
             "size.width = size.height + 1",
@@ -36,6 +42,9 @@ fn seeded_button_faces_take_the_accent_and_two_lines() {
         fs::copy(home.path().join(&picture), out.join(&picture)).unwrap();
     }
     for (name, refusal) in [
+        ("FacesRole", "wrong destructive role"),
+        ("FacesAttach", "unchanged role reattached cell"),
+        ("FacesShape", "focus mask"),
         ("FacesOblong", "circle diameter"),
         (
             "FacesUntinted",
@@ -46,6 +55,9 @@ fn seeded_button_faces_take_the_accent_and_two_lines() {
             "plain NSAppearanceNameAqua pressed false is",
         ),
     ] {
+        if name == "FacesShape" && !home.path().join("shape-supported").exists() {
+            continue;
+        }
         let home = build_window_fixture(&app, &out, name, window, WindowMode::Offscreen);
         let root = home.path().canonicalize().unwrap();
         let result = launch_window(&root, name, ["--exact-background"]);

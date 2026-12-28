@@ -12,7 +12,7 @@ import AppKit
 
   static func play(
     _ layer: CALayer, from old: ExactSceneTransform, to row: ExactSceneTransform,
-    _ now: CFTimeInterval, resizes: Bool
+    _ now: CFTimeInterval, resizes: Bool, still: Bool = false
   ) {
     let running = layer.animation(forKey: key)
     var clocks: [String: CABasicAnimation] = [:]
@@ -31,6 +31,7 @@ import AppKit
         return
       }
       changed = true
+      if still { return }
       let from = change + (last.map { left($0, at: now) } ?? 0)
       guard from != 0 else { return }
       let clock = timing.animation("transform", from: from, to: 0, now: now)

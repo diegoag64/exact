@@ -58,11 +58,14 @@ pub fn root() -> PathBuf {
 
 pub fn tool_command(program: impl AsRef<OsStr>) -> Command {
     raise_open_file_limit();
-    Command::new(tool_program(
+    let mut command = Command::new(tool_program(
         program.as_ref(),
         std::env::var_os("EXACT_APPLE_TOOLS").as_deref(),
         &std::env::current_dir().unwrap_or_default(),
-    ))
+    ));
+    // `libtool` dates the members of an archive, and a new date would link the app again.
+    command.env("ZERO_AR_DATE", "1");
+    command
 }
 
 /// The program a build runs for `program`. `tools` (`EXACT_APPLE_TOOLS`) names a directory

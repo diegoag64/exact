@@ -19,7 +19,7 @@ internal object IbexNative {
         insetRight: Float,
         insetBottom: Float,
         insetLeft: Float,
-        dark: Boolean,
+        preferences: WindowPreferences,
         measurer: TextMeasurer,
     ): Long
 
@@ -39,7 +39,7 @@ internal object IbexNative {
         insetRight: Float,
         insetBottom: Float,
         insetLeft: Float,
-        dark: Boolean,
+        preferences: WindowPreferences,
         measurer: TextMeasurer,
         waker: AuthFenceWaker,
     ): Long
@@ -77,7 +77,7 @@ internal object ExactIbexBoot {
             val created = IbexNative.createInAppWithIbc(
                 sharedApp, sidArg, primaryArg, rootedArg, initialUrl,
                 savedNav, keptBytes, ibcBytes,
-                width, height, font, top, right, bottom, left, dark,
+                width, height, font, top, right, bottom, left, window.preferences(dark),
                 measurer, waker,
             )
             if (ROOT_SETTINGS) check(created != 0L) { "Could not open the persisted app session" }
@@ -86,7 +86,7 @@ internal object ExactIbexBoot {
         if (ROOT_SETTINGS) error("Persisted state requires a shared Android app session")
         return IbexNative.createWithKeptAndIbc(
             plan, keptBytes, ibcBytes,
-            width, height, font, top, right, bottom, left, dark,
+            width, height, font, top, right, bottom, left, window.preferences(dark),
             measurer,
         )
     }

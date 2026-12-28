@@ -24,6 +24,7 @@ use use_node::Provided;
 mod arms;
 pub mod calls;
 mod derives;
+pub mod forget;
 mod owned;
 mod rename;
 pub mod routes;

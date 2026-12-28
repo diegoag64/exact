@@ -15,6 +15,10 @@ pub fn check_decorations(plan: &Plan, host: AdmissionHost) -> Result<(), String>
 
 const COLOUR_REPAIR: &str = "Use a literal colour or a `light-dark` pair.";
 
+fn follows_a_dial(token: &str, kind: &str) -> String {
+    format!("`{token}` follows a dial that changes while the app runs, and a native `{kind}` keeps one colour. Use a token that reads no such dial.")
+}
+
 /// The light and dark values of a colour that `owner` declares.
 pub(super) fn pair(plan: &Plan, owner: &str, colour: ColorValue) -> Result<[u32; 2], String> {
     match colour {
@@ -26,7 +30,15 @@ pub(super) fn pair(plan: &Plan, owner: &str, colour: ColorValue) -> Result<[u32;
                 profile.text
             ));
         }
-        ColorValue::Role(id) => style::resolve_role_pair(plan, id),
+        ColorValue::Role(id) => {
+            // A read of the accent is recorded only where it follows a dial.
+            #[cfg(exact_dials)]
+            if let [name, ..] = &*theme::recorded(|| style::resolve_role_pair(plan, id)).1 {
+                let kind = owner.split(' ').next().unwrap_or(owner);
+                return Err(follows_a_dial(name, kind));
+            }
+            style::resolve_role_pair(plan, id)
+        }
         ColorValue::Wide(_) | ColorValue::Platform(_) => style::literal_pair(colour.fallback()),
         other => style::literal_pair(other),
     }
@@ -38,6 +50,14 @@ fn paint(plan: &Plan, name: &str, style: &StyleProps) -> Result<[u32; 5], String
     let owner = format!("decoration {name}");
     if style.text_shadow.shadow().is_some() {
         return Err(format!("A native field cannot draw the `text-shadow` of its `decorations`. Remove it from `decoration {name}`."));
+    }
+    for (id, font) in [
+        (StyleId::FontStyle, "font-style"),
+        (StyleId::FontWeight, "font-weight"),
+    ] {
+        if style.mask.has(id) {
+            return Err(format!("A native field cannot draw the `{font}` of its `decorations`. Remove it from `decoration {name}` to keep the colours."));
+        }
     }
     let mut paint = [0u32; 5];
     let foreground = style.mask.has(StyleId::TextColor);
@@ -62,7 +82,13 @@ fn paint(plan: &Plan, name: &str, style: &StyleProps) -> Result<[u32; 5], String
 }
 
 /// The same reading of whichever plan is open, for a host built without the plan's own link.
-#[cfg(any(test, all(not(exact_core_product), exact_field_decorations)))]
+#[cfg(any(
+    test,
+    all(
+        any(not(exact_core_product), exact_core_dynamic),
+        exact_field_decorations
+    )
+))]
 pub(super) fn opened(plan: &Plan, table: &str, name: &str) -> Option<[u32; 5]> {
     let _profiles = style::bind_profiles(plan);
     let _theme = style::theme_batch::bind(plan);
@@ -80,9 +106,7 @@ pub(super) fn decode(plan: &Plan, kind: &str, table: &str) -> Result<StyleTable,
         let texts = slices.map(|at| plan.theme_slices[at].value);
         let mut texts = texts.chain([row.value]);
         if texts.any(|text| exact_color::dial::follows(plan.str(text))) {
-            return Err(format!(
-                "`{name}` follows a dial that changes while the app runs, and a native `{kind}` keeps one colour. Use a token that reads no such dial."
-            ));
+            return Err(follows_a_dial(&name, kind));
         }
         if row.slices.len != 0 {
             return Err(format!(
@@ -95,6 +119,12 @@ pub(super) fn decode(plan: &Plan, kind: &str, table: &str) -> Result<StyleTable,
 
 /// The link's `decoration` field.
 pub(super) fn field(plan: &Plan, host: AdmissionHost) -> Result<String, String> {
+    if !matches!(
+        host,
+        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
+    ) {
+        return Err("Omit `decorations` on this host or build for iOS, macOS or Android.".into());
+    }
     let mut tables = BTreeSet::new();
     for node in plan.nodes.iter() {
         let prop = |id| node_bindings(plan, &node).find(|b| b.is_prop(id));
@@ -103,10 +133,6 @@ pub(super) fn field(plan: &Plan, host: AdmissionHost) -> Result<String, String> 
         }
         if prop(PropId::Value).is_none() || !handles(plan, &node, EventKind::Input) {
             return Err("Use `decorations` on a field with `value` and an `input` handler.".into());
-        }
-        let area = prop(PropId::SemanticTag).and_then(|b| b.direct_text(plan)) == Some("textarea");
-        if host == AdmissionHost::UIKit && !area {
-            return Err("iOS paints `decorations` in a plain `textarea`, not in an `input`. Use a `textarea` or omit `decorations`.".into());
         }
         tables.insert(
             prop(PropId::DecorationStyles)
@@ -155,9 +181,36 @@ component App:
         let table = binding.direct_text(&plan).unwrap();
         for name in ["mention", "strike"] {
             let paint = opened(&plan, table, name).unwrap();
+            #[cfg(all(exact_core_dynamic, exact_field_decorations))]
+            assert_eq!(
+                (crate::DYNAMIC.columns.unwrap().decoration)(&plan, table, name),
+                Some(paint)
+            );
             let row = format!("{name:?}) => Some({paint:?})");
             assert!(link.contains(&row), "{row}\n{link}");
         }
         assert_eq!(opened(&plan, table, "gone"), None);
+    }
+
+    #[test]
+    fn a_native_field_names_the_font_that_it_cannot_draw() {
+        for font in [r#"font-style="italic""#, "font-weight=700"] {
+            let source = format!(
+                r##"decoration comment color="#15803d" {font}
+component App:
+  state note = "hi"
+  action typed(value: string):
+    note = value
+  view:
+    textarea value=note input=typed aria-label="Note" decorations=TextDecorations(value=note, spans=[])
+"##
+            );
+            let plan = contract::compile(&source).unwrap();
+            let name = font.split('=').next().unwrap();
+            for host in [AdmissionHost::AndroidCanvas, AdmissionHost::UIKit] {
+                let error = check_decorations(&plan, host).unwrap_err();
+                assert!(error.contains(&format!("`{name}`")), "{error}");
+            }
+        }
     }
 }

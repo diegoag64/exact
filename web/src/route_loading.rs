@@ -50,12 +50,9 @@ pub(crate) fn blocked(plan: &Plan, split: bool, app: &[(bool, &'static str)]) ->
         (crate::routes::split::selected(plan), PANES),
     ]));
     data.extend(crate::drawing::Drawings::data_blockers(plan));
-    let fewest = if data.len() < links.len() {
-        data
-    } else {
-        links
-    };
-    shared.extend(fewest);
+    // An app with guards keeps them, so only the data split's rules can go.
+    let data_only = regions::guards_need_data_split(plan) || data.len() < links.len();
+    shared.extend(if data_only { data } else { links });
     shared
 }
 
@@ -265,6 +262,9 @@ fn keys(script: &str) -> BTreeSet<usize> {
     found
 }
 
+/// How a dormant page starts its script.
+const DORMANT: &str = "verifiedRegion(e[0].slice(1),e[1])";
+
 /// The files a script or document fetches as it runs: `import("…")`, `verifiedRegion("…"`,
 /// the press loader it declares, a script's `src="…"` and the module that wakes a dormant page.
 /// A loader that waits for a visit takes its path from a table instead.
@@ -274,7 +274,7 @@ fn loads<'a>(text: &'a str, html: bool) -> impl Iterator<Item = &'a str> {
             .filter_map(move |(at, _)| text[at + mark.len()..].split('"').next())
     };
     // A dormant page's script runs from the one module its import map lists, on the first input.
-    let dormant = html && text.contains("verifiedRegion(e[0].slice(1),e[1])");
+    let dormant = html && text.contains(DORMANT);
     let wakes = after("\"integrity\":{\"").take(usize::from(dormant));
     let sources = html
         .then(|| {
@@ -291,6 +291,21 @@ fn loads<'a>(text: &'a str, html: bool) -> impl Iterator<Item = &'a str> {
         .chain(wakes)
         .chain(sources)
         .map(|path| path.trim_start_matches('/'))
+}
+
+/// The files that run as `html` opens. A dormant page runs none before its first input. A client
+/// shell picks its views by the address, and any of them can carry the start.
+pub(crate) fn startup_files(html: &str) -> BTreeSet<&str> {
+    if html.contains(DORMANT) {
+        return BTreeSet::new();
+    }
+    let shell = html.contains("const regionContinuation=");
+    let named = shell.then(|| html.split('"').filter(|text| text.ends_with(".js")));
+    let named = named.into_iter().flatten();
+    named
+        .map(|path| path.trim_start_matches('/'))
+        .chain(loads(html, true))
+        .collect()
 }
 
 /// The nodes each published script or document can draw, and the files it fetches as it runs.

@@ -418,7 +418,7 @@ impl<'a, const META: bool> Lowering<'a, META> {
                             ),
                         }
                     }
-                    _ => self.refuse(site, "a viewBox bound to state", "Write the viewBox as a literal"),
+                    _ => self.refuse(site, "a viewBox bound to state", "Write the viewBox as a literal and compute the points in its units, as in d=`M${x - panX} ${y}`"),
                 },
                 Some(PropId::PreserveAspectRatio) => match v {
                     Value::Str(s) => match aspect(s) {

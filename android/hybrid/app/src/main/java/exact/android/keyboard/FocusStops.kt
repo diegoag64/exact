@@ -152,7 +152,7 @@ internal class FocusStops(private val view: StopCanvas) {
             if (!canvas.focusKeys(id)) return false
         } else {
             if (!view.isFocused && !view.requestFocus()) return false
-            if (KEY_SURFACES) canvas.commandKeys(0, blur = true)
+            if (KEY_SURFACES || SURFACE_KEYBOARD) canvas.commandKeys(0, blur = true)
             if (isButton(node)) button = node
         }
         shown = true

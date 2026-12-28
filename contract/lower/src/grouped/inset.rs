@@ -58,16 +58,18 @@ pub(super) fn look(written: &str, span: Span) -> Result<Look, LowerError> {
     Ok(look)
 }
 
-/// The two margins below a windowed section, which its footer's conditions choose between.
+/// The margins a windowed section chooses according to its header or footer.
 /// Only the sheet can write these names.
-pub(crate) fn section_bottoms(value: &Expr) -> Option<[&Expr; 2]> {
-    let Expr::Ternary(_, footer, bare, _) = value else {
+pub(crate) fn section_margins(value: &Expr) -> Option<[&Expr; 2]> {
+    let Expr::Ternary(_, label, bare, _) = value else {
         return None;
     };
     let named = |e: &Expr, names: &[&str]| matches!(e, Expr::Str(v, _) if names.iter().any(|name| *v == metric(name)));
-    (named(footer, &["section-bottom-footer"])
-        && named(bare, &["section-bottom", "compact-section-bottom"]))
-    .then_some([&**footer, &**bare])
+    (named(label, &["section-bottom-footer"])
+        && named(bare, &["section-bottom", "compact-section-bottom"])
+        || named(label, &["section-top-header"])
+            && named(bare, &["section-top", "compact-section-top"]))
+    .then_some([&**label, &**bare])
 }
 
 /// The space that a list itself leaves around its sections. A class or a media query that sets
@@ -144,32 +146,6 @@ impl Look {
             "grouped" if self.compact => Some("grouped compact"),
             _ => self.readable.then_some("plain readable"),
         }
-    }
-
-    /// Where the list first uses what a host can lack: a word of its `listStyle`, or the `strong`
-    /// of a prominent heading.
-    pub(crate) fn uses(
-        self,
-        attrs: &[Attr],
-        sections: &[Node],
-    ) -> [(&'static str, Option<Span>); 2] {
-        let written = attrs.iter().rev().find(|a| a.name == "listStyle");
-        let written = written.map(|a| a.span);
-        let font = metric("heading-font");
-        let strong = Node::walk(sections).find_map(|node| match node {
-            Node::Element {
-                attrs, children, ..
-            } if is(node, "header")
-                && (attrs.iter()).any(|a| matches!(&a.value, Expr::Str(v, _) if *v == font)) =>
-            {
-                children.first().map(Node::span)
-            }
-            _ => None,
-        });
-        [
-            ("compact", written.filter(|_| self.compact)),
-            ("strong", strong),
-        ]
     }
 }
 

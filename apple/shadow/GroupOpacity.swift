@@ -1,8 +1,10 @@
 import UIKit
 
+private func boxEdgeFace(_ view: some UIView) -> UIView { view }
+
 @MainActor func groupedPaint(_ host: SessionView, _ id: UInt32) -> Bool {
   guard let view = host.views[id] else { return false }
-  return host.layers[id]?.superlayer === view.layer
+  return host.layers[id]?.superlayer === boxEdgeFace(view).layer
 }
 
 @MainActor func groupPaint(
@@ -12,14 +14,15 @@ import UIKit
   guard let view = host.views[node.node], drop || view is SceneBox || view is SceneControl else {
     return false
   }
-  let face = view.layer
+  let target = boxEdgeFace(view)
+  let face = target.layer
   let nested = layer.superlayer === face
-  let effect: ExactSceneEffect? = host.snapshot?.row(node.node, .effect)
   // An inset content clip would cut off the border.
   let inside =
-    (drop || (drawnAlpha(node, effect) < 1 && host.snapshot?.firstChild(node.node) != nil))
-    && (face.mask == nil
-      || (paint.top == 0 && paint.right == 0 && paint.bottom == 0 && paint.left == 0))
+    target !== view
+    || (drop || (drawnAlpha(node, on: host) < 1 && host.snapshot?.firstChild(node.node) != nil))
+      && (face.mask == nil
+        || (paint.top == 0 && paint.right == 0 && paint.bottom == 0 && paint.left == 0))
   if inside != nested {
     // The fill owns its colour clock in both positions. Only the sibling needs a copy of the pose.
     // `resizeNestedPaint` gives a nested fill the size tracks for its own place.
@@ -78,6 +81,4 @@ func faceLayer(_ layers: [CALayer]) -> CALayer? {
 }
 
 private func castsDropShadow<T>(_: T, _: UInt32) -> Bool { false }
-private func drawnAlpha<T>(_: T, _ effect: ExactSceneEffect?) -> CGFloat {
-  CGFloat(effect?.opacity ?? 1)
-}
+private func drawnAlpha<T>(_: T, on _: SessionView) -> CGFloat { 1 }

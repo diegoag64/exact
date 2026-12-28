@@ -231,6 +231,7 @@ pub(super) fn attach(
     tx: Sender<Action>,
     receipt: Rc<Cell<Receipt>>,
     rest: Rc<Cell<Pose>>,
+    follow: Option<motion::Dragged>,
 ) {
     let controller = EventControllerLegacy::new();
     controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -262,6 +263,12 @@ pub(super) fn attach(
         let Some(parent) = widget.parent().and_downcast::<Fixed>() else {
             return Proceed;
         };
+        let show = |pose: Pose| {
+            pose.apply(&parent, &widget);
+            if let Some(follow) = &follow {
+                follow(target, pose.offset.map(f64::from));
+            }
+        };
         let mut state = tracker.borrow_mut();
         let frame = receipt.get().id;
         // A frame retires the transform. Keep tracking a pending GTK click
@@ -289,16 +296,16 @@ pub(super) fn attach(
         }
         let Some(propagation) = photo.feed(event, &widget, sequence, phase, target, &tx) else {
             state.take();
-            rest.get().apply(&parent, &widget);
+            show(rest.get());
             return Stop;
         };
         if photo.frame != frame {
             return propagation;
         }
         if photo.contacts.is_empty() && !photo.committed {
-            rest.get().apply(&parent, &widget);
+            show(rest.get());
         } else {
-            photo.pose.apply(&parent, &widget);
+            show(photo.pose);
         }
         if photo.contacts.is_empty() && (photo.committed || photo.runtime.next_deadline().is_none())
         {

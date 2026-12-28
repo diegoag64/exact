@@ -161,6 +161,46 @@ fn field_focus_during_stacking_and_sheet_presentation() -> Result<()> {
 }
 
 #[test]
+#[ignore = "switches between Kana and English on a fresh iOS simulator"]
+fn keyboard_context_restores_each_role_on_the_next_card() -> Result<()> {
+    hourly::catalogue(true)?;
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-fields",
+    )?;
+    let mut device = Simulator::fresh_named(&format!("keyboard-roles-{}", std::process::id()))?;
+    let result = (|| {
+        use exact_apple_tool::simulator::simctl;
+        // The simulator installs the keyboards for its preferred languages at boot.
+        simctl(&[
+            "spawn",
+            &device.id,
+            "defaults",
+            "write",
+            "NSGlobalDomain",
+            "AppleLanguages",
+            "-array",
+            "en-US",
+            "ja-US",
+        ])?;
+        simctl(&["shutdown", &device.id])?;
+        simctl(&["bootstatus", &device.id, "-b"])?;
+        device.install(&product)?;
+        xctest::ui::run_xctest(
+            &device,
+            "testKeyboardRoles",
+            &include_str!("fields/Burst.swift").replace("FIELD_IDENTIFIER", &product.identifier),
+        )
+    })();
+    device.delete()?;
+    result
+}
+
+#[test]
 #[ignore = "presents fields and independent UIKit controls on an owned simulator"]
 fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
     hourly::catalogue(true)?;
@@ -199,6 +239,7 @@ fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
                 let row = row?;
                 let failures = row["failures"].as_array().ok_or("missing failures")?;
                 if seed == "control" {
+                    assert_eq!(row["comparisons"], 65, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else if seed == "keeps-class" {
                     assert!(
@@ -452,7 +493,13 @@ fn run_checks(name: &str, suite: &str, source: &str, assets: &[(&str, &[u8])]) -
 #[ignore = "runs the generated field editor on the iOS simulator"]
 fn decorations_follow_live_edits_and_assignments() -> Result<()> {
     let source = include_str!("fields/decorations.contract");
-    let result = run_checks("field-decorations", "decorations", source, &[])?;
+    let source = format!("routes nav:\n  home \"/\"\n{source}").replace(
+        "    column padding=48:",
+        r#"    main padding=48 navigationKey=`${top(nav).id}`:
+      header:
+        input type="search" value=line input=editLine aria-label="Find" decorations=TextDecorations(value=line, spans=[TextDecorationSpan(name="mention", start=3, end=line.length)])"#,
+    );
+    let result = run_checks("field-decorations", "decorations", &source, &[])?;
     assert_eq!(result["steps"], 19);
     Ok(())
 }
@@ -567,4 +614,30 @@ fn a_field_edits_each_atom_as_one_character() -> Result<()> {
     let source = include_str!("fields/field-atoms.contract");
     let card = include_bytes!("list/row_recycle/assets/card.png");
     run_checks("field-atoms", "field-atoms", source, &[("card.png", card)]).map(drop)
+}
+
+#[test]
+#[ignore = "submits a wrapping input on an iOS simulator"]
+fn vertical_input_submits_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("app.contract");
+    fs::write(&path, include_str!("fields/vertical_input.contract"))?;
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "vertical-input",
+        &path,
+    )?;
+    let device = Simulator::named("vertical-input")?;
+    device.install(&product)?;
+    run_field_xctest(&device, "testVerticalInput")
+}
+
+#[test]
+fn the_submit_ratchet_uses_only_a_line_field() {
+    let plan = contract::compile(include_str!("fields/field_submit.contract")).unwrap();
+    assert!(!exact_apple_tool::selection::textarea(&plan));
 }

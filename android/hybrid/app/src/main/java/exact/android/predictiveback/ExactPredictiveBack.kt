@@ -98,7 +98,7 @@ internal object ExactPredictiveBack {
         val slides: Boolean = false,
         /** Only the outgoing page moves. The incoming one is in its place. */
         val over: Boolean = false,
-    )
+    ) : PageTurn()
 
     /** Clamp raw progress to `[0, 1]`, treating `NaN` or non-finite inputs as `0`. */
     fun clampProgress(rawProgress: Float): Float =
@@ -661,9 +661,13 @@ internal class PredictiveBackController : RouteZoom() {
     /** How far that page has moved, from 0 to 1. */
     val easedProgress get() = ExactPredictiveBack.easeProgress(progress)
 
-    /** That page fades as it moves, because its elements go to the page beneath. */
+    /**
+     * That page fades as it moves, because its elements go to the page beneath. The platform's preview has it
+     * from then on, also once it leaves, and its keyframes do not come back.
+     */
     var fades = false
         set(value) {
+            if (PAGE_KEYFRAMES && value) slide.releasePage()
             if (field != value) invalidateCachedFrame()
             field = value
         }
@@ -750,7 +754,11 @@ internal class PredictiveBackController : RouteZoom() {
         swipeActive = true
         swipeExpectedVisit = topVisit
         val preview = swipeEdge != BackEvent.EDGE_NONE && !reducedMotion && !renderConflict
-        val resolved = if (preview) ExactPredictiveBack.resolveStackTarget(scene) else null
+        val resolved = if (preview && !(PAGE_KEYFRAMES && scene.entries.any { it.isBackTop && it.leavesAtOnce })) {
+            ExactPredictiveBack.resolveStackTarget(scene)
+        } else {
+            null
+        }
         if (resolved == null) {
             resetPreviewOnly()
             return false
@@ -761,6 +769,7 @@ internal class PredictiveBackController : RouteZoom() {
         this.touchYPx = touchYPx
         this.progress = 0f
         this.phase = ExactPredictiveBack.Phase.SCRUBBING
+        if (PAGE_KEYFRAMES) slide.holdPage(scene, resolved)
         this.bypassCacheIds = ExactPredictiveBack.collectPreviewBypassIds(
             scene,
             resolved.outgoingNodeId,
@@ -869,7 +878,7 @@ internal class PredictiveBackController : RouteZoom() {
     fun stepCancel(nowMs: Long): Boolean {
         if (phase != ExactPredictiveBack.Phase.SETTLING_CANCEL || target == null) return false
         val elapsed = (nowMs - cancelStartMs).coerceAtLeast(0L)
-        val duration = if (sliding) PAGE_SLIDE_MS else if (zooming) ROUTE_ZOOM_MS else ExactPredictiveBack.CANCEL_SETTLE_MS
+        val duration = if (sliding) (if (PAGE_KEYFRAMES) slide.duration else PAGE_SLIDE_MS) else if (zooming) ROUTE_ZOOM_MS else ExactPredictiveBack.CANCEL_SETTLE_MS
         if (elapsed >= duration) {
             resetPreviewOnly()
             return false
@@ -892,7 +901,11 @@ internal class PredictiveBackController : RouteZoom() {
     private fun stepCommitExit(nowMs: Long): Boolean {
         if (phase != ExactPredictiveBack.Phase.SETTLING_COMMIT || target == null) return false
         val elapsed = (nowMs - commitExitStartMs).coerceAtLeast(0L)
-        val duration = if (sliding) slide.duration else ExactPredictiveBack.COMMIT_EXIT_MS
+        val duration = when {
+            sliding -> slide.duration
+            PAGE_KEYFRAMES && slide.holdsPage -> ((1f - commitExitStartProgress) * slide.duration).toLong()
+            else -> ExactPredictiveBack.COMMIT_EXIT_MS
+        }
         if (elapsed >= duration) {
             resetPreviewOnly()
             return false
@@ -1164,6 +1177,10 @@ internal class PredictiveBackController : RouteZoom() {
         }
         val frame = if (sliding) {
             slide.frame(if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) commitExitProgress else 1f - progress, density)
+        } else if (PAGE_KEYFRAMES && slide.holdsPage) {
+            // The page plays its own keyframes under the finger, and to their end once Back is certain.
+            val start = commitExitStartProgress
+            slide.frame(if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) start + (1f - start) * commitExitProgress else progress, density)
         } else if (phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) {
             ExactPredictiveBack.computeCommitExitIncomingFrame(
                 startProgress = commitExitStartProgress,

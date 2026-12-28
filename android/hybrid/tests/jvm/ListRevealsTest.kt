@@ -30,10 +30,16 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
             order.add("reveal ${batch.int}")
             batch.position(batch.position() + 20)
         }
-    }, { id, anchor, edge -> order.add("select $id $anchor $edge") }, { id, isBlur -> order.add(if (isBlur) "blur $id" else "focus $id") })
+    }, { id, anchor, edge -> order.add("select $id $anchor $edge") }, { id, isBlur -> order.add(if (isBlur) "blur $id" else "focus $id") }, { _, _ -> error("no format") })
     requireHybridEquals(listOf("blur 0", "reveal 2", "reveal 9", "reveal 2", "focus 7", "select 7 6 2", "focus 8", "select 8 0 ${Int.MAX_VALUE}", "reveal 2", "blur 7"), order, "command order")
     requireHybridEquals(listOf(false, true), finalBatches, "only the last reveal can glide")
     check(!mixed.hasRemaining())
+    finalBatches.clear()
+    commands(reveal, focus, intArrayOf(2, 17, 0, 0, 0, 0)).applyFieldCommands({ batch, finalBatch ->
+        finalBatches.add(finalBatch)
+        batch.position(batch.limit())
+    }, { _, _, _ -> }, { _, _ -> }, { _, _ -> })
+    requireHybridEquals(listOf(false, true), finalBatches, "a reveal before scrollBy cannot glide")
     requireThrows("missing editor") { commands(focus, intArrayOf(0, 3, 0, 0, 0, 0)) }
     requireThrows("missing editor") { commands(intArrayOf(0, 5, 0, 1, 0, 0)) }
     requireThrows("invalid range") { commands(intArrayOf(7, 5, 0, -1, 0, 0)) }
@@ -47,8 +53,68 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
     testSheetRevealMoves { commands(*it) }
     requireThrows("truncated reveal") { commands(intArrayOf(2, 1, 0)) }
     requireThrows("invalid offset") { commands(intArrayOf(2, 2, Float.NaN.toBits(), 0, 0, 0)) }
+    requireThrows("invalid distance") { commands(intArrayOf(2, 17, 0, Float.NaN.toBits(), 0, 0)) }
+    testScrollBy { commands(*it) }
     testListRevealScrollWrites()
     testSmoothRevealStart()
+}
+
+private fun testScrollBy(commands: (Array<out IntArray>) -> ByteBuffer) {
+    val scene = SceneState()
+    fun scroller(id: Int) = SceneNode(id).apply {
+        flags = FLAG_SCROLLS
+        parentId = id - 1
+        width = 200f
+        height = 100f
+        contentWidth = 260f
+        contentHeight = 1000f
+        scene.nodes[id] = this
+    }
+    val outer = scroller(1).apply { children = intArrayOf(2) }
+    val inner = scroller(2)
+    scene.roots = intArrayOf(1)
+    var stopped = 0
+    fun by(node: SceneNode, x: Float, y: Float, drag: Int = 0, glide: Int = 0): List<Int> {
+        val moved = mutableListOf<Int>()
+        val row = intArrayOf(node.id, 17, x.toBits(), y.toBits(), 0, 0)
+        scene.revealRows(commands(arrayOf(row)), drag != 0, drag, {}, glide, { stopped++ }) { owner, left, top, landing ->
+            check(landing == null) { "scrollBy jumps" }
+            owner.scrollX = left
+            owner.scrollY = top
+            moved.add(owner.id)
+        }
+        return moved
+    }
+    requireHybridEquals(listOf(1), by(outer, 0f, 200f), "only the named scroller moves")
+    requireHybridEquals(listOf(0f, 200f, 0f), listOf(outer.scrollX, outer.scrollY, inner.scrollY), "by 200")
+    by(outer, 500f, 90000f)
+    requireHybridEquals(60f to 900f, outer.scrollX to outer.scrollY, "stops at the end")
+    by(outer, -10f, -90000f)
+    requireHybridEquals(50f to 0f, outer.scrollX to outer.scrollY, "stops at the start")
+    by(outer, 0f, 40f, glide = 1)
+    requireHybridEquals(1, stopped, "a fling gives way")
+    requireHybridEquals(emptyList<Int>(), by(outer, 0f, 40f, drag = 1), "a finger keeps its scroller")
+    inner.height = 0f
+    requireHybridEquals(listOf(2), by(inner, 0f, 40f), "a collapsed scroller moves, as in a browser")
+    inner.height = 100f
+    inner.scrollY = 0f
+    // A glide would end where the reveal lands and lose the distance.
+    val row = SceneNode(3).apply { parentId = 2; y = 300f; width = 200f; height = 50f }
+    scene.nodes[3] = row
+    inner.children = intArrayOf(3)
+    val smooth = intArrayOf(3, 1, 0, 3, 1, 0)
+    val further = intArrayOf(2, 17, 0, 25f.toBits(), 0, 0)
+    scene.revealRows(commands(arrayOf(smooth, further)), false, 0, {}, 0, {}) { owner, left, top, landing ->
+        check(landing == null) { "a reveal before scrollBy glides" }
+        owner.scrollX = left
+        owner.scrollY = top
+    }
+    requireHybridEquals(325f, inner.scrollY, "scrollBy adds to the reveal before it")
+    outer.flags = FLAG_SCROLLS or FLAG_COVERED
+    requireHybridEquals(emptyList<Int>(), by(inner, 0f, 40f), "a covered page stays")
+    outer.flags = FLAG_SCROLLS
+    inner.inert = true
+    requireHybridEquals(emptyList<Int>(), by(inner, 0f, 40f), "an inert scroller stays")
 }
 
 private fun testTranslatedReveal(commands: (Array<out IntArray>) -> ByteBuffer) {

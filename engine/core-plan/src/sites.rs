@@ -511,15 +511,14 @@ impl Site {
         }
     }
 
-    /// Only a compiler default can yield to the native column material.
+    /// A pushed page can have no background binding at all. A named scroll
+    /// yields only a fill the compiler supplied.
     #[cfg(exact_native)]
-    pub fn implicit_background(&self, p: &Plan) -> bool {
-        if (p.route_inspectors.is_empty() && p.route_splits.is_empty())
-            || self.declaration == crate::lists::VIEW
-        {
+    pub fn implicit_background(&self, p: &Plan, page: bool) -> bool {
+        if self.declaration == crate::lists::VIEW {
             return false;
         }
-        let mut found = false;
+        let mut found = page;
         for b in node_bindings(p, &p.node(NodesId(self.declaration))) {
             if b.is_style(StyleId::BackgroundColor) {
                 if b.written {
@@ -688,6 +687,21 @@ pub fn reads_display_corner(p: &Plan, b: &BindingsRow) -> bool {
 pub fn uses_display_corner(p: &Plan) -> bool {
     let mut nodes = p.nodes.iter();
     nodes.any(|node| node_bindings(p, &node).any(|b| reads_display_corner(p, &b)))
+}
+
+/// Whether a resource reads how the screen is turned.
+pub fn reads_orientation(p: &Plan, r: &exact_plan::ResourcesRow) -> bool {
+    reads_viewport(p, r, &["orientationType", "orientationAngle"])
+}
+
+/// Whether a resource reads which pointers the device has.
+pub fn reads_pointers(p: &Plan, r: &exact_plan::ResourcesRow) -> bool {
+    reads_viewport(p, r, &["pointer", "hover", "anyPointer", "anyHover"])
+}
+
+fn reads_viewport(p: &Plan, r: &exact_plan::ResourcesRow, fields: &[&str]) -> bool {
+    let reads = |field: &&str| p.field_index(r.ty, field).is_some();
+    p.str(r.source) == "exactViewport" && fields.iter().any(reads)
 }
 
 /// Whether this binding can put room between lines that keep their height.
@@ -975,6 +989,20 @@ pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     controls_of_kind(p, LayoutKind::File)
 }
 
+/// Whether the plan mounts a file input.
+pub fn needs_file_picker(p: &Plan) -> bool {
+    file_inputs(p).next().is_some()
+}
+
+/// Whether the app's `Picked` has `relativePath`. The compiler leaves the field out of an app that
+/// neither names it nor takes a folder.
+pub fn relative_paths(p: &Plan) -> bool {
+    p.types.iter().any(|t| {
+        p.str(t.name) == "Picked"
+            && (t.fields.iter()).any(|f| p.str(p.field(f).name) == "relativePath")
+    })
+}
+
 /// Whether `node` is an `input type="file"`.
 pub fn file_input(p: &Plan, node: &NodesRow) -> bool {
     form_control(p, node) == Some(LayoutKind::File)
@@ -1003,6 +1031,13 @@ pub fn pushes_select(p: &Plan) -> bool {
 
 pub fn needs_color_well(p: &Plan) -> bool {
     p.nodes.iter().any(|n| color_input(p, &n))
+}
+
+/// Whether a colour input edits opacity.
+pub fn color_alpha(p: &Plan) -> bool {
+    p.nodes
+        .iter()
+        .any(|n| color_input(p, &n) && node_bindings(p, &n).any(|b| b.is_prop(PropId::Alpha)))
 }
 
 /// Whether a native host can offer `node` as the app's own spinbutton. Assistive technology
@@ -1101,6 +1136,20 @@ pub fn pointer_events(p: &Plan) -> bool {
 pub fn snap_changes(p: &Plan) -> bool {
     let event = exact_plan::EventKind::Scrollsnapchange;
     p.handlers.iter().any(|h| h.event == event) && crate::native_tables::uses_scroll_snap(p)
+}
+
+/// Whether the `load` action of an image takes the size of its source.
+pub fn takes_load_size(p: &Plan, node: &NodesRow) -> bool {
+    use exact_plan::EventKind::Load;
+    let loads = (node.handlers.iter())
+        .map(|id| p.handler(id))
+        .filter(|h| h.event == Load);
+    node.node_type == NodeType::Image as u8 && p.takes_record(loads, 0, |_| true)
+}
+
+/// Whether [`takes_load_size`] holds for any image.
+pub fn load_sizes(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| takes_load_size(p, &n))
 }
 
 /// Whether an action hears a pinch.

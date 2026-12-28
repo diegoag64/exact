@@ -717,11 +717,7 @@ fn check_dash_budget_parts(len: f32, count: usize, period: f32, bad: bool) -> Re
 /// Counts the dashes along an outline of `path_length` dash units, whatever its length in user units.
 pub(crate) fn check_dash_count(path_length: f32, dashes: &[f32]) -> Result<(), &'static str> {
     let count = path_length / dashes.iter().sum::<f32>() * dashes.len() as f32;
-    if count <= RUNTIME_MAX_COMPUTED_DASHES as f32 {
-        Ok(())
-    } else {
-        Err(TOO_MANY_DASHES)
-    }
+    (count <= RUNTIME_MAX_COMPUTED_DASHES as f32).then_some(()).ok_or(TOO_MANY_DASHES)
 }
 
 /// Validates dash-array period and total computed dash count before 64x path expansion.

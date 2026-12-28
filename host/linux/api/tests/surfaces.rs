@@ -180,6 +180,31 @@ fn seeded_an_app_without_surfaces_keeps_its_bytes() {
     assert!(!serde_json::to_string(&app).unwrap().contains("surfaces"));
 }
 
+#[test]
+fn seeded_a_game_takes_no_arguments() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest =
+        r#"{"app":{"id":"org.example.game","name":"Game"},"worlds":{"world":"chronobounce"}}"#;
+    fs::write(root.path().join("app.json"), manifest).unwrap();
+    let game = |canvas: &str| {
+        let source = format!(
+            r#"type Hud = {{
+  score: number, combo: number, bestStreak: number, shotsLeft: number, chimesRemaining: number,
+  aimDeg: number, shardsCarried: number, inFlight: bool, won: bool, note: string,
+}}
+component App:
+  resource hud = exactSurface("world") as shape Hud
+  view:
+    canvas surface={canvas} width="100%" height="100%":
+      text hud.note
+"#
+        );
+        describe(root.path(), &contract::compile(&source).unwrap(), false)
+    };
+    game("world()").unwrap();
+    assert_eq!(game("world(seed=7)").unwrap_err(), "surface \"world\" is a game, which takes no arguments. Write surface=world(), and send each value with postMessage(text, \"world\").");
+}
+
 /// `app.json` serves every host, and the Linux entry can leave the canvas out.
 #[test]
 fn seeded_an_entry_without_a_canvas_has_no_surfaces() {

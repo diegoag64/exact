@@ -6,6 +6,7 @@ import UIKit
 // controller and whether animations were on.
 @MainActor
 final class RecordingWindow: UIWindow {
+  var frameUpdates: [Bool] = []
   var nav: UINavigationController?
   var barCalls: [Bool] = []
   var selections: [(holdsNav: Bool, animated: Bool)] = []
@@ -19,6 +20,13 @@ final class RecordingWindow: UIWindow {
   func check(_ ok: Bool, _ message: String) {
     if !ok { failures.append(message) }
   }
+}
+
+@MainActor func nativeViewsShown(_ host: SessionView) {
+  guard let window = host.window as? RecordingWindow, let tabs = window.nav?.tabBarController else {
+    return
+  }
+  window.frameUpdates.append(tabs.view.isHidden)
 }
 
 @available(iOS 18.0, *)
@@ -221,6 +229,13 @@ struct TabSwitchMain {
       "re-entry: a stack entering a shown bar did not hide and show it: calls \(window.barCalls)")
     checkSelections("re-entry")
     checkShown("re-entry")
+
+    session.navigation[10] = nil
+    sync(selected: 1, hidden: true)
+    window.check(tabs()?.view.isHidden == true, "empty tabs stayed visible")
+    session.navigation[10] = nav
+    sync(selected: 1, hidden: true)
+    window.check(window.frameUpdates == [true, false], "drawing missed the tab controller change")
 
     session.detachTabBarHost()
     if window.failures.isEmpty {

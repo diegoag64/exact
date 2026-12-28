@@ -329,6 +329,21 @@ struct LayoutJoinPaintProbeMain {
       host.actionQueries == 0 && (transformed.animationKeys() ?? []).isEmpty,
       "unchanged transformed layer attached spurious animation")
 
+    // UIKit can move an edge effect in one layout and remove it in the next.
+    let scroll = SceneScroll(frame: window.bounds)
+    let (effect, pocket) = (UIView(), UIView())
+    effect.addSubview(pocket)
+    scroll.addSubview(effect)
+    window.addSubview(scroll)
+    func animations(_ view: UIView) -> Int { view.layer.animationKeys()?.count ?? 0 }
+    UIView.animate(withDuration: 0.35) {
+      for view in [effect, pocket] { view.frame = CGRect(x: 0, y: 0, width: 100, height: 50) }
+      check(animations(effect) > 0 && animations(pocket) > 0, "the edge effect did not animate")
+      effect.removeFromSuperview()
+    }
+    check(
+      animations(effect) + animations(pocket) == 0, "a removed edge effect kept its animation")
+
     print("LAYOUT_JOIN_PAINT_PASSED")
     exit(0)
   }

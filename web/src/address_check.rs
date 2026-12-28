@@ -34,11 +34,12 @@ pub(crate) enum Sink {
 
 // The kernel represents these addresses as strings. The first two have web
 // attribute printers. The others name request destinations or media metadata.
-pub(crate) const PROPERTIES: [PropId; 8] = [
+pub(crate) const PROPERTIES: [PropId; 9] = [
     PropId::Href,
     PropId::ImageSource,
     PropId::Src,
     PropId::Poster,
+    PropId::ImagePlaceholder,
     PropId::MediaArtwork,
     PropId::Action,
     PropId::HeadImage,

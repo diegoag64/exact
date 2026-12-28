@@ -532,12 +532,14 @@ fn viewport_shape(
             | "safeAreaLeft"
             | "horizontalViewportSegments"
             | "verticalViewportSegments"
+            | "orientationAngle"
             | "keyboardHeight" => "number",
             "fullscreen"
             | "prefersReducedMotion"
             | "prefersReducedTransparency"
             | "differentiateWithoutColor"
             | "showBorders"
+            | "prefersReducedResourceUsage"
             | "accessibilityTextSize"
             | "arrangementAvailable" => "bool",
             "devicePixelRatio" => "option<number>",

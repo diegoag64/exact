@@ -39,6 +39,20 @@ impl PostedInputs {
     }
 }
 
+/// One posted input that a companion holds, with its arrival, its privacy and its fence.
+pub struct ParkedInput {
+    pub(super) item: QueuedInput,
+    #[cfg(exact_back_fence_active)]
+    fence: Option<Option<u64>>,
+    auth_epoch: u64,
+}
+
+impl ParkedInput {
+    pub fn event(&self) -> &Event {
+        &self.item.event
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ClockArm {
     serial: u64,
@@ -174,6 +188,50 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         }
         Ok(())
+    }
+
+    /// Whether the queue has room for another input beside the `parked` ones of a companion.
+    pub fn has_room_beside(&self, parked: usize) -> bool {
+        self.queue.len() + parked < QUEUE_BOUND
+    }
+
+    /// Take the oldest posted input. A companion runs the inputs that it holds in this order,
+    /// and before those that are still in the queue.
+    pub fn park_input(&mut self) -> Option<ParkedInput> {
+        let item = self.queue.pop_front()?;
+        #[cfg(exact_back_fence_active)]
+        let fence = self.advance_back_fence_on_pop();
+        // A later input cannot be stamped before this one.
+        self.timing.arm.commit_arrival(item.arrival);
+        Some(ParkedInput {
+            item,
+            #[cfg(exact_back_fence_active)]
+            fence,
+            auth_epoch: self.window.seen_auth_epoch,
+        })
+    }
+
+    /// Run an input as `run` does when it is the first in the queue.
+    pub fn run_parked(&mut self, input: ParkedInput) -> Verdict {
+        self.run_parked_if(input, None)
+    }
+
+    pub(super) fn run_parked_if(
+        &mut self,
+        input: ParkedInput,
+        accepts: Option<&dyn Fn(&Self) -> bool>,
+    ) -> Verdict {
+        self.sync_auth_fence();
+        // As in the queue, a sign-in or sign-out retires the inputs before it.
+        if input.auth_epoch != self.window.seen_auth_epoch {
+            return Verdict::Dropped;
+        }
+        self.run_input(
+            input.item,
+            #[cfg(exact_back_fence_active)]
+            input.fence,
+            accepts,
+        )
     }
 
     /// Configure captured clock/shown input selection explicitly.

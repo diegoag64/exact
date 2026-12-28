@@ -56,6 +56,8 @@ macro_rules! paint_fields {
 paint_fields! {
     "background_color" => Background(open),
     "object_fit" => ObjectFit(closed),
+    "symbol_value" => SymbolValue(open),
+    "symbol_effect" => SymbolEffect(closed),
     "symbol_rendering" => SymbolRendering(closed),
     "symbol_palette" => SymbolPalette(closed),
     "tint_color" => Tint(open),

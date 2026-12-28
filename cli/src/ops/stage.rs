@@ -22,7 +22,7 @@ impl Surfaces {
     pub(super) fn new(map: &contract::SourceMap, plan: &exact_plan::Plan) -> Result<Self, String> {
         let root = map.compiled_app_root();
         let manifest = contract::Manifest::read(root)?;
-        let (mut rows, _) = shared::check_worlds(root, &manifest.json).map_err(|e| e.message)?;
+        let mut rows = shared::worlds(&manifest.json).map_err(|e| e.to_string())?;
         // A game of `worlds` is another host's.
         rows.retain(|_, row| row.contains("::"));
         if let Some(why) = shared::canvas_refusals(plan, &rows).into_iter().next() {

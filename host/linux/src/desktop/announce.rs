@@ -7,6 +7,8 @@ pub(super) fn announce(
     message: &str,
     priority: gtk4::AccessibleAnnouncementPriority,
 ) {
+    #[cfg(test)]
+    eprintln!("Announced: {message}");
     use glib::translate::{from_glib_full, ToGlibPtr};
     // `at_context` does not allow for the null that GTK returns with `GTK_A11Y=none`.
     let context: Option<gtk4::ATContext> = unsafe {

@@ -2,10 +2,13 @@ package exact.android
 
 import android.content.Context
 import android.graphics.Rect
+import android.os.IBinder
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
+import exact.android.power.WINDOW_REQUESTS
+import exact.android.power.secureNewWindow
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
@@ -67,6 +70,12 @@ internal class HintAnchor(context: Context, val node: SceneNode, val place: Rect
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         tooltipText = words
+    }
+
+    /** Android asks for it to open the tooltip's window, which draws after this message and the next. */
+    override fun getApplicationWindowToken(): IBinder? {
+        if (WINDOW_REQUESTS) post { context.secureNewWindow() }
+        return super.getApplicationWindowToken()
     }
 
     // A view with a tooltip would keep the touch from the canvas.

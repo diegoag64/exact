@@ -184,11 +184,19 @@ impl PaintRows {
             return None;
         }
         let (id, written) = (binding.id, binding.written);
-        // A drag can produce a new angle every frame. Keep its bits on the row
+        // A drag can change the angle or symbol level every frame. Keep its bits on the row
         // so neither the intern table nor a design reload owns the sample.
         if id == crate::vocab::StyleId::Rotate as u16 {
             let Value::Number(n) = value else { return None };
             return degrees(*n).map(f32::to_bits);
+        }
+        if id == crate::vocab::StyleId::SymbolValue as u16 {
+            return match value {
+                Value::Number(n) if (0.0..=1.0).contains(n) => Some(super::symbol_level(*n as f32)),
+                Value::Option(None) => Some(0),
+                _ if value.as_str()?.trim().eq_ignore_ascii_case("none") => Some(0),
+                _ => None,
+            };
         }
         #[cfg(not(exact_core_product))]
         if id == crate::vocab::StyleId::Filter as u16 {

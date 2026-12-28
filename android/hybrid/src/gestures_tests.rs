@@ -1264,3 +1264,59 @@ fn a_press_waits_for_the_knee_and_ends_there_for_good() {
     assert_eq!(s.advance(0.1) & WAITS, WAITS);
     assert_eq!(s.advance(1.) & WAITS, 0);
 }
+
+/// The canvas test holds the policies and what each one lets a finger do.
+#[cfg(all(exact_native, exact_android_canvas))]
+#[test]
+fn each_touch_action_sends_the_policy_that_the_canvas_test_reads() {
+    use crate::{FixedMeasure, SafeAreaInsets, Session, Viewport};
+    let table = include_str!("../tests/jvm/TouchActionTest.kt");
+    let rows: Vec<_> = table
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("Triple(\""))
+        .map(|row| {
+            let (action, rest) = row.split_once("\", ").unwrap();
+            (action, rest.split_once(',').unwrap().0.parse().unwrap())
+        })
+        .collect();
+    let mut source = String::from("component App:\n  view:\n    column:\n");
+    for (action, _) in &rows {
+        source += &format!("      view touch-action=\"{action}\" height=10\n");
+    }
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session = Session::boot(
+        &contract::compile(&source).unwrap().encode(),
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    session.take_and_acknowledge_delta().unwrap();
+    let snapshot = session.snapshot();
+    let column = (0..snapshot.node_count())
+        .filter_map(|place| snapshot.item_at(place))
+        .find(|item| item.children.len() == rows.len())
+        .unwrap();
+    let sent: Vec<u32> = column
+        .children
+        .iter()
+        .map(|&node| {
+            let row = snapshot.row::<exact_scene::Transform>(node);
+            row.map_or(0, |(row, _)| row.touch_action)
+        })
+        .collect();
+    let names: Vec<_> = rows.iter().map(|(action, _)| *action).collect();
+    assert_eq!(
+        names,
+        exact_schema::TouchAction::ALL.map(|action| action.name())
+    );
+    assert_eq!(
+        sent,
+        rows.iter().map(|(_, policy)| *policy).collect::<Vec<u32>>()
+    );
+}

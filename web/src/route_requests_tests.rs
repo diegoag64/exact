@@ -25,9 +25,15 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
         }
     }
     let template = include_str!("request-transport.js");
-    for anchor in ["/*reply{*/", "/*keep-headers{*/", "/*}else{*/"] {
+    for anchor in [
+        "/*reply{*/",
+        "/*keep-headers{*/",
+        "/*picture{*/",
+        "/*}else{*/",
+    ] {
         for seed in ["".to_owned(), anchor.repeat(2)] {
-            assert!(response_body(&template.replacen(anchor, &seed, 1), true, false).is_err());
+            let seeded = template.replacen(anchor, &seed, 1);
+            assert!(response_body(&seeded, true, false, false).is_err());
         }
     }
     let template = include_str!("route-request-launch.js");

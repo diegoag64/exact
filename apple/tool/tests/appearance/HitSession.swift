@@ -57,7 +57,6 @@ final class SessionView: UIView {
     return false
   }
   func placement(_ id: UInt32) -> (UIView, CGRect)? { snapshot?.node(id).map { (self, $0.frame) } }
-  func isStructure(_ id: UInt32) -> Bool { false }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
   func refuse(_ message: String) {}
   func notifyExternalHrefCompleted(_ destination: String, _ opened: Bool) {}

@@ -284,7 +284,7 @@ component App:
 "#,
         false,
     );
-    let (markup, _) = html.split_once("<script").unwrap();
+    let (markup, _) = html.rsplit_once("<script").unwrap();
     assert_eq!(markup.matches("<select ").count(), 2);
     for tag in markup.split("<select ").skip(1) {
         let (attrs, _) = tag.split_once('>').unwrap();

@@ -11,6 +11,13 @@ use {
 const COLOR: &str = "exact-backdrop-color";
 const FILTER: &str = "exact-backdrop-filter";
 
+/// A dialog's backdrop without any other dataset entries.
+#[cfg(not(exact_core_no_std))]
+pub fn only_block(plan: &Plan, node: &NodesRow) -> bool {
+    crate::sites::dialog_block(plan, node)
+        && crate::page_motion::only_keys(plan, node, [COLOR, FILTER])
+}
+
 /// The layer between an open dialog and the page behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backdrop {

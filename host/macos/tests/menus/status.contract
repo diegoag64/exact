@@ -1,4 +1,9 @@
 component App:
+  state align = "left"
+  action showFormat:
+    align = "center"
+  action pick(value: string):
+    align = value
   state pinned = false
   state muted = false
   state show = true
@@ -50,8 +55,46 @@ component App:
         hr
         button press=pin popovertarget="tools" popovertargetaction="hide" testId="favorite" disabled=muted:
           text "Pin message"
+        row role="group" aria-label="Alignment":
+          button role="menuitemradio" aria-label="Align left" aria-checked=(align == "left") press=pick("left") popovertarget="tools" popovertargetaction="hide":
+            image "symbol:sf/text.alignleft"
+            text "Left"
+          button role="menuitemradio" aria-checked=(align == "center") press=pick("center") popovertarget="tools" popovertargetaction="hide":
+            image "symbol:sf/text.aligncenter"
+            text "Center"
+          button display="none" role="menuitemradio" aria-checked=false press=pin popovertarget="tools" popovertargetaction="hide":
+            image "symbol:sf/star"
+            text "Hidden"
+          button role="menuitemradio" aria-checked=(align == "right") press=pick("right") popovertarget="tools" popovertargetaction="hide":
+            image "symbol:sf/text.alignright"
+            text "Right"
+        button "Reset formatting" press=pick("left") popovertarget="tools" popovertargetaction="hide"
+        button press=pin popovertarget="tools" popovertargetaction="hide":
+          text "Archive"
+          text "Personal"
+          image "symbol:sf/folder" alt="Folder"
         button press=bringBack popovertarget="tools" popovertargetaction="hide":
           text "Show window"
+      button "Tools" contextmenu=showFormat contextPopover="tools" testId="toolsButton"
+      button "Format" contextmenu=showFormat contextPopover="format" testId="formatButton"
+      column id="format" popover="auto" role="menu":
+        button "Alignment" role="menuitem" popovertarget="tools"
+        row role="group":
+          button role="menuitemradio" aria-checked=true press=pin popovertarget="format" popovertargetaction="hide":
+            image "symbol:sf/star"
+            text "One"
+          button role="menuitemradio" aria-checked=false press=pin popovertarget="format" popovertargetaction="hide":
+            image "symbol:sf/exact.missing"
+            text "Two"
+        row role="group":
+          button role="menuitemradio" aria-checked=true press=pin popovertarget="format" popovertargetaction="hide":
+            image "symbol:sf/star"
+            text (locked ? "Star" : "")
+          button role="menuitemradio" aria-checked=false press=pin popovertarget="format" popovertargetaction="hide":
+            image "symbol:sf/heart"
+            text "Heart"
+        row role="group" display="none":
+          button "Hidden" role="menuitem" press=pin popovertarget="format" popovertargetaction="hide"
       button press=putAway testId="hide":
         text "Hide"
       button press=toggle testId="toggle":

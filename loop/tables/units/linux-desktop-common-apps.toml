@@ -8,6 +8,7 @@ package = "exact-linux"
 paths = [
   "apple/tool/tests/navigation/visit_picker.contract",
   "host/linux",
+  "markdown/tests/commands/cases.rs",
   "contract/tests/fixtures/account/password-auth.json",
   "delivery/tests/common/mod.rs",
   "host/macos/tests/menus/app.contract",

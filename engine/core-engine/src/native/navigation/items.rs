@@ -8,6 +8,8 @@ const SPACE: u32 = 1 << 7;
 const READOUT: u32 = 1 << 5;
 const SELECTED: u32 = 1 << 9;
 const SEGMENT: u32 = 1 << 17;
+#[cfg(any(not(exact_core_product), exact_back_display))]
+const BACK: u32 = 1 << 20;
 
 impl Navigation {
     pub(super) fn find_back_control(&self, route: u32, back_name: &str, sides: &Sides) -> u32 {
@@ -35,6 +37,45 @@ impl Navigation {
             stack.extend(node.children.iter().rev().copied());
         }
         0
+    }
+
+    /// Give the Back control of each pushed route that says `navigationBackDisplay="text"` an item
+    /// with its title. A route without the word follows the nearest element around it.
+    #[cfg(any(not(exact_core_product), exact_back_display))]
+    pub(super) fn publish_back_titles(
+        &self,
+        reader: &ReaderProjection,
+        numbers: &NodeNumbers,
+        sides: &mut Sides,
+        pushed: &std::collections::BTreeSet<u64>,
+    ) {
+        use exact_core::scene_delta::columns::Value;
+        for route in self.routes.values() {
+            let bar = sides.chrome.get(&u64::from(route.node)).map(|(bar, _)| bar);
+            let Some(back) = bar.filter(|b| b.bar != 2 && b.back != 0).map(|b| b.back) else {
+                continue;
+            };
+            let above = |slot: &_| reader.get(*slot)?.layout?.parent;
+            let text = std::iter::successors(numbers.resolve(reader, route.node), above)
+                .find_map(|slot| {
+                    let columns = reader.get(slot)?.properties.carried()?;
+                    match columns.get(exact_schema::PropId::NavigationBackDisplay as u16) {
+                        Some(Value::Str(word)) => Some(word.with_str(|word| word == "text")),
+                        _ => None,
+                    }
+                })
+                .unwrap_or(false);
+            if !text || !route.key.is_some_and(|key| pushed.contains(&key)) {
+                continue;
+            }
+            let (title, ..) = self.chrome_item_spec(back, sides);
+            // Keep the row even for an empty title so BarReads tracks edits to text
+            // inside a Back control outside the header.
+            let item = ChromeItem::new(back, route.node, 0, 0, 0, 0);
+            let row = (sides.chrome_items.entry(u64::from(back)))
+                .or_insert_with(|| (item, encode_chrome_spec(&title, "", "")));
+            row.0.flags |= BACK;
+        }
     }
 
     /// `search` says that the page's navigation item has room for a search controller.
@@ -136,8 +177,14 @@ impl Navigation {
                 .then(|| (item(SPACE), String::new()));
         }
         let (title, symbol, label) = self.chrome_item_spec(id, sides);
-        let role = node.props.button_role;
-        if !readout && role == 0 && title.is_empty() && symbol.is_empty() && label.is_empty() {
+        let bar_flags = node.props.bar_flags;
+        if !readout
+            && !node.props.search_control
+            && bar_flags & (3 << 13) == 0
+            && title.is_empty()
+            && symbol.is_empty()
+            && label.is_empty()
+        {
             return None;
         }
         let disabled = node.props.disabled
@@ -145,7 +192,7 @@ impl Navigation {
                 && facts & (fact::PRESS | fact::OPENS) == 0
                 && !sides.hrefs.contains_key(&u64::from(id)));
         let mut row =
-            item((u32::from(disabled) << 1) | if readout { READOUT } else { 0 } | (role << 13));
+            item((u32::from(disabled) << 1) | if readout { READOUT } else { 0 } | bar_flags);
         if node.props.search_control {
             let pressed = sides
                 .roles

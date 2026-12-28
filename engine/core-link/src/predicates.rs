@@ -40,10 +40,17 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
 
 /// Whether `p` can let a tab bar turn into a sidebar.
 pub fn plan_uses_sidebar_tabs(p: &Plan) -> bool {
+    uses_placement(p, "sidebar-adaptable")
+}
+
+pub fn plan_uses_sidebar_sections(p: &Plan) -> bool {
+    uses_placement(p, "sidebar")
+}
+
+fn uses_placement(p: &Plan, placement: &str) -> bool {
     p.nodes.iter().any(|n| {
-        node_bindings(p, &n).any(|b| {
-            b.is_prop(PropId::ToolbarPlacement) && any_word(p, &b, |w| w == "sidebar-adaptable")
-        })
+        node_bindings(p, &n)
+            .any(|b| b.is_prop(PropId::ToolbarPlacement) && any_word(p, &b, |w| w == placement))
     })
 }
 
@@ -72,7 +79,10 @@ pub fn select_tab_bars(p: &Plan, photos: bool, include: impl Fn(NodesId) -> bool
     }
     let role = |n: &NodesRow, word: &str| {
         node_bindings(p, n).any(|b| {
-            b.is_prop(PropId::AccessibilityRole) && b.direct_text(p).is_none_or(|r| r == word)
+            // The compiler admits tabPlacement only on a search tab, including fallback roles.
+            word == "tab" && b.is_prop(PropId::TabPlacement)
+                || b.is_prop(PropId::AccessibilityRole)
+                    && b.direct_text(p).is_none_or(|r| r == word)
         })
     };
     let drawn = |n: &NodesRow| {
@@ -193,6 +203,13 @@ fn plan_uses_button_style(p: &Plan, matches: fn(&str) -> bool) -> bool {
         .any(|b| b.is_prop(PropId::ButtonStyle) && word_binding_active(p, &b, matches))
 }
 
+pub fn plan_uses_destructive_button(p: &Plan) -> bool {
+    p.nodes.iter().any(|n| {
+        exact_core_plan::button(p, &n)
+            && node_bindings(p, &n).any(|b| b.is_prop(PropId::Destructive))
+    })
+}
+
 /// Whether `p` declares any native `<button>` carrying non-default `Table::ButtonFace`
 /// overrides (`LLP 1069.011.001`). Plain default buttons emit zero rows and stay off `exact_native`.
 pub fn plan_uses_button_face(p: &Plan) -> bool {
@@ -216,9 +233,24 @@ pub fn plan_uses_android_progress(p: &Plan) -> bool {
     })
 }
 
+/// Whether a canvas passes its surface a colour that is a role, not a fixed one.
+fn passes_colour_role(p: &Plan) -> bool {
+    let mut args = p.surfaces.iter().flat_map(|surface| surface.args.iter());
+    p.has_surface_colors()
+        && args.any(|arg| {
+            exact_core_plan::surface_colour(p, arg)
+                .and_then(|text| exact_core_plan::surface_colour_value(p, text))
+                .is_some_and(|colour| {
+                    let text = colour.own.unwrap_or(colour.value);
+                    exact_core_plan::scheme_colour(text, false).is_none()
+                })
+        })
+}
+
 /// Native control defaults read the same palette as authored colour roles.
 pub fn plan_uses_android_palette(p: &Plan) -> bool {
     plan_uses_colour_roles(p)
+        || passes_colour_role(p)
         || plan_uses_android_progress(p)
         || exact_core_plan::needs_toggle(p)
         || exact_core_plan::needs_slider(p)
@@ -272,7 +304,7 @@ pub fn plan_uses_android_rounded_clips(plan: &Plan) -> bool {
 /// A list seek also needs the native scroll view to reveal the mounted row.
 pub fn plan_uses_element_scroll(p: &Plan) -> bool {
     exact_core_plan::any_command(p, |name, n| {
-        matches!((name, n), ("scrollIntoView", 4 | 7) | ("scrollBy", 3))
+        matches!((name, n), ("scrollIntoView", 4 | 7) | ("scrollBy", 2 | 3))
     })
 }
 
@@ -317,8 +349,10 @@ pub fn plan_closes_window(p: &Plan) -> bool {
 /// Host commands share one ordered drain (LLP 1258.001 D3).
 pub fn plan_uses_host_commands(p: &Plan) -> bool {
     let drained = exact_core_plan::any_command(p, |name, argc| {
-        matches!(name, "setScheme" | "setSelectionRange" | "removeAllRanges")
-            || field_command(name, argc)
+        matches!(
+            name,
+            "setScheme" | "setSelectionRange" | "removeAllRanges" | "flashScrollIndicators"
+        ) || field_command(name, argc)
             || window_command(name, argc)
     });
     drained || p.uses_text_ranges()
@@ -426,18 +460,28 @@ pub fn plan_paints_accent(p: &Plan) -> bool {
     })
 }
 
-/// The system colours that backgrounds name, each one plus its role in the schema. Where state
+/// The system colours that text and boxes name, each one plus its role in the schema. Where state
 /// decides, these are the tokens of the design and the names in the expression. A role that the
 /// design replaces or that follows the tint is no system colour.
 pub fn system_backgrounds(p: &Plan) -> std::collections::BTreeSet<u8> {
     use crate::style::{parse_with_roles, Roles};
-    use exact_core_plan::{guarded_forms, literal_value, paint::PaintValue, Declaration::Paint};
+    use exact_core_plan::{guarded_forms, literal_value};
     use exact_kernel_style::style::roles;
     let read = |p: &Plan, b: &BindingsRow, v: &Value| parse_with_roles(p, b, v, Roles::Scene);
     let _batch = crate::style::theme_batch::enter(p);
     let mut found = Vec::new();
     for b in p.bindings.iter() {
-        if !b.is_style(StyleId::BackgroundColor) {
+        if !matches!(
+            b.style_id(),
+            Some(
+                StyleId::BackgroundColor
+                    | StyleId::TextColor
+                    | StyleId::BorderColorTop
+                    | StyleId::BorderColorRight
+                    | StyleId::BorderColorBottom
+                    | StyleId::BorderColorLeft
+            )
+        ) {
             continue;
         }
         if let Some(v) = literal_value(p, &b) {
@@ -454,20 +498,32 @@ pub fn system_backgrounds(p: &Plan) -> std::collections::BTreeSet<u8> {
             crate::style::open_roles(p, &b, read, &mut fallback, false);
         }
     }
-    let role = |declaration: &crate::Declaration| match declaration {
-        Paint(op) => match op.value {
-            PaintValue::Role(role) => Some(role),
-            _ => None,
-        },
-        _ => None,
-    };
     let system = |&role: &u8| {
         roles::role_of(role - 1).is_some_and(|row| {
             !row.ios.starts_with('@') && crate::style::fixed_role_pair(p, row.name).is_none()
         })
     };
-    let found = found.iter().flat_map(crate::Declaration::in_modes);
-    found.filter_map(role).filter(system).collect()
+    let mut colours = std::collections::BTreeSet::new();
+    for declaration in found.iter().flat_map(crate::Declaration::in_modes) {
+        #[cfg(exact_theme_modes)]
+        if let crate::Declaration::Set(crate::StyleValue::ModeColor(row, true)) = declaration {
+            let row = &p.theme[usize::from(*row) - 1];
+            use exact_core_plan::modes::{slices, INK};
+            for name in slices(p, row) {
+                if let Some(role) = read(p, &INK, &Value::str(name))
+                    .as_ref()
+                    .and_then(crate::style_entries::colour_role)
+                    .filter(system)
+                {
+                    colours.insert(role);
+                }
+            }
+        }
+        if let Some(role) = crate::style_entries::colour_role(declaration).filter(system) {
+            colours.insert(role);
+        }
+    }
+    colours
 }
 
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {

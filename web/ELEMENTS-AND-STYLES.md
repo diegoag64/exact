@@ -212,7 +212,7 @@ Use a Contract `keyframes` declaration and the `animation` shorthand on a standa
 
 | Contract style | Web projection |
 |---|---|
-| `-exact-additional-safe-area`, `-exact-glass-tint`, `-exact-safe-area-ignore`, `-exact-safe-area-padding`, `-exact-safe-area`, `-exact-scroll-edge-effect-hidden`, `-exact-scroll-edge-effect-style`, `-exact-scroll-edge-effect` | Accepted without effect (a native host's behaviour, with no CSS property) |
+| `-exact-additional-safe-area`, `-exact-control-size`, `-exact-glass-tint`, `-exact-safe-area-ignore`, `-exact-safe-area-padding`, `-exact-safe-area`, `-exact-scroll-edge-effect-hidden`, `-exact-scroll-edge-effect-style`, `-exact-scroll-edge-effect` | Accepted without effect (a native host's behaviour, with no CSS property) |
 | `translate` | CSS `translate` for x and y offsets. Static pages refuse a nonzero z offset |
 | `--exact-safe-area-inset-bottom`, `--exact-safe-area-inset-left`, `--exact-safe-area-inset-right`, `--exact-safe-area-inset-top`, `-webkit-font-smoothing`, `-webkit-text-stroke-color`, `-webkit-text-stroke-width`, `accent-color`, `align-content`, `align-items`, `align-self`, `animation-range` | CSS property of the same name |
 | `animation-timeline`, `animation`, `appearance`, `aspect-ratio`, `backdrop-filter`, `backface-visibility`, `background-attachment`, `background-clip`, `background-color`, `background-image`, `border-bottom-color`, `border-bottom-left-radius` | CSS property of the same name |
@@ -230,20 +230,20 @@ Use a Contract `keyframes` declaration and the `animation` shorthand on a standa
 | `right`, `rotate`, `row-gap`, `rx`, `ry`, `scale`, `scroll-behavior`, `scroll-margin-bottom`, `scroll-margin-left`, `scroll-margin-right`, `scroll-margin-top`, `scroll-padding-bottom` | CSS property of the same name |
 | `scroll-padding-left`, `scroll-padding-right`, `scroll-padding-top`, `scroll-snap-align`, `scroll-snap-stop`, `scroll-snap-type`, `scroll-timeline-axis`, `scroll-timeline-name`, `scrollbar-width`, `shape-margin`, `stop-color`, `stop-opacity` | CSS property of the same name |
 | `stroke-dasharray`, `stroke-dashoffset`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-opacity`, `stroke-width`, `stroke`, `text-align`, `text-anchor`, `text-box-edge`, `text-box-trim` | CSS property of the same name |
-| `text-decoration-line`, `text-fit`, `text-indent`, `text-overflow`, `text-shadow`, `text-transform`, `text-wrap-style`, `timeline-scope`, `top`, `touch-action`, `transform-box`, `transform-origin` | CSS property of the same name |
-| `transform`, `transition`, `user-select`, `vector-effect`, `view-timeline-axis`, `view-timeline-inset`, `view-timeline-name`, `visibility`, `white-space`, `widows`, `width`, `writing-mode` | CSS property of the same name |
-| `x`, `y`, `z-index` | CSS property of the same name |
+| `text-decoration-color`, `text-decoration-line`, `text-fit`, `text-indent`, `text-overflow`, `text-shadow`, `text-transform`, `text-wrap-style`, `timeline-scope`, `top`, `touch-action`, `transform-box` | CSS property of the same name |
+| `transform-origin`, `transform`, `transition`, `user-select`, `vector-effect`, `view-timeline-axis`, `view-timeline-inset`, `view-timeline-name`, `visibility`, `white-space`, `widows`, `width` | CSS property of the same name |
+| `writing-mode`, `x`, `y`, `z-index` | CSS property of the same name |
 | `::placeholder color` | Color of the field’s `::placeholder` |
 | `-webkit-text-stroke`, `border-bottom`, `border-color`, `border-left`, `border-radius`, `border-right`, `border-style`, `border-top`, `border-width`, `border`, `column-rule`, `columns` | Expands to CSS longhands |
 | `flex`, `font`, `gap`, `inset`, `margin-block`, `margin-inline`, `margin`, `marker`, `overflow`, `overscroll-behavior`, `padding-block`, `padding-inline` | Expands to CSS longhands |
-| `padding`, `scroll-margin`, `scroll-padding`, `scroll-timeline`, `text-box`, `view-timeline` | Expands to CSS longhands |
+| `padding`, `scroll-margin`, `scroll-padding`, `scroll-timeline`, `text-box`, `text-decoration`, `view-timeline` | Expands to CSS longhands |
 | `-exact-mode` | Forma mode selection |
 | `-exact-hit-slop-bottom`, `-exact-hit-slop-left`, `-exact-hit-slop-right`, `-exact-hit-slop-top`, `-exact-hit-slop`, `-exact-press-opacity-to` | Literal value on the control’s CSS state or part |
 | `-exact-drag-timeline` | Names the drag of an element, for the animations that follow it |
 | `press_background_color`, `press_color`, `press_cursor`, `press_scale` | No direct style attribute |
 | `-exact-exit-animation` | Plays a finite animation on an inert copy of the departing element, or on a closing dialog or popover |
 | `-exact-layout-transition` | Plays when an ordinary element takes another place or size. A dialog or popover changes immediately |
-| `-exact-allows-tightening`, `-exact-content-transition`, `-exact-control-size`, `-exact-corner-style`, `-exact-hover-effect`, `-exact-smart-invert`, `-exact-symbol-effect`, `-exact-symbol-palette`, `-exact-symbol-rendering`, `-exact-symbol-value`, `-exact-symbol-variant`, `-exact-tint-adjustment` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
+| `-exact-allows-tightening`, `-exact-content-transition`, `-exact-corner-style`, `-exact-hover-effect`, `-exact-max-text-size`, `-exact-smart-invert`, `-exact-symbol-effect`, `-exact-symbol-palette`, `-exact-symbol-rendering`, `-exact-symbol-value`, `-exact-symbol-variant`, `-exact-tint-adjustment` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
 | `-exact-press-opacity` | Refused by the CSS projector (a pressed look the host applies while a press is held) |
 | `shape-outside` | Refused by the CSS projector (a structured value needing a dedicated CSS printer and browser cases) |
 | `wrap-flow` | Refused by the CSS projector (absolute exclusions need layout integration; Chrome does not implement wrap-flow) |
@@ -256,5 +256,4 @@ Use a Contract `keyframes` declaration and the `animation` shorthand on a standa
 | `animation-delay`, `animation-direction`, `animation-duration`, `animation-fill-mode`, `animation-iteration-count`, `animation-name`, `animation-play-state`, `animation-timing-function` | `animation` |
 | `-exact-tint-color` | `color` |
 | `outline` | `outline-style` |
-| `text-decoration` | `text-decoration-line` |
 | `text-wrap` | `text-wrap-style` |

@@ -1,7 +1,12 @@
 package exact.android
 
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.view.Choreographer
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import kotlin.math.abs
@@ -16,12 +21,21 @@ open class SharedOwner : ElementActionOwner() {
     internal val shared = SharedElements()
 }
 
-/** An element as the window shows it, in dp. */
-private class Look(val x: Float, val y: Float, val width: Float, val height: Float, val radii: FloatArray, val background: Int) {
+/**
+ * An element as the window shows it, in dp. [opacity] counts the boxes around it. [fits] is the share that each
+ * `object-fit` has in the place of its picture. [cut] is whether a box around it hides a part of it.
+ */
+private class Look(
+    val x: Float, val y: Float, val width: Float, val height: Float, val radii: FloatArray, val background: Int,
+    val opacity: Float, val fits: FloatArray, val cut: Boolean = false,
+) {
     /** The same element on a page that the preview of Back has scaled and moved. */
     fun on(page: FloatArray): Look {
         val (scale, dx, dy) = page
-        return Look(x * scale + dx, y * scale + dy, width * scale, height * scale, FloatArray(8) { radii[it] * scale }, background)
+        return Look(
+            x * scale + dx, y * scale + dy, width * scale, height * scale,
+            FloatArray(8) { radii[it] * scale }, background, opacity, fits,
+        )
     }
 
     fun toward(to: Look, part: Float): Look {
@@ -29,6 +43,7 @@ private class Look(val x: Float, val y: Float, val width: Float, val height: Flo
         return Look(
             mix(x, to.x), mix(y, to.y), mix(width, to.width), mix(height, to.height),
             FloatArray(8) { mix(radii[it], to.radii[it]) }, mix(background, to.background, part),
+            mix(opacity, to.opacity), FloatArray(fits.size) { mix(fits[it], to.fits[it]) },
         )
     }
 }
@@ -37,6 +52,55 @@ private class Holder(val id: Int, val generation: Int)
 
 /** Where a flight began, in the coordinates of the parent of the element that flies. */
 private class Flight(val x: Float, val y: Float, val from: Look)
+
+/** Moves [parts] from 0 to 1. The motion library moves a box one unit across for each. */
+internal class Fades(
+    private val scene: SceneState, private val parts: HashMap<Int, Float>, private val show: () -> Unit,
+) : Choreographer.FrameCallback {
+    private val out = DoubleArray(4)
+    private var handle = 0L
+    private var scheduled = false
+
+    fun start(id: Int, timing: CanvasTiming) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return
+        if (handle == 0L) handle = LayoutNative.create()
+        check(LayoutNative.advance(handle, System.nanoTime() * 1e-9))
+        check(LayoutNative.observe(handle, id, 0.0, 0.0, 0.0, 0.0, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        with(timing) {
+            check(LayoutNative.observe(handle, id, 1.0, 0.0, 0.0, 0.0, curve, duration.toDouble(), delay.toDouble(),
+                p1.toDouble(), p2.toDouble(), p3.toDouble(), p4.toDouble()))
+        }
+        parts[id] = 0f
+        sample()
+    }
+
+    private fun sample() {
+        for (id in parts.keys.toList()) {
+            scene.markEnclosingRowDirty(id)
+            if (LayoutNative.sample(handle, id, out)) parts[id] = out[0].toFloat().coerceIn(0f, 1f) else parts.remove(id)
+        }
+        if (parts.isEmpty()) return clear()
+        if (!scheduled) Choreographer.getInstance().postFrameCallback(this)
+        scheduled = true
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        scheduled = false
+        if (handle == 0L) return
+        check(LayoutNative.advance(handle, frameTimeNanos * 1e-9))
+        if (ValueAnimator.areAnimatorsEnabled()) sample() else clear()
+        show()
+    }
+
+    fun clear() {
+        if (scheduled) Choreographer.getInstance().removeFrameCallback(this)
+        scheduled = false
+        for (id in parts.keys) scene.markEnclosingRowDirty(id)
+        parts.clear()
+        if (handle != 0L) LayoutNative.destroy(handle)
+        handle = 0L
+    }
+}
 
 internal class SharedElements {
     private val names = HashMap<Int, String>()
@@ -55,6 +119,14 @@ internal class SharedElements {
             field = value
         }
     private var layer: RaisedLayer? = null
+
+    /** The flying element that [draw] draws, as it looks now. */
+    private var drawn: Pair<SceneNode, Look>? = null
+
+    /** How opaque each picture is that fades in where it is, from 0 to 1. */
+    internal val fading = HashMap<Int, Float>(0)
+    internal var fades: Fades? = null
+    private val picturePaint by lazy { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
 
     /** The page that a Back gesture let go: its scale, and the offset that places it, in dp. */
     var held: FloatArray? = null
@@ -105,6 +177,7 @@ internal class SharedElements {
             if (held == null) held = view?.heldPage()
             if (holders[name]?.id == id) look(scene, id)?.let { leaving[name] = held?.takeIf { id !in pairs }?.let(it::on) ?: it }
             flights.remove(id)
+            fading.remove(id)
         }
     }
 
@@ -127,7 +200,13 @@ internal class SharedElements {
                 val old = before[name] ?: continue
                 if (holder == null || holder.id == old.id && holder.generation == old.generation) continue
                 if (scene.layoutMotion.staysStill(holder.id)) continue
-                starts.add(holder.id to (leaving[name] ?: look(scene, old.id) ?: continue))
+                val from = leaving[name] ?: look(scene, old.id)
+                if (fadesIn(scene, holder.id, old.id, from)) {
+                    val fades = fades ?: Fades(scene, fading) { view?.layoutFrame() }.also { fades = it }
+                    scene.layoutMotion.transition(holder.id)?.let { fades.start(holder.id, it) }
+                    continue
+                }
+                starts.add(holder.id to (from ?: continue))
                 left.add(old.id)
                 tears = tears || old.id !in pairs
             }
@@ -243,10 +322,46 @@ internal class SharedElements {
         hidden = ids
     }
 
+    /**
+     * Whether a picture with a layout transition of its own fades in where it is. It does so when the smaller of its
+     * two places on one screen is out of view or cut by a box around it: a flight would show what that box hides.
+     */
+    private fun fadesIn(scene: SceneState, id: Int, old: Int, from: Look?): Boolean {
+        val node = scene.nodeById(id) ?: return false
+        if (node.kind != KIND_IMAGE || scene.layoutMotion.transition(id) == null) return false
+        // A closing page is recorded or held, and one that opens covers the page of the other picture.
+        if (held != null || omitted.isNotEmpty() || scene.nodeById(old)?.let { !scene.isPresented(it) } == true) return false
+        val to = look(scene, id) ?: return false
+        if (from == null) return true
+        return if (from.width * from.height < to.width * to.height) from.cut else to.cut
+    }
+
+    /** The share of its opacity that an element has while it fades in. */
+    fun opacity(id: Int) = if (fading.isEmpty()) 1f else fading[id] ?: 1f
+
+    /** The transform of an element, with its fade. */
+    fun faded(id: Int, transform: GestureController.TransformState?): GestureController.TransformState? {
+        val part = opacity(id)
+        if (part == 1f) return transform
+        val out = GestureController.TransformState()
+        if (transform != null) {
+            out.tx = transform.tx
+            out.ty = transform.ty
+            out.scale = transform.scale
+            out.scaleY = transform.scaleY
+            out.rotateDeg = transform.rotateDeg
+            out.opacity = transform.opacity
+            out.opacityOverride = transform.opacityOverride
+            out.heightOverride = transform.heightOverride
+        }
+        out.opacity *= part
+        return out
+    }
+
     private fun fly(scene: SceneState, node: SceneNode, from: Look) {
         val to = look(scene, node.id) ?: return
         if (!scene.isCanvasOnly(node)) return
-        val start = if (node.keepsSize(scene)) node.leadingAt(from) else from
+        val start = if (node.keepsSize(scene)) node.leadingAt(from, to.opacity) else from
         val flight = Flight(node.shownX + start.x - to.x, node.shownY + start.y - to.y, start)
         flights[node.id] = flight
         if (layer == null) layer = view?.let { page -> page.raise { page.drawFlights(scene, it) } }
@@ -273,7 +388,7 @@ internal class SharedElements {
      */
     fun picture(node: SceneNode, ready: Bitmap?): Bitmap? {
         val name = names[node.id] ?: return ready
-        val last = pictures[name]?.get()
+        val last = pictures[name]?.get()?.takeIf { !it.isRecycled }
         if (ready == null || last != null && last.width > ready.width && hides(node)) return last
         if (last !== ready) pictures[name] = WeakReference(ready)
         return ready
@@ -287,7 +402,7 @@ internal class SharedElements {
 
     /**
      * Draw the flying elements. Each keeps the width of its layout and is scaled to the box it has now, so what it
-     * holds grows with it. Its height, corners and background change on the way.
+     * holds grows with it. Its height, corners, background and opacity change on the way.
      */
     fun draw(scene: SceneState, canvas: Canvas, density: Float, body: (SceneNode, Float, Float) -> Unit) {
         for (id in if (pairs.isEmpty()) flights.keys else flights.keys + pairs.keys) {
@@ -296,6 +411,7 @@ internal class SharedElements {
             if (node.width <= 0f || shown.width <= 0f) continue
             val radii = node.radii()
             val background = node.bgColor
+            val opacity = node.opacity
             val sample = node.layoutSample
             val scale = shown.width / node.width
             val height = shown.height / scale
@@ -305,13 +421,59 @@ internal class SharedElements {
             try {
                 node.layoutSample = doubleArrayOf(node.shownX.toDouble(), node.shownY.toDouble(), node.width.toDouble(), height.toDouble())
                 node.wear(FloatArray(8) { shown.radii[it] / scale }, shown.background)
+                node.opacity = shown.opacity
+                drawn = node to shown
                 body(node, node.width * density, height * density)
             } finally {
                 node.layoutSample = sample
                 node.wear(radii, background)
+                node.opacity = opacity
+                drawn = null
                 canvas.restore()
             }
         }
+    }
+
+    /**
+     * Where the picture of the flying [node] lies in its box of [w] by [h] pixels, or null where its own `object-fit`
+     * says so. Between two values of `object-fit` it goes from the place that one gives it to that of the other. A
+     * picture that keeps its proportions in both keeps them on the way. One in its own size does not grow with its box.
+     */
+    fun place(node: SceneNode, bw: Float, bh: Float, w: Float, h: Float, density: Float): RectF? {
+        val (_, look) = drawn?.takeIf { it.first === node } ?: return null
+        val fits = look.fits
+        if (node.objectFit in intArrayOf(FIT_FILL, FIT_CONTAIN, FIT_COVER) && fits[node.objectFit] == 1f) return null
+        // The pixels of the screen, on which the edges of a picture at rest lie.
+        val scale = look.width / node.width
+        val at = RectF()
+        val sum = FloatArray(4)
+        for (fit in fits.indices) {
+            val share = fits[fit]
+            if (share == 0f) continue
+            fitImage(at, fit, bw, bh, w * scale, h * scale, density)
+            sum[0] += at.left * share
+            sum[1] += at.top * share
+            sum[2] += at.right * share
+            sum[3] += at.bottom * share
+        }
+        return RectF(sum[0] / scale, sum[1] / scale, sum[2] / scale, sum[3] / scale)
+    }
+
+    /** Draw the picture of a flying element whose `object-fit` changes. False for any other. */
+    fun drawPicture(canvas: Canvas, node: SceneNode, picture: Bitmap, w: Float, h: Float, density: Float): Boolean {
+        if (node.hasTextColor) return false
+        val at = place(node, picture.width.toFloat(), picture.height.toFloat(), w, h, density) ?: return false
+        canvas.save()
+        canvas.clipRect(0f, 0f, w, h)
+        if (node.isRound) {
+            // At rest equal corners round what shows of the picture, and unequal ones the box.
+            val radii = node.radii(FloatArray(8), density)
+            val box = RectF(0f, 0f, w, h).also { if (radii.all { r -> r == radii[0] }) it.intersect(at) }
+            canvas.clipPath(Path().apply { addRoundRect(box, radii, Path.Direction.CW) })
+        }
+        canvas.drawBitmap(picture, null, at, picturePaint)
+        canvas.restore()
+        return true
     }
 
     fun clear() {
@@ -320,6 +482,7 @@ internal class SharedElements {
         leaving.clear()
         flights.clear()
         pictures.clear()
+        fades?.clear()
         page = 0
         pairs = emptyMap()
         interrupted = emptyMap()
@@ -334,17 +497,30 @@ internal class SharedElements {
         return if (scene.isInView(node, x, y)) shown(scene, node) else null
     }
 
+    /** The opacity that shows of the element inside all the boxes around it. */
+    private fun opacityOf(scene: SceneState, node: SceneNode): Float {
+        var opacity = 1f
+        scene.anyAbove(node) {
+            opacity *= faded(it.id, view?.gestureTransform(it.id)).drawnOpacity(it.opacity)
+            false
+        }
+        return opacity
+    }
+
     private fun onPage(scene: SceneState, node: SceneNode): Look {
         val (x, y) = scene.origin(node)
-        return flights[node.id]?.takeIf { node.animatingLayout }?.look(node, x, y)
-            ?: Look(x, y, node.shownWidth, node.shownHeight, node.radii(), node.bgColor)
+        val opacity = opacityOf(scene, node)
+        return flights[node.id]?.takeIf { node.animatingLayout }?.look(node, x, y, opacity) ?: Look(
+            x, y, node.shownWidth, node.shownHeight, node.radii(), node.bgColor,
+            opacity, node.fits(), scene.isCut(node, x, y),
+        )
     }
 
     private fun shown(scene: SceneState, node: SceneNode): Look {
         val own = onPage(scene, node)
         val to = pairs[node.id]?.let(scene::nodeById) ?: return own
         val target = onPage(scene, to)
-        val end = if (to.keepsSize(scene)) node.leadingAt(target) else target
+        val end = if (to.keepsSize(scene)) node.leadingAt(target, own.opacity) else target
         val start = interrupted[node.id] ?: return own.toward(end, part)
         if (returningFrom == 0f) return start.toward(end, part)
         return own.toward(start.toward(end, returningFrom), part / returningFrom)
@@ -359,13 +535,15 @@ private fun ExactCanvasView.drawFlights(scene: SceneState, canvas: Canvas) =
 private fun SceneNode.radii() = radii(FloatArray(8))
 
 /** Letters that are scaled between two sizes blur, so a label with a layout transition only moves. */
-private fun SceneNode.keepsSize(scene: SceneState) = kind == KIND_TEXT && scene.layoutMotion.hasTransition(id)
+private fun SceneNode.keepsSize(scene: SceneState) = kind == KIND_TEXT && scene.layoutMotion.transition(id) != null
 
 /** The element as it is laid out, with the middle of its leading edge where the other one had it. */
-private fun SceneNode.leadingAt(other: Look): Look {
+private fun SceneNode.leadingAt(other: Look, opacity: Float): Look {
     val left = if (flags and FLAG_LAYOUT_RTL != 0) other.x + other.width - width else other.x
-    return Look(left, other.y + (other.height - height) / 2, width, height, radii(), bgColor)
+    return Look(left, other.y + (other.height - height) / 2, width, height, radii(), bgColor, opacity, fits())
 }
+
+private fun SceneNode.fits() = FloatArray(FIT_SCALE_DOWN + 1) { if (it == objectFit) 1f else 0f }
 
 private fun SceneNode.wear(radii: FloatArray, background: Int) {
     radiusTL = radii[0]
@@ -378,16 +556,15 @@ private fun SceneNode.wear(radii: FloatArray, background: Int) {
 }
 
 /** The look on the way, as far along as the side of the box that has the longest way. */
-private fun Flight.look(node: SceneNode, x: Float = 0f, y: Float = 0f): Look {
+private fun Flight.look(node: SceneNode, x: Float, y: Float, opacity: Float): Look {
     val start = floatArrayOf(this.x, this.y, from.width, from.height)
     val end = floatArrayOf(node.x, node.y, node.width, node.height)
     val shown = floatArrayOf(node.shownX, node.shownY, node.shownWidth, node.shownHeight)
     val side = (0..3).maxBy { abs(end[it] - start[it]) }
     val way = end[side] - start[side]
     val part = if (way == 0f) 1f else ((shown[side] - start[side]) / way).coerceIn(0f, 1f)
-    val radii = node.radii()
-    for (i in radii.indices) radii[i] = from.radii[i] + (radii[i] - from.radii[i]) * part
-    return Look(x, y, shown[2], shown[3], radii, mix(from.background, node.bgColor, part))
+    val rest = Look(x, y, shown[2], shown[3], node.radii(), node.bgColor, opacity, node.fits())
+    return Look(x, y, shown[2], shown[3], from.radii, from.background, from.opacity, from.fits).toward(rest, part)
 }
 
 /** Mix two colours as CSS does, weighed by their alpha. */
@@ -399,6 +576,14 @@ private fun mix(from: Int, to: Int, part: Float): Int {
     fun channel(shift: Int) =
         Math.round(((from ushr shift and 255) * a + (to ushr shift and 255) * b) / (a + b)) shl shift
     return (Math.round(a + b) shl 24) or channel(16) or channel(8) or channel(0)
+}
+
+/** Whether a box around the element hides a part of it. Rounding can leave less than a pixel outside. */
+private fun SceneState.isCut(node: SceneNode, x: Float, y: Float) = anyAbove(node) {
+    if (it === node || !it.cutsContent) return@anyAbove false
+    val (left, top) = origin(it)
+    x < left - 1f || y < top - 1f ||
+        x + node.shownWidth > left + it.shownWidth + 1f || y + node.shownHeight > top + it.shownHeight + 1f
 }
 
 /** Whether the element belongs to a page in view. A dialog has a window of its own. */

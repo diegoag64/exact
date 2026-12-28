@@ -7,7 +7,10 @@ enum SceneTable: UInt32 {
   case gesture = 6
 }
 
+enum SceneFlag { static let pressable: UInt32 = 1 }
+
 struct ExactSceneNode {
+  var flags: UInt32 = 0
   var node: UInt32
   var generation: UInt32
   var x: Float = 0

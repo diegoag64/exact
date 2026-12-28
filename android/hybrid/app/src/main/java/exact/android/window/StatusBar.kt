@@ -9,12 +9,15 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import java.nio.ByteBuffer
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 internal const val STATUS_BAR_STYLE = true
 
 open class StatusHost : PlacementOwner() {
     internal val icons = HashMap<SceneNode, Boolean>()
+    /** Whether the status bar over a sheet that can reach the top of the screen needs light icons. */
+    internal val sheets = WeakHashMap<ExactCanvasView, Boolean>()
     internal var projection: StatusProjection? = null
 
     internal fun removeStatus(node: SceneNode) {
@@ -29,11 +32,16 @@ open class StatusHost : PlacementOwner() {
     }
 }
 
+internal fun SceneState.suitStatus(sheet: ExactCanvasView, light: Boolean?) {
+    val was = if (light == null) sheets.remove(sheet) else sheets.put(sheet, light)
+    if (was != light) sheet.invalidate()
+}
+
 @Suppress("DEPRECATION")
 internal fun SceneState.applyStatus(view: ExactCanvasView, paint: CanvasPrimitives) {
     val light = if (view.renderRootOverride != 0) {
         // A dialog owns a separate window. Its card can sit below the status band.
-        icons[nodeById(view.renderRootOverride)] ?: view.isDarkMode
+        icons[nodeById(view.renderRootOverride)] ?: sheets[view] ?: view.isDarkMode
     } else if (icons.isEmpty()) view.isDarkMode else {
         val insets = view.rootWindowInsets ?: return
         val top = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.statusBars()).top else insets.stableInsetTop

@@ -201,6 +201,16 @@ fn a_platform_package_bakes_grey_box_for_its_own_device() {
     assert!(device.pipelines > 0 && device.draws > 0);
 }
 
+/// The name that `bake_shaders --contract gles` passes.
+#[test]
+fn the_gles_target_bakes_grey_box_by_name() {
+    let target = TargetKind::parse("gles").unwrap();
+    assert_eq!(target.name(), "gles");
+    let bundle = bake_spec(&bake::spec(), target).unwrap().bundle;
+    let report = verify_bundle(&bake::spec(), &bundle, target).unwrap();
+    assert!(report.shader_count > 0);
+}
+
 #[test]
 fn seeded_a_bundle_for_another_target_is_refused_at_load() {
     let next = TargetKind::Platform(&NEXT_CONSOLE);

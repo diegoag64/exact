@@ -93,3 +93,11 @@ test('an embedded Android world requires at least API 30', () => {
     else expect(errors.some(x => x.includes('host.android.minSdkVersion'))).toBe(true);
   }
 });
+
+test('deprecated car categories point to POI', () => {
+  for (const category of ['CHARGING', 'PARKING']) {
+    const carAppService = { name: 'example.Service', category, minCarApiLevel: 1 };
+    const errors = validate({ host: { android: { carAppService } } }, schema, '', schema);
+    expect(errors.some(error => error.includes('category') && error.includes('Write POI for both.'))).toBe(true);
+  }
+});

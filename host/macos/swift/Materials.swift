@@ -152,7 +152,7 @@ func isAppBackdropSubview(_ view: NSView) -> Bool {
 
 // The corner radius of a backdrop that does not take it from the box's border.
 func macBackdropRadius(_ box: SceneBoxView) -> CGFloat? {
-  guard let backdrop = box.subviews.first as? MacMaterialView, backdrop.corners == nil,
+  guard let backdrop = box.paintSurface.subviews.first as? MacMaterialView, backdrop.corners == nil,
     !backdrop.behindField
   else { return nil }
   var radius = backdrop.effect?.layer?.cornerRadius
@@ -195,8 +195,16 @@ extension SessionView {
 }
 
 @MainActor func removeAppMaterialFromBox(_ box: SceneBoxView, savingFor host: SessionView? = nil) {
-  guard let backdrop = box.subviews.first, isAppBackdropSubview(backdrop) else { return }
-  if #available(macOS 26.0, *), backdrop is NSGlassEffectContainerView { box.childContainer = nil }
+  guard let backdrop = box.paintSurface.subviews.first, isAppBackdropSubview(backdrop) else {
+    return
+  }
+  if #available(macOS 26.0, *), backdrop is NSGlassEffectContainerView {
+    if box.paintSurface !== box, let content = box.childContainer {
+      box.paintSurface.addSubview(content)
+    } else {
+      box.childContainer = nil
+    }
+  }
   backdrop.removeFromSuperview()
   guard #available(macOS 26.0, *), let host, let background = backdrop as? MacMaterialView,
     let glass = background.effect as? NSGlassEffectView
@@ -222,13 +230,14 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     removeAppMaterialFromBox(box, savingFor: host)
     return
   }
+  let surface = box.paintSurface
   // Keep AppKit from fitting the scene box to the effect's intrinsic size.
   if !box.translatesAutoresizingMaskIntoConstraints {
     box.translatesAutoresizingMaskIntoConstraints = true
   }
   if #available(macOS 26.0, *), let row, row.group != 0 {
     let group: NSGlassEffectContainerView
-    if let mounted = box.subviews.first as? NSGlassEffectContainerView {
+    if let mounted = surface.subviews.first as? NSGlassEffectContainerView {
       group = mounted
     } else {
       removeAppMaterialFromBox(box)
@@ -237,7 +246,7 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       let content = box.makeContent()
       content.translatesAutoresizingMaskIntoConstraints = true
       group.contentView = content
-      box.addSubview(group, positioned: .below, relativeTo: box.subviews.first)
+      surface.addSubview(group, positioned: .below, relativeTo: surface.subviews.first)
     }
     let spacing = CGFloat(row.group_spacing)
     if group.spacing != spacing { group.spacing = spacing }
@@ -253,13 +262,13 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       host.glassBackdrops.deferredDialog = box
     }
     if host.glassBackdrops.deferredDialog === box,
-      box.subviews.first.map(isAppBackdropSubview) != true
+      surface.subviews.first.map(isAppBackdropSubview) != true
     {
       return
     }
   }
   let background: MacMaterialView
-  if let mounted = box.subviews.first as? MacMaterialView, !mounted.behindField {
+  if let mounted = surface.subviews.first as? MacMaterialView, !mounted.behindField {
     background = mounted
   } else {
     removeAppMaterialFromBox(box)
@@ -270,7 +279,7 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       background = MacMaterialView(frame: box.bounds)
       background.autoresizingMask = [.width, .height]
     }
-    box.addSubview(background, positioned: .below, relativeTo: box.subviews.first)
+    surface.addSubview(background, positioned: .below, relativeTo: surface.subviews.first)
   }
   let active = box.isPressable && !box.isDisabled
   let paintRadius = background.shape(box.paint)
@@ -294,7 +303,7 @@ func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 }
 
 func refreshAppMaterialAppearance(_ box: SceneBoxView, _ ap: NSAppearance?) {
-  if let background = box.subviews.first as? MacMaterialView, !background.behindField {
+  if let background = box.paintSurface.subviews.first as? MacMaterialView, !background.behindField {
     background.updateTint()
   }
 }

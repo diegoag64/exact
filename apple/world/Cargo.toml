@@ -55,4 +55,4 @@ exact-gpu-manifest = { path = "../../gpu/manifest" }
 meter-view = { path = "../../apps/surface-meter" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_two_contacts)', 'cfg(exact_world_snapshot)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_game_two_contacts)', 'cfg(exact_game_multi_touch)', 'cfg(exact_world_snapshot)'] }

@@ -32,12 +32,11 @@
   },
   "streams": {},
   "targetRefusals": {
-    "android": "A shader canvas draws on the web only. Show an image or a gradient here.",
-    "ios": "A shader canvas draws on the web only. Show an image or a gradient here.",
-    "linux": "A shader canvas draws on the web only. Show an image or a gradient here.",
-    "macos": "A shader canvas draws on the web only. Show an image or a gradient here.",
-    "tvos": "A shader canvas draws on the web only. Show an image or a gradient here.",
-    "windows": "A shader canvas draws on the web only. Show an image or a gradient here."
+    "ios": "A shader canvas draws on the web and Android only. Show an image or a gradient here.",
+    "linux": "A shader canvas draws on the web and Android only. Show an image or a gradient here.",
+    "macos": "A shader canvas draws on the web and Android only. Show an image or a gradient here.",
+    "tvos": "A shader canvas draws on the web and Android only. Show an image or a gradient here.",
+    "windows": "A shader canvas draws on the web and Android only. Show an image or a gradient here."
   },
   "version": "0.1.0",
   "views": {

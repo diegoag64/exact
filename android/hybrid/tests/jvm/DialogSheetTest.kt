@@ -47,6 +47,35 @@ private fun testSheetBars() {
     val attached = bars(hidden, previous = first)
     requireHybridEquals(false, first === attached, "retry unchanged icon colors on attachment")
     requireHybridEquals(true, attached === bars(hidden, previous = attached), "a repeat dispatch reuses the appearance")
+
+    val under = sheetBars(buttons, 126, 1f, false, true, true, visible, lightStatus = false)
+    requireHybridEquals(false, under.lightStatusIcons, "dark icons over a white sheet in dark mode")
+    val lowered = sheetBars(buttons, 126, 1f, false, true, true, under)
+    requireHybridEquals(true, lowered.lightStatusIcons, "the page has the icons again")
+    val day = sheetBars(hidden, 0, 1f, false, false, true, lightStatus = false)
+    val night = sheetBars(hidden, 0, 1f, false, true, true, day, lightStatus = false)
+    requireHybridEquals(true, night.lightNavigationIcons, "the buttons turn light under the same status icons")
+}
+
+/** A window of 2424 pixels with a status bar of 142 and buttons of 63. */
+private fun testFullSizeStops() {
+    val (reach, avail) = 142 to 2219
+    fun stops(detents: String) = SheetDetentState().run {
+        sync(detents, GRABBER_AUTO, routed = true)
+        arrange(0f, avail, 2.625f)
+        requireHybridEquals(resolveStopsPx(0f, avail, 2.625f).toList(), resolveStopsPx(0f, avail, 2.625f, 0).toList(), "no reach")
+        resolveStopsPx(0f, avail, 2.625f, reach).toList()
+    }
+    requireHybridEquals(listOf(2361), stops("large"), "the tallest stop ends at the top of the screen")
+    requireHybridEquals(listOf(1110, 2361), stops("large 50%"), "a lower stop keeps its height")
+    requireHybridEquals(listOf(2108, 2361), stops("95% 9999"), "a stop that the window caps is as tall as it")
+    val state = SheetDetentState().apply { sync("large", GRABBER_AUTO, routed = true) }
+    val top = state.resolveStopsPx(0f, avail, 2.625f, reach)
+    requireHybridEquals(0, state.settleDrag(2300, top, 0f, 2.625f, canDismiss = true), "a short drag returns")
+    requireHybridEquals(-1, state.settleDrag(1100, top, 0f, 2.625f, canDismiss = true), "a long one closes")
+    requireHybridEquals(0f, fullSizeCornerPx(52.5f, 0), "square at the top")
+    requireHybridEquals(20f, fullSizeCornerPx(52.5f, 20), "rounder on the way")
+    requireHybridEquals(52.5f, fullSizeCornerPx(52.5f, 142), "round below the status bar")
 }
 
 private fun testPopoversLeaveThePageInReach() {
@@ -101,6 +130,7 @@ private fun testPopoverPlaces() {
 }
 
 internal fun testDialogSheetDetentsAndGrabber() {
+    testFullSizeStops()
     testPopoverPlaces()
     testPopoversLeaveThePageInReach()
     // 1. Detent grammar parsing parity with kernel/schema/src/detents.rs.
@@ -298,6 +328,11 @@ internal fun testDialogSheetDetentsAndGrabber() {
         val scoped = ExactDialogHost.decodeTail(panel)!!.first.single()
         requireHybridEquals(scheme == 2, scoped.panelDark, "panel scheme")
         requireHybridEquals(GRABBER_VISIBLE, scoped.grabber, "scheme preserves grabber")
+        requireHybridEquals(false, scoped.fullSize, "a sheet below the status bar")
+        val full = ExactDialogHost.decodeTail(encodeExdg(GRABBER_HIDDEN or (scheme shl 2) or 16, "", "large", root = 9))!!.first.single()
+        requireHybridEquals(true, full.fullSize, "a sheet up to the top of the screen")
+        requireHybridEquals(scheme == 2, full.panelDark, "with its own scheme")
+        requireHybridEquals(GRABBER_HIDDEN, full.grabber, "and its own handle")
     }
     requireThrows("invalid EXDG panel scheme") { ExactDialogHost.decodeTail(encodeExdg(12, "", "")) }
     val decoded = ExactDialogHost.decodeTail(encodeExdg(GRABBER_VISIBLE, "", "45% large"))

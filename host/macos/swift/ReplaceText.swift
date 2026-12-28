@@ -26,7 +26,7 @@ struct MacTextReplacement {
         (owner.firstResponder as? NSTextView)?.hasMarkedText() != true,
         generations[id] == node.generation
       else { return }
-      let edit = edit.normalized(singleLine: field is NSTextField)
+      let edit = edit.normalized(singleLine: node.flags & SceneFlag.fieldMultiline == 0)
       let format = edit.formats ? macMarkdownFormat(field, edit.text) : nil
       guard edit.formats ? format != nil : !edit.replaceSaved(host, field),
         host.focusMacNodeById(id, notifyEngine: true), !host.retired,

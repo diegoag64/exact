@@ -262,6 +262,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                 _ if !r.each.is_empty() || placeholder => "not a root resource",
                 _ if r.initial.len > 0 => "answered at build",
                 None => "not a declared source",
+                Some(f) if plan.answers_picture(f) => "needs a picture store",
                 Some(f) if plan.str(f.method) == "GET" && !plan.str(f.body).is_empty() => {
                     "sends a body"
                 }

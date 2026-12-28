@@ -59,23 +59,24 @@ fn open_cstr(parent: &File, value: &CStr, flags: i32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 pub struct Directory(pub File);
+
+// Normalize the same fixed system aliases on both sides of the root check.
+// Never resolve user-controlled symlinks during prefix comparison.
+fn system_path(path: &str) -> Cow<'_, str> {
+    if cfg!(target_os = "macos")
+        && ["/var", "/tmp", "/etc"]
+            .iter()
+            .any(|alias| Path::new(path).starts_with(alias))
+    {
+        Cow::Owned(format!("/private{path}"))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
 impl Directory {
     pub fn root(path: &str, create: bool) -> io::Result<Self> {
-        // macOS's fixed system aliases are normalized without consulting a
-        // mutable symlink. No user-controlled path component is resolved.
-        let path: Cow<'_, str> = if cfg!(target_os = "macos")
-            && (matches!(path, "/var" | "/tmp" | "/etc")
-                || path.starts_with("/var/")
-                || path.starts_with("/tmp/")
-                || path.starts_with("/etc/"))
-        {
-            let mut full = String::with_capacity(8 + path.len());
-            full.push_str("/private");
-            full.push_str(path);
-            Cow::Owned(full)
-        } else {
-            Cow::Borrowed(path)
-        };
+        let path = system_path(path);
         let mut parts = Path::new(path.as_ref()).components().peekable();
         if parts.next() != Some(Component::RootDir) {
             return Err(refuse("root must be absolute"));
@@ -86,11 +87,41 @@ impl Directory {
         #[cfg(not(target_os = "linux"))]
         const ANCESTOR: i32 = libc::O_RDONLY;
         let access = |ancestor| if ancestor { ANCESTOR } else { libc::O_RDONLY };
+        // A sandbox may allow searching ancestors without opening them for reading.
+        // Open the configured base without following symlinks in any component.
+        #[cfg(target_os = "macos")]
+        let (base, flags) = {
+            let configured =
+                std::env::var_os("EXACT_FILESYSTEM_ROOT").unwrap_or_else(|| "/".into());
+            let base = system_path(configured.to_str().ok_or_else(|| refuse("non-UTF8 root"))?)
+                .into_owned();
+            if !Path::new(&base).is_absolute()
+                || Path::new(&base)
+                    .components()
+                    .any(|part| part == Component::ParentDir)
+            {
+                return Err(refuse("invalid filesystem root"));
+            }
+            let relative = Path::new(path.as_ref())
+                .strip_prefix(&base)
+                .map_err(|_| refuse("outside filesystem root"))?;
+            // Refuse the entire path before mkdirat can create a prefix.
+            if relative
+                .components()
+                .any(|part| part == Component::ParentDir)
+            {
+                return Err(refuse("invalid root component"));
+            }
+            parts = relative.components().peekable();
+            (base, libc::O_NOFOLLOW_ANY)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (base, flags) = ("/", 0);
         let mut dir = Self(
             OpenOptions::new()
                 .read(true)
-                .custom_flags(access(parts.peek().is_some()) | libc::O_DIRECTORY)
-                .open("/")?,
+                .custom_flags(access(parts.peek().is_some()) | libc::O_DIRECTORY | flags)
+                .open(base)?,
         );
         while let Some(part) = parts.next() {
             let Component::Normal(part) = part else {
@@ -421,6 +452,24 @@ impl Directory {
 #[cfg(test)]
 mod bounded_tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_aliases_match_only_complete_root_components() {
+        for alias in ["/tmp", "/var", "/etc"] {
+            let path = format!("{alias}/files");
+            let private = format!("/private{path}");
+            assert_eq!(system_path(&path), system_path(&private));
+            assert_eq!(
+                Path::new(&private)
+                    .strip_prefix(system_path(alias).as_ref())
+                    .unwrap(),
+                Path::new("files")
+            );
+            let other = format!("{alias}2");
+            assert_eq!(system_path(&other), other);
+        }
+    }
 
     #[test]
     fn names_bounded_stops_early_and_flags_truncation() {

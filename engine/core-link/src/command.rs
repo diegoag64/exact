@@ -18,7 +18,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-backdrop-blur", link::plan_uses_progressive_blur),
     ("--has-background-layers", link::plan_uses_background_layers),
     ("--has-border-patterns", link::plan_uses_border_patterns),
-    ("--has-box-shadows", link::plan_uses_box_shadow),
+    ("--has-box-shadows", link::plan_uses_canvas_shadow),
     (
         "--has-bundle-version",
         features::host_facts::reads_bundle_version,
@@ -39,6 +39,10 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-composition", link::plan_uses_composition),
     ("--has-context-menus", link::plan_uses_context_menus),
     ("--has-date-picker", features::needs_date_picker),
+    (
+        "--has-delivery-refusals",
+        features::host_facts::reads_delivery_refusal,
+    ),
     ("--has-descriptions", features::descriptions),
     ("--has-dialog-backdrop", features::backdrops::has_backdrops),
     ("--has-dialogs", |plan| {
@@ -53,11 +57,17 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-field-commands", link::plan_uses_field_commands),
     ("--has-field-decorations", features::field_decorations),
     ("--has-field-sizing", link::plan_uses_growing_textarea),
+    ("--has-file-input", features::needs_file_picker),
     ("--has-focus-pairs", link::plan_uses_focus_pairs),
+    ("--has-focus-stops", features::has_focus_stops),
     ("--has-font-typography", link::plan_uses_android_typography),
     ("--has-fonts", link::plan_uses_custom_fonts),
+    ("--has-frame-counts", features::host_facts::reads_frames),
     ("--has-frame-tabs", link::reader::tabs),
     ("--has-frames", link::reader::selected),
+    ("--has-full-size-sheets", |plan| {
+        link::plan_uses_route_sheets(plan) && features::full_size_content(plan)
+    }),
     ("--has-gradients", link::plan_uses_gradient),
     ("--has-haptic-commands", features::haptic_commands_required),
     ("--has-head", link::plan_uses_head),
@@ -66,6 +76,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-hrefs", link::plan_uses_hrefs),
     ("--has-image-blur", link::plan_uses_foreground_blur),
     ("--has-image-events", link::plan_uses_image_events),
+    ("--has-image-fade", features::image_fade),
     ("--has-image-sizes", native_tables::uses_image_sizes),
     ("--has-images", link::plan_uses_images),
     ("--has-inline-controls", link::plan_uses_inline_controls),
@@ -85,7 +96,9 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-live-options", |plan| {
         features::select_mounts(plan).next().is_some()
     }),
+    ("--has-load-sizes", features::load_sizes),
     ("--has-markdown", features::shows_markdown),
+    ("--has-markdown-field", link::plan_uses_markdown_field),
     ("--has-media-artwork", link::plan_uses_media_artwork),
     ("--has-media-seek", features::uses_media_seek),
     (
@@ -101,11 +114,23 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-orientationlock", features::orientationlock_required),
     ("--has-own-spinbutton", features::own_spinbutton),
     ("--has-page", features::host_facts::reads_window_visibility),
+    (
+        "--has-page-keyframes",
+        features::page_motion::has_page_motion,
+    ),
+    ("--has-page-scroll", |plan| {
+        exact_core_plan::any_command(plan, |name, n| name == "scrollBy" && n == 2)
+    }),
     ("--has-pan", features::presentation::hears_pan),
     ("--has-paragraphs", link::plan_uses_paragraphs),
     ("--has-pinch", features::pinches),
     ("--has-player-events", native_tables::uses_player_events),
+    ("--has-point-reads", exact_core_plan::reads_points),
     ("--has-pointer-events", features::pointer_events),
+    ("--has-pointers", |plan| {
+        let mut resources = plan.resources.iter();
+        resources.any(|row| features::reads_pointers(plan, &row))
+    }),
     ("--has-popover-anchor", |plan| {
         // A context menu opens at a point, as another menu opens at its anchor.
         native_tables::popover_anchor(plan)
@@ -124,6 +149,9 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-pull-refresh", link::plan_uses_refresh),
     ("--has-reduced-motion", link::plan_uses_reduced_motion),
     ("--has-resize", link::plan_uses_resize),
+    ("--has-restoration-state", |plan| {
+        plan.has_restoration_state()
+    }),
     ("--has-reveal-results", |plan| {
         !plan.reveal_actions().is_empty()
     }),
@@ -139,8 +167,13 @@ const FLAGS: &[(&str, Predicate)] = &[
     }),
     ("--has-routes", |plan| plan.router.is_some()),
     ("--has-scene-overflow", link::plan_uses_android_overflow),
+    ("--has-screen-turn", |plan| {
+        let mut resources = plan.resources.iter();
+        resources.any(|row| features::reads_orientation(plan, &row))
+    }),
     ("--has-scroll-clip", features::scroll_clip_margin),
     ("--has-scroll-drags", features::scroll_drags),
+    ("--has-scroll-metrics", exact_core_plan::uses_scroll_metrics),
     ("--has-scroll-snap", native_tables::uses_scroll_snap),
     ("--has-scroll-zoom", features::max_zoom),
     ("--has-select", link::plan_uses_select),
@@ -151,6 +184,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-shared-settings", |plan| {
         plan.root_settings_required() && link::plan_opens_android_windows(plan)
     }),
+    ("--has-show-picker", features::uses_show_picker),
     ("--has-sizing-titles", features::sizing_titles),
     ("--has-slider", features::needs_slider),
     ("--has-snap-changes", features::snap_changes),
@@ -170,6 +204,7 @@ const FLAGS: &[(&str, Predicate)] = &[
         features::uses_selection_group(p, false)
     }),
     ("--has-text-language", features::text_language),
+    ("--has-text-line-ink", features::decoration_ink),
     ("--has-text-selection", features::uses_text_selection),
     ("--has-tier2", link::plan_needs_tier2_text),
     ("--has-tile-reorder", features::lists::uses_tile_reorder),
@@ -194,6 +229,7 @@ const FLAGS: &[(&str, Predicate)] = &[
     ("--has-video-poster", native_tables::video_poster),
     ("--has-wakelock", features::wakelock_required),
     ("--has-wall-clock", link::plan_uses_android_wall_clock),
+    ("--has-window-requests", features::window_requests_required),
     ("--tier2-text", |plan| {
         let promotions = link::plan_tier2_text_promotions(plan);
         if !promotions.is_empty() {
@@ -203,6 +239,12 @@ const FLAGS: &[(&str, Predicate)] = &[
         !promotions.is_empty()
     }),
 ];
+
+/// The answer to a query that needs the plan alone, or `None` for another name.
+pub fn answer(plan: &exact_plan::Plan, query: &str) -> Option<bool> {
+    let row = FLAGS.binary_search_by_key(&query, |&(key, _)| key).ok()?;
+    Some(FLAGS[row].1(plan))
+}
 
 fn queries() -> String {
     let mut names: Vec<_> = FLAGS.iter().map(|&(name, _)| name).collect();
@@ -249,13 +291,10 @@ pub fn run(args: Vec<String>) -> ExitCode {
                     answers.push(material_sp(&plan));
                     continue;
                 }
-                name => match FLAGS.binary_search_by_key(&name, |&(key, _)| key) {
-                    Ok(i) => FLAGS[i].1(&plan),
-                    Err(_) => {
-                        eprintln!("unknown plan query: {query}");
-                        process::exit(2);
-                    }
-                },
+                name => answer(&plan, name).unwrap_or_else(|| {
+                    eprintln!("unknown plan query: {query}");
+                    process::exit(2)
+                }),
             };
             answers.push(if flag { "1" } else { "0" }.to_owned());
         }

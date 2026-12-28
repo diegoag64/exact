@@ -5,6 +5,9 @@ import android.graphics.Typeface;
 
 public class TextPaint extends Paint {
     public int bgColor;
+    public int baselineShift;
+    public int underlineColor;
+    public float underlineThickness;
     public float density = 1;
 
     public TextPaint() {}

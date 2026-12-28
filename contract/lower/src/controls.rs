@@ -158,6 +158,7 @@ pub(crate) fn check_link_interactions(
     let (mut drag_first, mut drop_first, mut springload) = (None, None, None);
     for a in attrs {
         match a.name.as_str() {
+            "dataTransfer" if attrs.iter().any(|a| a.name == "reorderFor") => {}
             "draggable"
             | "dataTransfer"
             | "dragstart"
@@ -375,6 +376,39 @@ pub(crate) fn check_rel_and_tab_role(
     Ok(())
 }
 
+/// The `tabPlacement` of a search tab. UIKit throws when a bar gives up its separate tab and takes
+/// it again, so the word is a literal.
+pub(crate) fn separate_tab(
+    attrs: &[contract_syntax::Attr],
+) -> Result<Option<&contract_syntax::Attr>, LowerError> {
+    let Some(a) = attrs.iter().rev().find(|a| a.name == "tabPlacement") else {
+        return Ok(None);
+    };
+    let word = |name: &str| {
+        (attrs.iter().rev().find(|a| a.name == name)).and_then(|a| match &a.value {
+            Expr::Str(s, _) => Some(s.as_str()),
+            _ => None,
+        })
+    };
+    if !word("role").is_some_and(|role| exact_kernel_style::bars::rel_has(role, "tab"))
+        || !word("rel").is_some_and(|rel| exact_kernel_style::bars::rel_has(rel, "search"))
+    {
+        return err(
+            "lower-attr-tag",
+            "`tabPlacement` belongs on the app's search tab. Write `role=\"tab\" rel=\"search\"` beside it, or remove it",
+            a.span,
+        );
+    }
+    if word("tabPlacement").is_none() {
+        return err(
+            "lower-attr-value",
+            "Write `tabPlacement=\"separate\"` as a literal, because the placement lasts as long as the tab bar. For another platform, put a tab without it in the other arm of `if page.platform == \"ios\"`",
+            a.span,
+        );
+    }
+    Ok(Some(a))
+}
+
 /// The form control an element is (LLP 1069.001 D1), refusing a bound
 /// `type` that could name a control: the node type is chosen when the view
 /// compiles, from the literal. A choice between text fields' types stays a
@@ -399,7 +433,7 @@ pub(crate) fn control(
             );
         }
     }
-    // @ref LLP 1069.011 D1, D2 — a native button, and its style nowhere else.
+    // @ref LLP 1069.011 D1, D2.
     if tag == "button" && native_button {
         if let Some(a) = attrs.iter().find(|a| a.name == "checked") {
             return err(
@@ -414,11 +448,25 @@ pub(crate) fn control(
     // metric (LLP 1115.002 D6), which is the compiler's row and not theirs.
     if let Some(a) = attrs.iter().find(|a| {
         a.written
-            && matches!(
-                a.name.as_str(),
-                "-exact-control-size" | "-exact-corner-style" | "-exact-sizing-titles"
-            )
+            && match a.name.as_str() {
+                "-exact-control-size" => {
+                    !(tag == "select"
+                        || tag == "input"
+                            && contract_syntax::input_control(tag, attrs).is_none()
+                            && !crate::menu_rows::literal(attrs, "type")
+                                .is_some_and(|kind| kind.eq_ignore_ascii_case("color")))
+                }
+                "-exact-corner-style" | "-exact-sizing-titles" => true,
+                _ => false,
+            }
     }) {
+        if a.name == "-exact-control-size" {
+            return err(
+                "lower-button-style-attr",
+                "Set `-exact-control-size` on a native button, a single-line text input or a select.",
+                a.span,
+            );
+        }
         return err(
             "lower-button-style-attr",
             format!(
@@ -524,8 +572,8 @@ pub(crate) fn control(
     if control == Some("file") {
         file_input(attrs)?;
     } else if let Some(a) = attrs.iter().find(|a| {
-        matches!(a.name.as_str(), "accept" | "capture")
-            || (a.name == "multiple" && !email_input(attrs))
+        matches!(a.name.as_str(), "accept" | "capture" | "webkitdirectory")
+            || (a.name == "multiple" && control != Some("date") && !email_input(attrs))
     }) {
         return err(
             "lower-attr-tag",
@@ -536,6 +584,14 @@ pub(crate) fn control(
             },
             a.span,
         );
+    }
+    if control == Some("date") {
+        if let Some(word) = attrs.iter().find(|a| a.name == "multiple") {
+            if !matches!(word.value, Expr::Bool(true, _)) || attrs.iter().any(|a| a.name == "list")
+            {
+                return err("lower-attr-tag", "Use literal `multiple=true` on a date input without `list`, or remove `multiple` to pick one day.", word.span);
+            }
+        }
     }
     Ok(control)
 }
@@ -551,6 +607,8 @@ pub const PICKER_ADMISSION: &str = "Use a comma-separated list of extensions (.z
 
 const DROP_ADMISSION: &str = "Name one type of your app, such as `x-exact/landmark`. On macOS and the web, list extensions (`.zip`), MIME types (`application/zip`), `image/*`, `audio/*`, `video/*` or `files` for any file, separated by commas. Only the web takes `text/plain` and `text/uri-list`.";
 
+use exact_kernel_style::control::file_filter;
+
 pub(crate) fn drop_token(token: &str) -> bool {
     let token = token.to_ascii_lowercase();
     match token.strip_prefix("x-exact/") {
@@ -558,7 +616,7 @@ pub(crate) fn drop_token(token: &str) -> bool {
             !name.is_empty()
                 && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-._+".contains(&b))
         }
-        None => token == "files" || valid_filter(&token),
+        None => token == "files" || file_filter(&token),
     }
 }
 
@@ -570,26 +628,29 @@ fn file_input(attrs: &[contract_syntax::Attr]) -> Result<(), LowerError> {
             a.span,
         );
     }
-    let Some(a) = attrs.iter().find(|a| a.name == "accept") else {
-        return Ok(());
-    };
-    let Expr::Str(list, span) = &a.value else {
-        return err(
-            "lower-picker-accept",
-            format!("Write `accept` as a literal. {PICKER_ADMISSION}"),
-            a.span,
-        );
+    Ok(())
+}
+
+type Functions<'a> = std::collections::BTreeMap<&'a str, (&'a contract_syntax::FnDecl, &'a Expr)>;
+
+/// Checks the list of a file input when the source gives all of it, and returns the list that the
+/// source only composes. A host reads any other list when the picker opens (LLP 1069.002 D1).
+pub(crate) fn accept(value: &Expr, fns: &Functions) -> Result<Option<Expr>, LowerError> {
+    let folded = crate::keyframes::computed_string(value, &|name| fns.get(name).copied())
+        .map(|list| Expr::Str(list, value.span()));
+    let Expr::Str(list, span) = folded.as_ref().unwrap_or(value) else {
+        return Ok(None);
     };
     let mut start = span.col + 1;
     for part in list.split(',') {
         let token = part.trim();
-        if !token.is_empty() && !valid_filter(token) {
+        if !token.is_empty() && !file_filter(token) {
             let col = start + (part.len() - part.trim_start().len()) as u32;
             return err(
                 "lower-picker-accept",
                 format!("Invalid file filter `{token}`. {PICKER_ADMISSION}"),
                 // Escapes change the byte offsets in the decoded string.
-                if span.end_col == span.col + list.len() as u32 + 2 {
+                if folded.is_none() && span.end_col == span.col + list.len() as u32 + 2 {
                     Span::at(span.line, col, col + token.len() as u32, span.source_id)
                 } else {
                     *span
@@ -598,31 +659,7 @@ fn file_input(attrs: &[contract_syntax::Attr]) -> Result<(), LowerError> {
         }
         start += part.len() as u32 + 1;
     }
-    Ok(())
-}
-
-fn valid_filter(token: &str) -> bool {
-    if let Some(ext) = token.strip_prefix('.') {
-        return !ext.is_empty()
-            && !ext.contains(['/', '\\', '*'])
-            && !ext.contains(char::is_whitespace);
-    }
-    // MIME type without parameters. Only the media wildcards and */* are filters.
-    let word = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'+-.^_`|~".contains(&b))
-    };
-    token.split_once('/').is_some_and(|(kind, sub)| {
-        if sub == "*" {
-            matches!(
-                kind.to_ascii_lowercase().as_str(),
-                "*" | "image" | "audio" | "video"
-            )
-        } else {
-            word(kind) && word(sub)
-        }
-    })
+    Ok(folded)
 }
 
 /// A range and a determinate `progress` are full width (LLP 1115.000 D10.2).

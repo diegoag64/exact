@@ -622,3 +622,85 @@ fn an_empty_line_is_as_tall_as_a_line_of_the_same_weight() {
         assert!(near(run[0], ascent, descent, gap), "{bold}: {run:?}");
     }
 }
+
+#[test]
+fn letter_spacing_drops_optional_ligatures_and_keeps_lam_alef() {
+    /// A font with an optional ffi ligature and the required lam-alef.
+    struct LigatureBridge;
+    impl AndroidShaperBridge for LigatureBridge {
+        fn shape_run(&mut self, req: &HostShapeRequest<'_>) -> HostShapedRun {
+            let units: Vec<u16> = req.context.encode_utf16().collect();
+            let end = req.target_utf16_start + req.target_utf16_len;
+            let (ffi, lam_alef) = ([0x66, 0x66, 0x69], [0x644, 0x627]);
+            let mut glyphs = Vec::new();
+            let mut at = req.target_utf16_start;
+            while at < end {
+                glyphs.push(HostGlyph {
+                    id: units[at].into(),
+                    face_key: req.face_key.into(),
+                    advance: 8.,
+                    x_offset: 0.,
+                    y_offset: 0.,
+                    utf16_index: at as u32,
+                });
+                at += match &units[at..end] {
+                    rest if !req.spaced && rest.starts_with(&ffi) => 3,
+                    rest if rest.starts_with(&lam_alef) => 2,
+                    _ => 1,
+                };
+            }
+            if req.rtl {
+                glyphs.reverse();
+            }
+            HostShapedRun {
+                total_advance: glyphs.len() as f32 * 8.,
+                glyphs,
+            }
+        }
+        fn font_metrics(&mut self, _: &str, size: f32, _: u16) -> FontMetrics {
+            FontMetrics {
+                ascent: size,
+                descent: 0.,
+                line_gap: 0.,
+                x_height: size * 0.5,
+                alphabetic_baseline: 0.,
+                ideographic_baseline: 0.,
+                hanging_baseline: size,
+            }
+        }
+        fn word_boundaries(&mut self, _: &str, _: &str) -> Option<Vec<usize>> {
+            None
+        }
+        fn provider_version(&self) -> String {
+            "ligature-test".into()
+        }
+    }
+
+    // One shaper serves both, so a run kept from one must not answer for the other.
+    let mut shaper = AndroidShaper::new(LigatureBridge);
+    let mut glyphs = |text: &str, level, features| {
+        let request = ShapeRequest {
+            paragraph: text,
+            shared: None,
+            context: 0..text.len(),
+            target: 0..text.len(),
+            font: FontId(0).at_size(16.),
+            features,
+            level: BidiLevel(level),
+            script: Script(0),
+            lang: Lang(0),
+        };
+        let style = FontStyle {
+            features,
+            ..Default::default()
+        };
+        shaper.fallback(text, &style, Lang(0));
+        let first = shaper.shape(&request).glyphs.len();
+        assert_eq!(shaper.shape(&request).glyphs.len(), first, "{text}");
+        first
+    };
+    for (features, office) in [(FeatureSetId(0), 4), (FeatureSetId::SPACED, 6)] {
+        assert_eq!(glyphs("office", 0, features), office);
+        assert_eq!(glyphs("سلام", 1, features), 3);
+    }
+}

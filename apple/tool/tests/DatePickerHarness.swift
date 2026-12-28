@@ -11,6 +11,11 @@ let local = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
 let year = ExactSceneFormControl(flags: 24, min: 19723, max: 20088)
 let leap = PickerValue(.day, text: "2024-02-29", bounds: year)
 precondition(leap.calendar.identifier == .gregorian && leap.calendar.timeZone == .current)
+precondition(leap.title == leap.chosen.formatted(date: .abbreviated, time: .omitted))
+let english = PickerValue(.day, text: "2024-02-29", bounds: year, locale: Locale(identifier: "en"))
+let arabic = PickerValue(.day, text: "2024-02-29", bounds: year, locale: Locale(identifier: "ar"))
+precondition(english.title?.contains("Feb") == true && arabic.title?.contains("فبراير") == true)
+precondition(english.chosen == arabic.chosen && arabic.chosen == leap.chosen)
 let instant = ISO8601DateFormatter().date(from: "2026-12-17T17:43:00Z")!
 precondition(leap.calendar.startOfDay(for: instant) == Calendar.current.startOfDay(for: instant))
 precondition(leap.valid && local.format(leap.chosen) == "2024-02-29")
@@ -20,10 +25,14 @@ for (value, expected) in [("2023-12-31", "2024-01-01"), ("2025-01-01", "2024-12-
   let day = PickerValue(.day, text: value, bounds: year)
   precondition(day.valid && local.format(day.chosen) == expected)
 }
-for value in ["2024-03-10", "2024-11-03", "2018-11-04", "1969-12-31", "2019-12-30"] {
+for value in [
+  "2026-03-08", "2026-04-02", "2024-03-10", "2024-11-03", "2018-11-04", "1969-12-31", "2019-12-30",
+] {
   let day = PickerValue(.day, text: value, bounds: nil)
   precondition(day.valid && local.format(day.chosen) == value)
   precondition(PickerValue.display(day.chosen, .day) == value)
+  let parts = day.calendar.dateComponents([.year, .month, .day], from: day.chosen)
+  precondition(day.selectedDay(parts) == value)
 }
 // In São Paulo the last allowed day started at 01:00.
 let limit = ExactSceneFormControl(flags: 16, min: 0, max: 17839)

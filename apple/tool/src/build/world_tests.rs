@@ -843,25 +843,34 @@ fn seeded_world_hooks_without_record_or_command_bridge_are_refused() {
 }
 
 #[test]
-fn only_declared_two_finger_worlds_select_the_contact_view_and_bridge() {
+fn only_declared_contact_worlds_select_the_view_and_bridge() {
     let worlds = BTreeMap::from([
         ("arena".into(), "game".into()),
         ("garden".into(), "game".into()),
     ]);
     for (names, expected) in [
         (serde_json::json!([]), Some(vec![])),
-        (serde_json::json!(["arena"]), Some(vec!["arena".into()])),
+        (
+            serde_json::json!(["arena"]),
+            Some(vec![String::from("arena")]),
+        ),
         (serde_json::json!(["unlisted"]), None),
         (serde_json::json!(["arena", "arena"]), None),
         (serde_json::json!("arena"), None),
         (serde_json::json!([1]), None),
     ] {
         let surfaces = contact_surfaces(
+            Path::new("."),
             &serde_json::json!({"apple":{"twoFingerWorlds":names}}),
             &worlds,
         )
         .ok();
-        assert_eq!(surfaces, expected);
+        assert_eq!(
+            surfaces
+                .as_ref()
+                .map(|m| m.keys().cloned().collect::<Vec<_>>()),
+            expected
+        );
         if let Some(surfaces) = surfaces {
             let selected = !surfaces.is_empty();
             let mut bridge = String::new();
@@ -877,14 +886,37 @@ fn only_declared_two_finger_worlds_select_the_contact_view_and_bridge() {
                 selected
             );
             let mut hooks = String::new();
-            emit_swift_hooks(&mut hooks, true, &canvas_selector(), &surfaces, false);
-            assert_eq!(hooks.contains("twoContactInput"), selected);
+            emit_swift_hooks(
+                &mut hooks,
+                true,
+                &canvas_selector(),
+                &surfaces.into_iter().collect::<Vec<_>>(),
+                false,
+            );
+            assert_eq!(hooks.contains("contactLimit"), selected);
             assert_eq!(hooks.contains("[97, 114, 101, 110, 97]"), selected);
         }
     }
-    assert!(contact_surfaces(&serde_json::json!({}), &worlds)
-        .unwrap()
-        .is_empty());
+    let mut manifest =
+        serde_json::json!({"apple":{"twoFingerWorlds":["arena"]},"multiTouchWorlds":["garden"]});
+    let contacts = contact_surfaces(Path::new("."), &manifest, &worlds).unwrap();
+    let mut hooks = String::new();
+    emit_swift_hooks(
+        &mut hooks,
+        true,
+        "",
+        &contacts.into_iter().collect::<Vec<_>>(),
+        false,
+    );
+    assert!(hooks.contains("UTF8.self): 2, "));
+    assert!(hooks.contains("UTF8.self): 16][surface] ?? 0"));
+    manifest["multiTouchWorlds"] = serde_json::json!(["arena"]);
+    assert!(contact_surfaces(Path::new("."), &manifest, &worlds).is_err());
+    assert!(
+        contact_surfaces(Path::new("."), &serde_json::json!({}), &worlds)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1147,4 +1179,36 @@ fn a_renamed_world_keeps_the_mount_in_the_release_export_list() {
         ]);
         assert_eq!(args, swift_args("-Xlinker", expected).collect::<Vec<_>>());
     }
+}
+
+#[test]
+fn archive_flags_follow_the_selected_manifest() {
+    let app = tempfile::tempdir().unwrap();
+    let shells = app.path().join(".shells");
+    fs::create_dir(&shells).unwrap();
+    fs::write(shells.join("app-source.sha256"), "none").unwrap();
+    let worlds = BTreeMap::from([("arena".into(), "game".into())]);
+    for (key, multi) in [
+        (serde_json::json!({"multiTouchWorlds":["arena"]}), true),
+        (
+            serde_json::json!({"apple":{"twoFingerWorlds":["arena"]}}),
+            false,
+        ),
+    ] {
+        let mut manifest = key;
+        manifest["app"] = serde_json::json!({"id":"org.example.game","name":"Game"});
+        manifest["worlds"] = serde_json::json!(worlds);
+        fs::write(shells.join("app.json"), manifest.to_string()).unwrap();
+        let (flags, header) =
+            archive_flags(app.path(), &worlds, "aarch64-apple-ios", false).unwrap();
+        assert!(header && flags.contains(&"--cfg=exact_game_two_contacts"));
+        assert_eq!(flags.contains(&"--cfg=exact_game_multi_touch"), multi);
+    }
+}
+
+#[test]
+fn desktop_world_rows_ignore_ios_contact_lists() {
+    let manifest = serde_json::json!({"worlds":{"arena":"game"},"apple":{"twoFingerWorlds":["arena"]},"multiTouchWorlds":["arena"]});
+    assert_eq!(worlds(&manifest).unwrap()["arena"], "game");
+    assert!(check_worlds(Path::new("."), &manifest).is_err());
 }

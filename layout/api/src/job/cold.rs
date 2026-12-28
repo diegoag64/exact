@@ -119,9 +119,11 @@ pub(crate) struct ColdObsSink {
     /// The layouts this pass put into the caches. What they rest on is in `records`.
     pub(crate) kept: Vec<(NodeKey, FragmentId)>,
     /// The layouts that measured a box which the same pass then laid out again, with their runs.
-    pub(crate) measured: Vec<(FragmentId, u64)>,
+    pub(crate) measured: Vec<MeasuredBy>,
     /// Whether the pass records the content height of a box that it laid out.
     pub(crate) any_measured: bool,
+    /// Whether the pass left a box to the general solver, which recorded at once.
+    pub(crate) hands_over: bool,
     pub(crate) pass_serial: u64,
     pub(crate) last_serial: u64,
     pub(crate) drained_questions: u32,
@@ -140,6 +142,7 @@ impl ColdObsSink {
         debug_assert!(self.kept.is_empty(), "the layouts of a run that waits");
         self.measured.clear();
         self.any_measured = false;
+        self.hands_over = false;
         self.pass_serial = pass_serial;
         self.last_serial = 0;
         // The numbers after `pass_serial` are given again.
@@ -276,25 +279,20 @@ impl<'a> ColdContext<'a> {
         if !keeps_content_width(tree, &self.state.arena, node) {
             return None;
         }
+        let solver = info.style.display.child_solver();
         let input = IntrinsicInput {
             writing: info.style.writing,
             env,
             percent_basis: [basis, None],
             epoch: info.epoch,
-            ..Default::default()
+            ..IntrinsicInput::new(HeightKnown::First)
         }
-        .normalize_for(
-            info.style.display.child_solver(),
-            info.deps,
-            info.hints,
-            info.style,
-            info.has_leaf,
-        );
+        .normalize_for(solver, info.deps, info.hints, info.style, info.has_leaf);
         observed
             .questions
             .iter()
             .find_map(|question| match question {
-                ObservedEntry::Intrinsic(_, held) => {
+                ObservedEntry::Intrinsic(by, held) if *by == solver => {
                     let mut asked = held.input();
                     asked.max_content_only = false;
                     (asked == input).then_some(held.sizes.max_content)
@@ -343,8 +341,10 @@ impl<'a> ColdContext<'a> {
         let found = memos.pages.get(&node);
         let refused =
             !self.answers_generally() && found.is_some_and(|f| holds(f.0) && f.1.is_none());
-        if let Some(container) = tree.parent(node).filter(|_| refused) {
-            self.note_misfit(container);
+        if refused {
+            if let Some(container) = tree.parent(node) {
+                self.note_misfit(container);
+            }
         }
         refused
     }
@@ -579,11 +579,13 @@ impl<'a> ColdContext<'a> {
     }
 
     /// Notes the layout that measured a child, which `run` of this pass made, before the child is
-    /// laid out again. The records of a resize join no runs.
+    /// laid out again. On a page without an edit the next resize records most of this again.
     #[inline]
     pub fn note_measured(&mut self, id: FragmentId, run: u64) {
-        if self.edits() {
-            self.work.cold_obs.measured.push((id, run));
+        if self.recording && (self.edits() || self.state.any_patched_descendant) {
+            let at_once = self.state.txn.recorded_at_once(id);
+            let by = (id, at_once.unwrap_or(run), at_once.is_some());
+            self.work.cold_obs.measured.push(by);
         }
     }
 
@@ -911,9 +913,10 @@ impl<'a> ColdContext<'a> {
     }
 
     /// Keeps for the next resizes that the fast path declines `node`, but not of the boxes
-    /// around it: they are still answered here, and only `node` is handed over.
+    /// around it: they are still answered here, and only `node` is handed over. Right after an
+    /// edit a box can decline for what the edit left, which the next resize no longer finds.
     fn note_known(&mut self, node: NodeKey, space: &ConstraintSpace) {
-        if self.known.is_some() {
+        if self.known.is_some() && !self.patches {
             let declined = self
                 .state
                 .declined
@@ -1086,7 +1089,7 @@ impl<T: LayoutTree> Asking<'_, T> {
         let given = matches!(&q.kind, QuestionKind::Layout(space) if space.fixed[1].is_some());
         let measured = (q.solver == Solver::Grid || given) && !work.stack.is_empty();
         let resizes = record_tx_cold && self.state.deferred.resizes;
-        let hands_over = whole || unbounded && !any_patched && resizes && !measured;
+        let hands_over = whole || unbounded && resizes && !measured;
         let settles = self.state.deferred.settling == Some(q.node);
         let prev_for_node = if record_tx_cold {
             self.state

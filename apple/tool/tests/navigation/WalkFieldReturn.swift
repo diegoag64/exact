@@ -438,6 +438,9 @@ extension FrameObserver {
       window.frame.size = CGSize(width: width, height: height)
       window.layoutIfNeeded()
     }
+    if let left = step["extra-left"].flatMap(Double.init), let scroll {
+      captureController(scroll)?.additionalSafeAreaInsets.left = left
+    }
     if let y = step["sheet-offset"].flatMap(Double.init),
       let sheet = h.modals.navigation.values.first,
       let port = sheet.topViewController?.contentScrollView(for: .top)
@@ -618,6 +621,14 @@ extension FrameObserver {
       })?.topViewController
     {
       reading.merge(verticalBar(page, opening: walk.isEmpty)) { _, new in new }
+      reading["verticalRTL"] = page.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+      if let row = h.views.first(where: { h.testIdentifier($0.key) == "vertical-bar-first" })?.value
+      {
+        reading["verticalRow"] = rect(row.convert(row.bounds, to: window))
+      }
+      if let bar = page.tabBarController?.tabBar, bar.window === window, !bar.isHidden {
+        reading["tabBarFrame"] = rect(bar.convert(bar.bounds, to: window))
+      }
     }
     if steps.first?["check-toolbar"] != nil,
       let nav = h.navigation.values.first(where: {

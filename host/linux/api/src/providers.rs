@@ -10,6 +10,13 @@ pub fn reminders(plan: &Plan) -> bool {
         .any(|m| provider_interface(plan.str(m.package)) == NOTIFICATIONS)
 }
 
+/// Whether the app calls the clipboard package or `copyText`.
+pub fn clipboard(plan: &Plan) -> bool {
+    let mut modules = plan.modules.iter();
+    exact_core_plan::clipboard_writer_required(plan)
+        || modules.any(|m| provider_interface(plan.str(m.package)) == clipboard::PACKAGE_ID)
+}
+
 pub fn describe(root: &Path, p: &Plan, dev: bool, input: [u8; 32]) -> Result<App, String> {
     Linked {
         input,
@@ -51,13 +58,31 @@ impl Linked {
     }
 }
 
-pub struct ReminderLinks {
+/// How a window with reminders or a collection links its services.
+pub struct WindowServices {
     pub features: &'static [&'static str],
     pub lock: &'static str,
+    /// What the app uses, for a refusal.
+    pub uses: &'static str,
 }
 
-impl ReminderLinks {
-    pub fn select(collection: bool, script: bool) -> Self {
+impl WindowServices {
+    /// A collection without reminders uses the clipboard.
+    pub fn select(reminders: bool, collection: bool, script: bool) -> Self {
+        if !reminders {
+            let (features, lock): (&[_], _) = match script {
+                false => (&["commands", "origin"], "commands-origin-Provider.lock"),
+                true => (
+                    &["commands", "script", "origin"],
+                    "script-origin-Provider.lock",
+                ),
+            };
+            return Self {
+                features,
+                lock,
+                uses: "the clipboard in an app with a collection",
+            };
+        }
         let (features, lock): (&[_], _) = match (collection, script) {
             (false, false) => (&["notifications"], "Provider.lock"),
             (true, false) => (&["notifications", "origin"], "origin-Provider.lock"),
@@ -67,14 +92,19 @@ impl ReminderLinks {
                 "script-origin-Provider.lock",
             ),
         };
-        Self { features, lock }
+        Self {
+            features,
+            lock,
+            uses: "scheduleLocal, cancelLocal or setAppBadge",
+        }
     }
 
     pub fn for_app(app: &App, plan: &Plan) -> Option<Self> {
         let Some(Payload::Providers(data)) = &app.payload else {
             return None;
         };
-        reminders(plan).then(|| Self::select(data.collection.is_some(), data.module.is_some()))
+        let (reminds, collection) = (reminders(plan), data.collection.is_some());
+        (reminds || collection).then(|| Self::select(reminds, collection, data.module.is_some()))
     }
 
     // The script feature compiles command support even for windows that never attach it.
@@ -87,7 +117,7 @@ impl ReminderLinks {
             let mut modules = plan.modules.iter();
             modules.any(|m| other(provider_interface(plan.str(m.package))))
         };
-        let omit = if exact_core_plan::clipboard_writer_required(plan) {
+        let omit = if reminders(plan) && exact_core_plan::clipboard_writer_required(plan) {
             "copyText and clipboard writes"
         } else if reads_page(plan) {
             "exactPage"
@@ -97,18 +127,16 @@ impl ReminderLinks {
             && (presenter::commands(plan).open_window || origin::commands(plan))
         {
             "commands such as openWindow, checkbox, select, title and aria-keyshortcuts"
+        } else if presenter::commands(plan).open_window {
+            "openWindow"
         } else if !plan.views.is_empty()
             || uses(&|package| !matches!(package, NOTIFICATIONS | clipboard::PACKAGE_ID))
         {
             "other native modules and views"
-        } else if self.features.len() > 1 && uses(&|package| package == clipboard::PACKAGE_ID) {
-            "any clipboard call but writeText from an app with collections or app.ts"
         } else {
             return Ok(());
         };
-        Err(format!(
-            "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit {omit}."
-        ))
+        Err(format!("To use {} on Linux, omit {omit}.", self.uses))
     }
 }
 
@@ -162,8 +190,10 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         );
     }
     if data.collection.is_some() || data.module.is_some() {
-        if data.collection.is_some() && !reminders(plan) {
-            return Err("Use only local reminders with Linux collections.".into());
+        if data.collection.is_some() && !reminders(plan) && !clipboard(plan) {
+            return Err(
+                "Use only local reminders and the clipboard with Linux collections.".into(),
+            );
         }
         #[cfg(not(feature = "script"))]
         if data.module.is_some() {
@@ -173,6 +203,8 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         if let Some(module) = &data.module {
             if data.collection.is_some() {
                 script::verify(plan, module, &[])?;
+            } else if app.images.remote() || !plan.fetches.is_empty() {
+                return Err("To use app.ts beside the clipboard or native modules on Linux, omit network requests and remote images.".into());
             } else {
                 script::validate(app, plan, module, &[])?;
             }

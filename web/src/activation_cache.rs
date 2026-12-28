@@ -30,7 +30,7 @@ pub(crate) struct ActivationInput {
     tx_constant_derives_hash: [u8; 32],
     mounted_shadows: BTreeSet<usize>,
     inline_ground: Option<u32>,
-    flags: [bool; 22],
+    flags: [bool; 23],
     /// What the page and earlier pages selected. The output holds the same flags after the
     /// script, so a page takes it only when it starts from the same ones.
     script_flags: ScriptFlags<bool>,
@@ -229,6 +229,7 @@ impl ActivationCache {
             flags: [
                 census.pattern_cover,
                 plan.facts.variable_address,
+                plan.facts.late_popovers,
                 census.defer_cover,
                 census.defer_route_links,
                 census.test_hooks,

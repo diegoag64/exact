@@ -211,6 +211,39 @@ impl Host {
 }
 
 #[test]
+fn the_image_snapshot_exports_the_shelf_margin() {
+    unsafe extern "C" {
+        fn exact_images_snapshot_scroll_clip(
+            raw: *const c_void,
+            node: u32,
+        ) -> *const scene::ScrollClip;
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    scroll height=120 overflow-x="scroll" overflow-y="hidden" -exact-scroll-clip-margin=8:
+      image "symbol:star" alt="" width=500 height=120
+"#,
+    )
+    .unwrap();
+    let mut engine = engine_for(&plan.encode()).unwrap();
+    engine.open("/").unwrap();
+    let mut images = ImageScene::new(SESSION).unwrap();
+    let revision = images.take(&mut engine).unwrap().unwrap();
+    let mut held = snapshot::Held::default();
+    held.scene.apply(&revision).unwrap();
+    let node = held.scene.tables().roots[0];
+    let raw = std::ptr::from_ref(&held).cast();
+    unsafe {
+        let row = exact_images_snapshot_scroll_clip(raw, node)
+            .as_ref()
+            .unwrap();
+        assert_eq!((row.node, row.x, row.y), (node, 0., 8.));
+        assert!(exact_images_snapshot_scroll_clip(raw, u32::MAX).is_null());
+    }
+}
+
+#[test]
 fn safe_area_changes_reuse_the_core_projection_for_images() {
     for rows in [8, 512] {
         let source = format!(
@@ -648,7 +681,17 @@ fn scroll_resolves_after_an_earlier_queued_press() {
     eprintln!("queued-input seed refused: {cause}");
 }
 
-fn queued_input<const SEED: u8>(earlier: usize, later: usize) -> Result<(), &'static str> {
+/// How a broken companion hands its waiting press to the engine.
+#[derive(Clone, Copy, PartialEq)]
+enum Handover {
+    InOrder,
+    /// It posts the press again behind the later inputs.
+    Reposted,
+    /// It runs the press and leaves a copy in the queue.
+    Copied,
+}
+
+fn queued_input(earlier: usize, later: usize, handover: Handover) -> Result<(), &'static str> {
     let mut host = Host::new();
     let removed = host.target("second");
     let press = host.target("remove");
@@ -672,9 +715,17 @@ fn queued_input<const SEED: u8>(earlier: usize, later: usize) -> Result<(), &'st
     for _ in 0..later {
         post(&mut host);
     }
-    if !host.seeded_report::<SEED>(removed) {
-        return Err("a full engine queue refused the earlier companion press");
+    if handover != Handover::InOrder {
+        let session = host.session();
+        let event = session.pending[earlier].input().event().clone();
+        if handover == Handover::Reposted {
+            session.pending.remove(earlier);
+        }
+        if session.base.engine().unwrap().post(event) != Verdict::Queued {
+            return Err("a full engine queue refused the earlier companion press");
+        }
     }
+    assert!(host.report(removed));
     let turns = host.turns();
     if turns[before..turns.len() - 1]
         .iter()
@@ -701,34 +752,21 @@ fn queued_input<const SEED: u8>(earlier: usize, later: usize) -> Result<(), &'st
 
 #[test]
 fn companion_press_precedes_later_engine_inputs_even_at_capacity() {
-    for (later, seeded_failure) in [
-        (
-            2,
-            "later engine inputs overtook the companion press or were lost",
-        ),
-        (
-            16,
-            "a full engine queue refused the earlier companion press",
-        ),
-    ] {
+    const OVERTOOK: &str = "later engine inputs overtook the companion press or were lost";
+    const REFUSED: &str = "a full engine queue refused the earlier companion press";
+    for (later, seeded_failure) in [(2, OVERTOOK), (16, REFUSED)] {
         let start = std::time::Instant::now();
-        queued_input::<0>(0, later).unwrap();
-        queued_input::<0>(1, later).unwrap();
+        queued_input(0, later, Handover::InOrder).unwrap();
+        queued_input(1, later, Handover::InOrder).unwrap();
         eprintln!(
             "queue: {later} later inputs, {} and {} total recorded turns, {:?}",
             later + 2,
             later + 3,
             start.elapsed()
         );
-        let cause = queued_input::<POP_THEN_POST>(0, later).unwrap_err();
-        assert_eq!(cause, seeded_failure);
-        eprintln!("pop-then-post seed refused: {cause}");
-        let cause = queued_input::<DUPLICATE_INPUT>(0, later).unwrap_err();
-        assert_eq!(
-            cause,
-            "later engine inputs overtook the companion press or were lost"
-        );
-        eprintln!("extra-transfer seed refused: {cause}");
+        for handover in [Handover::Reposted, Handover::Copied] {
+            assert_eq!(queued_input(0, later, handover), Err(seeded_failure));
+        }
     }
 }
 
@@ -750,20 +788,18 @@ fn companion_edit_refuses_a_full_engine_queue_at_post() {
     .unwrap();
     let seed = check_full_queue(|host, target, text| {
         let session = host.session();
-        let queued = session.base.engine().unwrap().engine.take_posted_events();
+        let shown = session.shown.unwrap();
+        let engine = &mut session.base.engine().unwrap().engine;
+        while let Some(input) = engine.park_input() {
+            session.pending.push_back(Pending::Engine(input));
+        }
+        let text = std::str::from_utf8(text).unwrap().into();
+        let node = target.node;
+        assert_eq!(engine.post(Event::Text { node, text }), Verdict::Queued);
+        let input = engine.park_input().unwrap();
         session
             .pending
-            .extend(queued.into_iter().map(Pending::Engine));
-        session.pending.push_back(Pending::Shown(
-            session.shown.unwrap(),
-            target,
-            Event::Text {
-                node: target.node,
-                text: std::str::from_utf8(text).unwrap().into(),
-            },
-            #[cfg(exact_native)]
-            false,
-        ));
+            .push_back(Pending::Shown(shown, target, input));
         true
     });
     assert_eq!(seed, Err("the companion accepted an edit at capacity"));

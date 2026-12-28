@@ -178,12 +178,19 @@ impl Parsed {
         let mut ascii = None;
         let mut url = match parser().parse(input) {
             Err(url::ParseError::IdnaError) => {
-                let (scheme, rest) = input.split_once("//").ok_or(url::ParseError::IdnaError)?;
+                // The parser ignores tabs and newlines, and a special scheme
+                // takes any number of slashes before its authority.
+                let mut escaped = input.trim_matches(|c: char| c <= ' ').to_owned();
+                escaped.retain(|c| !matches!(c, '\t' | '\n' | '\r'));
+                let rest = match escaped.split_once(':') {
+                    Some((_, rest)) if !escaped.starts_with(['/', '\\']) => rest,
+                    _ => &escaped,
+                };
+                let rest = rest.trim_start_matches(['/', '\\']);
                 let authority = rest.split(['/', '?', '#', '\\']).next().unwrap();
                 let host = authority.rsplit('@').next().unwrap();
                 let name = ascii_domain(host).ok_or(url::ParseError::IdnaError)?;
-                let start = scheme.len() + 2 + authority.len() - host.len();
-                let mut escaped = input.to_owned();
+                let start = escaped.len() - rest.len() + authority.len() - host.len();
                 escaped.replace_range(start..start + name.len(), &name.replace("xn--", "xn__"));
                 let url = parser().parse(&escaped)?;
                 ascii = Some(name);

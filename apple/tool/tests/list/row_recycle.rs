@@ -754,6 +754,7 @@ fn run_suite(
                 "retained entered = true",
             ),
             ("field", "row-recycle-field", &field, "", "", ""),
+            ("pins", "row-recycle-pins", &field, "", "", ""),
             (
                 "field",
                 "row-recycle-seed-field-pair",

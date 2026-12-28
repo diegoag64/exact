@@ -48,22 +48,32 @@ pub(crate) fn check_box_in_text(expanded: &[Attr]) -> Result<(), LowerError> {
     Ok(())
 }
 
-pub(crate) fn check_tag(tag: &str, attrs: &[Attr]) -> Result<(), LowerError> {
+pub(crate) fn check_tag(tag: &str, attrs: &[Attr], host: Option<&str>) -> Result<(), LowerError> {
     if tag != "image" {
         #[cfg(test)]
         let hint = tests::lookup(tests::Caller::CheckTag, hint);
-        if let Some(a) = attrs
-            .iter()
-            .find(|a| hint(&a.name).is_some() || a.name == "-exact-safe-area-extend")
-        {
-            return err(
-                "lower-attr-tag",
-                format!(
-                    "`{}` belongs to `image`; put the attribute on an image",
-                    a.name
-                ),
-                a.span,
-            );
+        for a in attrs {
+            if a.name == "-exact-safe-area-extend" {
+                if !matches!(tag, "column" | "row" | "view") {
+                    return err(
+                        "lower-attr-tag",
+                        "Put `-exact-safe-area-extend` on an `image`, `column`, `row` or `view`.",
+                        a.span,
+                    );
+                }
+                if let Some(host) = host.filter(|h| !matches!(*h, "ios" | "macos")) {
+                    return err("lower-attr-tag", format!("`-exact-safe-area-extend` on a container requires iOS or macOS. Remove it on {host}."), a.span);
+                }
+            } else if hint(&a.name).is_some() {
+                return err(
+                    "lower-attr-tag",
+                    format!(
+                        "`{}` belongs to `image`. Put the attribute on an image.",
+                        a.name
+                    ),
+                    a.span,
+                );
+            }
         }
     }
     Ok(())

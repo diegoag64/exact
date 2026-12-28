@@ -22,7 +22,7 @@ private struct ButtonSubtitle: Hashable {
   let plain =
     1...2 ~= face.controlSize
     ? UIFont.systemFont(ofSize: 12)
-    : .preferredFont(forTextStyle: .footnote, compatibleWith: view.traitCollection)
+    : .preferredFont(forTextStyle: .footnote, compatibleWith: limitedTraits(view, id))
   #if TEXT_STYLES
     let styled = view.styledFont(node, plain)
   #else

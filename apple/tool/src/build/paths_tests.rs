@@ -35,6 +35,7 @@ fn a_reader_joins_only_a_build_that_uses_it_with_an_sdk_that_has_its_names() {
         ("fold/BarGuide", "27.2"),
         ("panes/ReservedRegions", "27.1"),
         ("panes/TabSidebar", "27.0"),
+        ("resource-usage/ResourceUsage", "27.0"),
         ("swift/ControllerBar", "27.1"),
         ("tool/tests/navigation/WalkBars", "27.1"),
     ] {

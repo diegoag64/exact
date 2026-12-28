@@ -1,6 +1,20 @@
 use super::*;
 
 impl Viewport {
+    pub(super) fn accept_for<C: Sources>(&self, message: &Message) -> Option<Input> {
+        let input = self.accept(message)?;
+        // The player samples a batch against one frame. A queued key outside
+        // that batch must not act on a new track or a new focus.
+        #[cfg(all(feature = "paired-arrows", feature = "shell"))]
+        if C::ROOT_HORIZONTAL
+            && matches!(input, Input::Stroke(..))
+            && message.version != self.targets.version.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        Some(input)
+    }
+
     pub(super) fn accept(&self, message: &Message) -> Option<Input> {
         if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
             return None;

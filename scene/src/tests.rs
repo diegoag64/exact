@@ -268,11 +268,20 @@ fn appkit_inherits_native_controls_and_adds_desktop_controls() {
     assert!(Role::Menuitem.presented(Host::Appkit) && Role::Menuitem.presented(Host::Uikit));
     assert!(Role::Toolbar.presented(Host::Appkit) && Role::Toolbar.presented(Host::Uikit));
     // Desktop landmarks and widgets AppKit presents and UIKit does not (Core-AAM 1.2's AX API).
-    for role in [Role::Navigation, Role::Complementary, Role::Tree] {
+    for role in [Role::Navigation, Role::Complementary] {
         assert!(role.presented(Host::Appkit) && !role.presented(Host::Uikit), "{role:?}");
     }
-    for role in [Role::Dialog, Role::Grid, Role::Listbox, Role::Log, Role::Search, Role::Searchbox]
-    {
+    for role in [
+        Role::Dialog,
+        Role::Grid,
+        Role::Gridcell,
+        Role::Tree,
+        Role::Treeitem,
+        Role::Listbox,
+        Role::Log,
+        Role::Search,
+        Role::Searchbox,
+    ] {
         assert!(role.presented(Host::Appkit) && role.presented(Host::Uikit), "{role:?}");
     }
     // Tiers match UIKit 1:1 (preventing Rust/Swift drift).
@@ -660,6 +669,18 @@ fn motion_exka_wire_codec_roundtrips_and_rejects_malformed_payloads() {
     trailing.push(0);
     assert!(decode_wire(&trailing).is_err());
     assert!(timeline.is_none());
+    let mut turn = valid_enter[0].clone();
+    turn.easing = WireEasing::Steps { count: 9, position: 1 };
+    let mut stepped = encode_wire(&[turn.clone()], &[]).unwrap();
+    assert_eq!(decode_wire(&stepped).unwrap().enter, [turn.clone()]);
+    // The step position follows the easing tag and the two-byte count.
+    assert_eq!(&stepped[36..40], &[7, 9, 0, 1]);
+    stepped[39] = 4;
+    assert!(decode_wire(&stepped).is_err());
+    for (count, position) in [(0, 1), (1, 2), (9, 4), (crate::motion::MAX_STEPS + 1, 0)] {
+        turn.easing = WireEasing::Steps { count, position };
+        assert!(encode_wire(&[turn.clone()], &[]).is_err());
+    }
     let mut scroll = valid_enter[0].clone();
     scroll.easing = WireEasing::PiecewiseLinear(vec![(0., 0.), (0.5, 0.8), (1., 1.)]);
     let entries = vec![scroll; crate::motion::MAX_ANIMS];
@@ -952,6 +973,11 @@ fn uikit_presents_search_and_widget_roles_as_these_containers_and_traits() {
     for (role, access) in [
         ("dialog", group),
         ("grid", group),
+        ("treegrid", "element: false, traits: [], container: .semanticGroup, named: false"),
+        ("tree", "element: false, traits: [], container: .list, named: false"),
+        ("treeitem", "element: true, traits: [], container: .none, named: false"),
+        ("gridcell", "element: true, traits: [], container: .none, named: false"),
+        ("option", "element: true, traits: [], container: .none, named: false"),
         ("log", group),
         ("listbox", "element: false, traits: [], container: .list, named: false"),
         ("search", "element: false, traits: [], container: .landmark, named: true"),

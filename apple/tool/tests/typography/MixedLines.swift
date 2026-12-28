@@ -168,6 +168,13 @@ extension MultilineLineHeightMain {
       ("one font", [GapRun(text: "H\nH", size: 32)]),
       ("an emoji", [GapRun(text: "H 🧩\nH", size: 32)]),
       ("an emoji in a run", [GapRun(text: "H 🧩\n", size: 32), GapRun(text: "H", size: 32)]),
+      (
+        "wrapped words",
+        [
+          GapRun(text: "H H H H H H ", size: 32), GapRun(text: "HH", size: 64),
+          GapRun(text: " H H H H H H", size: 32),
+        ]
+      ),
       ("a larger word", [GapRun(text: "H\n", size: 32), GapRun(text: "H", size: 64)]),
     ] {
       view.snapshot!.style = ExactSceneTextStyle()
@@ -177,8 +184,13 @@ extension MultilineLineHeightMain {
       view.font = font
       let label = textBoxType(view, 1, TypographyLabel.self).init() as! TypographyLabel
       let trimmed = textBoxLabel(view)
+      let worker = WorkerCoreTextMeasurer()
+      var reference: Data?
+      let full = gapMeasure(
+        runs, ExactSceneMeasureParagraph(whitespace: view.snapshot!.style.whitespace), width: 200)
       for (label, trim) in [
-        (label, SceneKernelTextBoxTrim.none), (trimmed, .trimboth), (trimmed, .none),
+        (label, SceneKernelTextBoxTrim.none), (trimmed, .trimstart), (trimmed, .trimend),
+        (trimmed, .none),
         (trimmed, .trimboth),
       ] {
         (label.font, label.textColor) = (font, .black)
@@ -194,13 +206,27 @@ extension MultilineLineHeightMain {
         check(
           abs(frame.height - fit.height) <= 1 / UIScreen.main.scale,
           "trimmed lines of \(name) in \(trim) measured \(frame.height), drew \(fit.height)")
-        if name != "a larger word", trim == .trimboth {
-          // Two lines of 37 points: from the top of the first "H" to the baseline of the last.
-          let line = normalLineHeight(font)!
-          check(
-            abs(box.height - Float(line + font.capHeight)) < 0.01,
-            "trimmed lines of \(name) measured \(box.height)")
+        label.bounds = CGRect(origin: .zero, size: frame.size)
+        let ink = UIGraphicsImageRenderer(size: frame.size).pngData { _ in
+          label.drawText(in: label.bounds)
         }
+        if let reference {
+          check(ink == reference, "trimmed lines of \(name) in \(trim) moved the ink")
+        } else {
+          reference = ink
+        }
+        let off = gapMeasure(runs, p, worker: true, width: 200, on: worker)
+        let sides = Self.box([font])
+        let top = trim == .trimstart || trim == .trimboth ? sides.above - font.capHeight : 0
+        let bottom = trim == .trimend || trim == .trimboth ? sides.below : 0
+        check(
+          abs(box.height - full.height + Float(top + bottom)) < 0.01
+            && abs(box.baseline - full.baseline + Float(top)) < 0.01
+            && abs(frame.height - CGFloat(full.height)) < 0.01,
+          "trimmed lines of \(name) in \(trim) changed internal lines \(box) from \(full)")
+        check(
+          off.height == box.height && off.baseline == box.baseline,
+          "worker trim of \(name) in \(trim) measured \(off) instead of \(box)")
       }
     }
     view.snapshot!.style = ExactSceneTextStyle()

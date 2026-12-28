@@ -1,40 +1,36 @@
-//! System glyphs for the surface thread. A top-down DIB gives the atlas one coverage per pixel.
+//! DirectWrite shapes each cluster. Direct2D paints its colour layers on transparent black.
 use exact_gpu_surface::{Bitmap, Font, Glyphs, Metrics, Pixels};
-use std::ptr::null_mut;
-use windows_sys::Win32::Graphics::Gdi::*;
+use windows::{
+    core::{w, Result, PCWSTR},
+    Win32::{
+        Graphics::{
+            Direct2D::{Common::*, *},
+            DirectWrite::*,
+            Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Imaging::*,
+        },
+        System::Com::*,
+    },
+};
+use windows_numerics::Vector2;
 
 pub(super) fn glyphs() -> Box<dyn Glyphs> {
-    // SAFETY: A private memory DC belongs to the surface's thread.
-    let dc = unsafe { CreateCompatibleDC(null_mut()) };
-    Box::new(System { dc, selected: None })
+    Box::new(System(Text::new().ok()))
 }
 
-struct System {
-    dc: HDC,
-    selected: Option<Face>,
+struct System(Option<Text>);
+struct Text {
+    write: IDWriteFactory,
+    draw: ID2D1Factory,
+    images: IWICImagingFactory,
+    // Drop the thread's COM references before leaving its apartment.
+    _apartment: Apartment,
 }
-
-struct Face {
-    name: String,
-    size: i32,
-    weight: u16,
-    italic: bool,
-    handle: HFONT,
-}
-
-impl Drop for System {
+struct Apartment;
+impl Drop for Apartment {
     fn drop(&mut self) {
-        if !self.dc.is_null() {
-            // SAFETY: Releasing the private DC deselects the last font before its drop.
-            unsafe { DeleteDC(self.dc) };
-        }
-    }
-}
-
-impl Drop for Face {
-    fn drop(&mut self) {
-        // SAFETY: Only a deselected font is dropped.
-        unsafe { DeleteObject(self.handle) };
+        // SAFETY: Only a successful initialization creates this thread-local guard.
+        unsafe { CoUninitialize() }
     }
 }
 
@@ -47,87 +43,138 @@ fn family(name: &str) -> &str {
     }
 }
 
-impl System {
-    fn select(&mut self, font: &Font<'_>) -> Option<TEXTMETRICW> {
-        if self.dc.is_null() {
-            return None;
-        }
-        let name = family(font.family);
-        let size = font.size.round().clamp(1., 1024.) as i32;
-        let same = self.selected.as_ref().is_some_and(|face| {
-            face.name == name
-                && face.size == size
-                && face.weight == font.weight
-                && face.italic == font.italic
-        });
-        // SAFETY: The name is terminated. The private DC keeps the font selected until
-        // the next successful selection or the surface's drop.
+impl Text {
+    fn new() -> Result<Self> {
+        // SAFETY: The surface thread owns the factories and the apartment guard.
         unsafe {
-            if !same {
-                let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
-                let handle = CreateFontW(
-                    -size,
-                    0,
-                    0,
-                    0,
-                    font.weight.into(),
-                    font.italic.into(),
-                    0,
-                    0,
-                    DEFAULT_CHARSET.into(),
-                    0,
-                    0,
-                    ANTIALIASED_QUALITY.into(),
-                    0,
-                    wide.as_ptr(),
-                );
-                if handle.is_null() {
-                    return None;
-                }
-                let next = Face {
-                    name: name.into(),
-                    size,
-                    weight: font.weight,
-                    italic: font.italic,
-                    handle,
-                };
-                if SelectObject(self.dc, handle).is_null() {
-                    return None;
-                }
-                self.selected = Some(next);
-            }
-            let mut metrics = TEXTMETRICW::default();
-            (GetTextMetricsW(self.dc, &mut metrics) != 0).then_some(metrics)
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let apartment = Apartment;
+            Ok(Self {
+                write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                draw: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                images: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
+                _apartment: apartment,
+            })
         }
     }
 
-    fn width(&self, text: &[u16]) -> Option<i32> {
-        let mut size = Default::default();
-        // SAFETY: The slice lives through the call, which writes one SIZE.
-        let ok = unsafe {
-            GetTextExtentPoint32W(
-                self.dc,
-                text.as_ptr(),
-                text.len().try_into().ok()?,
-                &mut size,
-            )
-        };
-        (ok != 0).then_some(size.cx)
+    fn layout(&self, cluster: &str, font: &Font<'_>) -> Result<(IDWriteTextLayout, Metrics)> {
+        let name: Vec<_> = family(font.family).encode_utf16().chain([0]).collect();
+        let text: Vec<_> = cluster.encode_utf16().collect();
+        // SAFETY: The terminated name and UTF-16 slice live through layout creation.
+        unsafe {
+            let format = self.write.CreateTextFormat(
+                PCWSTR(name.as_ptr()),
+                None,
+                DWRITE_FONT_WEIGHT(font.weight.into()),
+                if font.italic {
+                    DWRITE_FONT_STYLE_ITALIC
+                } else {
+                    DWRITE_FONT_STYLE_NORMAL
+                },
+                DWRITE_FONT_STRETCH_NORMAL,
+                font.size.clamp(1., 1024.),
+                w!(""),
+            )?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let layout = self.write.CreateTextLayout(&text, &format, 4096., 4096.)?;
+            let mut lines = [DWRITE_LINE_METRICS::default()];
+            layout.GetLineMetrics(Some(&mut lines), &mut 0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            let ascent = lines[0].baseline;
+            Ok((
+                layout,
+                Metrics {
+                    advance: m.widthIncludingTrailingWhitespace,
+                    ascent,
+                    descent: lines[0].height - ascent,
+                },
+            ))
+        }
+    }
+
+    fn paint(&self, layout: IDWriteTextLayout, m: Metrics) -> Result<Bitmap> {
+        // SAFETY: The render target and brush belong to this thread. EndDraw finishes
+        // before CopyPixels writes the bounded, tightly packed rows.
+        unsafe {
+            let ink = layout.GetOverhangMetrics()?;
+            let left = (-ink.left).floor() as i32;
+            let y = (-ink.top).floor() as i32;
+            let w = ((4096. + ink.right).ceil() as i32 - left).max(0) as u32;
+            let h = ((4096. + ink.bottom).ceil() as i32 - y).max(0) as u32;
+            if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
+                return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+            }
+            let image = self.images.CreateBitmap(
+                w,
+                h,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnLoad,
+            )?;
+            let target = self.draw.CreateWicBitmapRenderTarget(
+                &image,
+                &D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.,
+                    dpiY: 96.,
+                    ..Default::default()
+                },
+            )?;
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let brush = target.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.,
+                    g: 1.,
+                    b: 1.,
+                    a: 1.,
+                },
+                None,
+            )?;
+            target.BeginDraw();
+            target.Clear(None);
+            target.DrawTextLayout(
+                Vector2 {
+                    X: -left as f32,
+                    Y: -y as f32,
+                },
+                &layout,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+            target.EndDraw(None, None)?;
+            let mut bytes = vec![0; (w * h * 4) as usize];
+            image.CopyPixels(std::ptr::null(), 4 * w, &mut bytes)?;
+            let pixels = if bytes.chunks_exact(4).any(|p| p[..3] != [p[3]; 3]) {
+                for pixel in bytes.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+                Pixels::Color(bytes)
+            } else {
+                Pixels::Alpha(bytes.into_iter().skip(3).step_by(4).collect())
+            };
+            Ok(Bitmap {
+                size: [w, h],
+                left,
+                top: m.ascent.round() as i32 - y,
+                pixels,
+            })
+        }
     }
 }
 
 impl Glyphs for System {
     fn metrics(&mut self, font: &Font<'_>) -> Metrics {
-        let measured = self.select(font).and_then(|metrics| {
-            Some(Metrics {
-                advance: self.width(&[48])? as f32,
-                ascent: metrics.tmAscent as f32,
-                descent: metrics.tmDescent as f32,
-            })
-        });
-        measured.unwrap_or_else(|| exact_gpu_surface::Boxes.metrics(font))
+        self.0
+            .as_ref()
+            .and_then(|t| t.layout("0", font).ok())
+            .map(|(_, m)| m)
+            .unwrap_or_else(|| exact_gpu_surface::Boxes.metrics(font))
     }
-
     fn rasterize(&mut self, cluster: &str, font: &Font<'_>) -> Option<Bitmap> {
         if cluster.trim().is_empty() {
             return Some(Bitmap {
@@ -137,71 +184,42 @@ impl Glyphs for System {
                 pixels: Pixels::Alpha(Vec::new()),
             });
         }
-        let metrics = self.select(font)?;
-        let text: Vec<_> = cluster.encode_utf16().collect();
-        let h = metrics.tmHeight;
-        let pad = h / 2;
-        let w = self.width(&text)?.checked_add(2 * pad)?;
-        if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
-            return None;
-        }
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = w;
-        info.bmiHeader.biHeight = -h;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        let mut bits = null_mut();
-        let dc = self.dc;
-        // SAFETY: The 32-bit rows have no padding. Flush before reading and release the
-        // bitmap only after copying the coverage and restoring the previous selection.
-        let pixels = unsafe {
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bitmap.is_null() {
-                return None;
-            }
-            bits.cast::<u32>().write_bytes(0, (w * h) as usize);
-            let old = SelectObject(dc, bitmap);
-            if old.is_null() {
-                DeleteObject(bitmap);
-                return None;
-            }
-            SetTextColor(dc, 0xffffff);
-            SetBkColor(dc, 0);
-            let drawn = TextOutW(dc, pad, 0, text.as_ptr(), text.len() as i32);
-            let flushed = GdiFlush();
-            let pixels = (drawn != 0 && flushed != 0).then(|| {
-                let rows = std::slice::from_raw_parts(bits.cast::<u32>(), (w * h) as usize);
-                rows.iter().map(|&p| p as u8).collect()
-            });
-            SelectObject(dc, old);
-            DeleteObject(bitmap);
-            pixels
-        }?;
-        Some(Bitmap {
-            size: [w as u32, h as u32],
-            left: -pad,
-            top: metrics.tmAscent,
-            pixels: Pixels::Alpha(pixels),
-        })
+        let text = self.0.as_ref()?;
+        let (layout, m) = text.layout(cluster, font).ok()?;
+        text.paint(layout, m).ok()
     }
 }
 
 #[test]
 fn a_missing_context_leaves_the_glyph_blank() {
-    let mut glyphs = System {
-        dc: null_mut(),
-        selected: None,
+    let mut provider = System(None);
+    let font = Font {
+        family: "serif",
+        weight: 400,
+        italic: false,
+        size: 16.,
     };
-    for name in ["serif", "ui-serif"] {
-        assert_eq!(family(name), "Georgia");
-        let font = Font {
-            family: name,
-            weight: 400,
-            italic: false,
-            size: 16.,
-        };
-        assert!(glyphs.metrics(&font).advance > 0.);
-        assert!(glyphs.rasterize("A", &font).is_none());
-    }
+    assert!(provider.metrics(&font).advance > 0.);
+    assert!(provider.rasterize("A", &font).is_none());
+}
+
+#[test]
+fn emoji_keeps_colour_and_text_takes_the_cell_ink() {
+    let mut provider = glyphs();
+    let font = Font {
+        family: "ui-monospace",
+        weight: 400,
+        italic: false,
+        size: 32.,
+    };
+    let Pixels::Color(rgba) = provider.rasterize("😀", &font).unwrap().pixels else {
+        panic!("expected colour emoji")
+    };
+    assert!(rgba.chunks_exact(4).any(|p| p[0] > p[2]));
+    assert!(rgba
+        .chunks_exact(4)
+        .all(|p| p[..3].iter().all(|&c| c <= p[3])));
+    assert!(
+        matches!(provider.rasterize("A", &font).unwrap().pixels, Pixels::Alpha(a) if a.iter().any(|&v| v != 0))
+    );
 }

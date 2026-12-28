@@ -79,7 +79,7 @@ internal fun testCanvasMotion() {
     for (policy in listOf(4, 7, 13, 22, 31, (20f.toBits() shl 1) or 31)) {
         apply(3, touch = policy, tx = 1f)
         check(handle.motion?.policy == policy)
-        check(handle.motion?.touch == (policy and 3))
+        check(handle.motion?.closed == listOf(0, PAN_ALL, PAN_Y, PAN_X)[policy and 3])
         handle.renderDirty = false
         photo.renderDirty = false
         apply(3, touch = policy, tx = 1f)

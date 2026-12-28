@@ -43,6 +43,7 @@ fn only_bound_plans_link_the_reader_for_the_selected_session() {
             swift.contains("IOPMAssertionCreateWithName"),
             prefix.is_some()
         );
+        assert_eq!(swift.contains("class WindowVisibility"), prefix.is_some());
         if let Some(prefix) = prefix {
             assert!(
                 header.contains(&format!("bool {prefix}wakelock(")),
@@ -71,7 +72,8 @@ fn shared_archives_read_a_wake_lock_only_in_development() {
 #[test]
 fn session_view_samples_and_releases_at_each_wake_boundary() {
     let wake = include_str!("../swift/Wakelock.swift");
-    assert!(wake.contains("window.occlusionState.contains(.visible)"));
+    assert!(include_str!("../swift/DisplayVisibility.swift")
+        .contains("window.occlusionState.contains(.visible)"));
     assert!(wake.contains("combiner.apply(current: assertion != nil)"));
     let source = include_str!("../swift/SessionView.swift");
     for (method, hook) in [
@@ -98,6 +100,8 @@ fn visible_windows_share_one_display_assertion() {
         .args(["swiftc", "-parse-as-library", "-swift-version", "5"])
         .arg("-whole-module-optimization")
         .arg(root.join("../../apple/wakelock/WakeCombiner.swift"))
+        .arg(root.join("../../apple/wakelock/WindowVisibility.swift"))
+        .arg(root.join("swift/DisplayVisibility.swift"))
         .arg(root.join("swift/Wakelock.swift"))
         .arg(root.join("tests/WakelockWindow.swift"))
         .arg("-o")

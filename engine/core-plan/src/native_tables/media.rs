@@ -150,7 +150,10 @@ pub fn video_poster(plan: &Plan) -> bool {
 
 /// Whether the file of a video holds its own mask.
 pub fn stacked_video(plan: &Plan) -> bool {
-    crate::binds_property(plan, PropId::Alpha)
+    plan.nodes.iter().any(|node| {
+        node.node_type == crate::vocab::NodeType::Video as u8
+            && crate::sites::literal_text(plan, &node, PropId::Alpha) == Some("stacked")
+    })
 }
 
 pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {

@@ -104,7 +104,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         for issued in session.take_calls_to(exact_plan::COMMIT_TEXT_RANGE) {
             let capability = self.capability(issued.capability);
             if let Some(commit) = RangeCommit::new(capability.ticket(), &issued.call.args) {
-                self.window.range_commits.push(capability);
+                self.window
+                    .command_calls
+                    .push((exact_plan::COMMIT_TEXT_RANGE, capability));
                 let command = HostCommand::CommitRange(Box::new(commit));
                 self.window.pending_host_commands.push(command);
             }
@@ -122,16 +124,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(result) = result(answer) else {
             return Verdict::AppRefused;
         };
-        let waiting = &mut self.window.range_commits;
-        let Some(at) = waiting.iter().position(|c| c.ticket() == ticket) else {
-            return Verdict::Dropped;
-        };
-        let capability = waiting.swap_remove(at);
-        let now = self.prepare_input();
-        let reply = Reply::Called(Ok(result.to_bytes()));
-        let (verdict, changed) = self.land_reply(&capability, Some(reply), now, true);
-        writes.extend(changed);
-        verdict
+        self.finish_command_call(
+            exact_plan::COMMIT_TEXT_RANGE,
+            ticket,
+            Ok(result.to_bytes()),
+            writes,
+        )
     }
 }
 

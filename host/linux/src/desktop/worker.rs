@@ -49,6 +49,8 @@ pub(super) struct Control {
     pub region: Option<Box<regions::Packet>>,
     pub port: Option<Port>,
     pub sticky: Option<scroll::Sticky>,
+    /// It stays in place while the window's own content scrolls.
+    pub pinned: bool,
     pub material: Option<u32>,
     pub background: Option<exact_scene::Paint>,
     pub row: Option<lines::Row>,
@@ -140,7 +142,7 @@ pub(super) struct Frame {
     pub expedite: bool,
     /// The first frame asks GTK to track input even before a focus style mounts.
     pub watch_focus: bool,
-    /// An element of the app asks when it comes into view.
+    /// The app asks when an element comes into view, or what is under a point.
     pub observed: bool,
     #[cfg(feature = "providers")]
     pub view_commands: Vec<crate::providers::ViewCommand>,
@@ -148,6 +150,8 @@ pub(super) struct Frame {
     pub screen: account::Screen,
     #[cfg(feature = "commands")]
     pub commands: commands::Bindings,
+    #[cfg(feature = "commands")]
+    pub unshown: Vec<forms::files::Unshown>,
     #[cfg(feature = "commands")]
     pub epoch: u64,
     /// Such a frame carries nothing else.
@@ -189,6 +193,8 @@ pub(super) struct Frame {
     pub parts: HashMap<u32, exact_core_engine::ReorderPart>,
     /// The nodes in closed disclosures, each with the button that opens it.
     pub folded: HashMap<u32, u32>,
+    /// The elements around a box with an exit that have left the scene.
+    pub lost: Vec<motion::Element>,
     pub details: details::Details,
     pub blur: Option<crate::host::Editor>,
     pub aim: Vec<(u32, crate::host::Aimed)>,
@@ -313,7 +319,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         let mut displayed = paint::Palette::default();
         let mut last_positions = None;
         let mut watch = intersect::Watch::default();
-        let mut page = [0.; 2];
+        let mut around_exits = std::collections::HashSet::new();
         let mut drawn_lines = None;
         let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
@@ -444,7 +450,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             }
             // What shows is known once the display has the last frame.
             if receipt.id > 0 && pending.is_none() && !host.stale() {
-                watch.report(host, visits.active, page)?;
+                watch.report(host, visits.active, seen.page)?;
             }
             // A busy clock can dirty every frame before its receipt arrives.
             // Give a waiting input one turn before staging the next frame.
@@ -606,7 +612,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         drawings.insert(row.node, vector::Graphic::symbol(record, tint, size));
                     }
                 }
-                let outcomes = cache.outcomes(scene, rows, &drawings);
+                let outcomes = cache.outcomes(scene, rows, &drawings, symbol_size);
                 #[cfg(feature = "tray")]
                 let status = icons.read(
                     statuses,
@@ -678,8 +684,16 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     };
                 #[cfg(feature = "transfers")]
                 transfers.remember_lifts(&controls);
+                let mut lost = Vec::new();
                 if MOTION {
                     receipt.deliveries = host.deliveries();
+                    let gone = |&(node, generation): &motion::Element| {
+                        let item = scene.item(node);
+                        item.is_none_or(|item| item.node.generation != generation)
+                    };
+                    lost.extend(around_exits.extract_if(gone));
+                    let motions = controls.iter().filter_map(|c| c.motion.as_ref());
+                    around_exits.extend(motions.filter_map(|m| m.around()));
                 }
                 receipt.id += 1;
                 *serial = receipt.id;
@@ -691,7 +705,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     }
                 }
                 let (background, next) = next_ground(&shown, &staged.frame, &surface, fills);
-                let frame = Frame {
+                #[cfg_attr(not(feature = "commands"), allow(unused_mut))]
+                let mut frame = Frame {
                     #[cfg(feature = "origin")]
                     refusal: None,
                     #[cfg(feature = "signed-live")]
@@ -703,11 +718,13 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     expedite: receipt.id == 1 || activation,
                     watch_focus: shown.is_none()
                         && exact_core_plan::focus_looks(surface.engine.plan()),
-                    observed,
+                    observed: observed || surface.engine.reads_points(),
                     #[cfg(feature = "commands")]
                     epoch,
                     #[cfg(feature = "commands")]
                     ranges: None,
+                    #[cfg(feature = "commands")]
+                    unshown: Vec::new(),
                     #[cfg(feature = "tray")]
                     status,
                     #[cfg(feature = "tray")]
@@ -728,6 +745,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     drawn: Vec::new(),
                     parts,
                     folded: disclosure::folded(scene),
+                    lost,
                     details,
                     url: surface.engine.url(),
                     visits: [visits.page, active],
@@ -753,6 +771,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "providers")]
                     view_commands: host.view_commands(),
                 };
+                #[cfg(feature = "commands")]
+                {
+                    let (surface, aim) = (host.surface(), &mut frame.aim);
+                    frame.unshown = pickers.follow_unshown(&surface, active, aim, &frame.controls);
+                }
                 if frames.unbounded_send(Ok(frame)).is_err() {
                     return Ok(());
                 }
@@ -892,12 +915,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     }
                     continue;
                 }
-                action @ (Action::Appearance(_) | Action::Screen(_)) => {
+                action @ (Action::Appearance(_) | Action::Screen(_) | Action::Page(_)) => {
                     seen.hear(&action);
-                    continue;
-                }
-                Action::Page(at) => {
-                    page = at;
                     continue;
                 }
                 Action::Presented(id) => {
@@ -941,6 +960,15 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                         }
                         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                         (Some(Action::CanvasSize(old)), Action::CanvasSize(next)) => *old = *next,
+                        #[cfg(feature = "commands")]
+                        (Some(Action::Contact(a, prev)), Action::Contact(b, next))
+                            if a == b && prev.joins(next) =>
+                        {
+                            let [x, y] = prev.moved;
+                            **prev = **next;
+                            prev.moved[0] += x;
+                            prev.moved[1] += y;
+                        }
                         (Some(Action::Size(w, h)), Action::Size(x, y)) => {
                             (*w, *h) = (*x, *y);
                         }
@@ -992,7 +1020,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
             };
             #[cfg(feature = "commands")]
             if let Action::Files(job) = action {
-                if shown(job.target) == Some(Kind::File)
+                let unshown = live(job.target) && pickers.unshown(&surface, job.target);
+                if (unshown || shown(job.target) == Some(Kind::File))
                     && pickers.current(job.target, &job.field)
                     && surface.engine.picker(job.target.node).as_ref() == Some(&job.field)
                 {
@@ -1090,12 +1119,14 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                 }
                 #[cfg(feature = "commands")]
                 Action::Contact(t, contact)
-                    if shown(*t) == Some(Kind::Range)
-                        // A press also ends on a slider that is disabled or covered by now.
-                        || contact.edge != exact_engine_api::ContactEdge::Down
-                            && surface.view.snapshot.item(t.node).is_some_and(|i| {
-                                i.node.generation == t.generation
-                            }) => {}
+                    if surface.view.snapshot.item(t.node).is_some_and(|i| {
+                        // A press also ends on an element that is disabled or covered by now.
+                        // A dialog has a later visit than its page.
+                        contact.edge.ends()
+                            && t.visit >= visits.page
+                            && i.node.generation == t.generation
+                            || live(*t) && i.node.flags & flag::DISABLED == 0
+                    }) => {}
                 #[cfg(feature = "commands")]
                 Action::Pick(t, picker, text) => {
                     changed = true;

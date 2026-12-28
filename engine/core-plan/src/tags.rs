@@ -241,7 +241,7 @@ pub fn fixed_boundary(p: &Plan, n: &NodesRow) -> bool {
 }
 
 #[cfg(not(exact_core_no_std))]
-pub(super) fn contains_fixed(p: &Plan, n: &NodesRow) -> bool {
+pub fn contains_fixed(p: &Plan, n: &NodesRow) -> bool {
     fixed_boundary(p, n)
         || node_bindings(p, n).any(|b| {
             if b.is_style(StyleId::Perspective) {

@@ -594,6 +594,66 @@
    "absent": true,
    "inherited": false
   },
+  "justify_content=\"safe start\"": {
+   "generated": "justify-content:safe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"safe end\"": {
+   "generated": "justify-content:safe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"safe flex-start\"": {
+   "generated": "justify-content:safe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"safe flex-end\"": {
+   "generated": "justify-content:safe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"safe center\"": {
+   "generated": "justify-content:safe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"unsafe start\"": {
+   "generated": "justify-content:unsafe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"unsafe end\"": {
+   "generated": "justify-content:unsafe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"unsafe flex-start\"": {
+   "generated": "justify-content:unsafe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"unsafe flex-end\"": {
+   "generated": "justify-content:unsafe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "justify_content=\"unsafe center\"": {
+   "generated": "justify-content:unsafe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
   "align_items=\"flex-start\"": {
    "generated": "align-items:flex-start;position:relative;display:flex;",
    "same": true,
@@ -658,6 +718,66 @@
    "generated": "position:relative;display:flex;",
    "same": true,
    "absent": true,
+   "inherited": false
+  },
+  "align_items=\"safe start\"": {
+   "generated": "align-items:safe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"safe end\"": {
+   "generated": "align-items:safe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"safe flex-start\"": {
+   "generated": "align-items:safe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"safe flex-end\"": {
+   "generated": "align-items:safe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"safe center\"": {
+   "generated": "align-items:safe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"unsafe start\"": {
+   "generated": "align-items:unsafe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"unsafe end\"": {
+   "generated": "align-items:unsafe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"unsafe flex-start\"": {
+   "generated": "align-items:unsafe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"unsafe flex-end\"": {
+   "generated": "align-items:unsafe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_items=\"unsafe center\"": {
+   "generated": "align-items:unsafe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
    "inherited": false
   },
   "align_self=\"auto\"": {
@@ -726,6 +846,66 @@
    "absent": true,
    "inherited": false
   },
+  "align_self=\"safe start\"": {
+   "generated": "align-self:safe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"safe end\"": {
+   "generated": "align-self:safe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"safe flex-start\"": {
+   "generated": "align-self:safe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"safe flex-end\"": {
+   "generated": "align-self:safe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"safe center\"": {
+   "generated": "align-self:safe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"unsafe start\"": {
+   "generated": "align-self:unsafe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"unsafe end\"": {
+   "generated": "align-self:unsafe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"unsafe flex-start\"": {
+   "generated": "align-self:unsafe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"unsafe flex-end\"": {
+   "generated": "align-self:unsafe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_self=\"unsafe center\"": {
+   "generated": "align-self:unsafe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
   "align_content=\"flex-start\"": {
    "generated": "align-content:flex-start;position:relative;display:flex;",
    "same": true,
@@ -790,6 +970,66 @@
    "generated": "position:relative;display:flex;",
    "same": true,
    "absent": true,
+   "inherited": false
+  },
+  "align_content=\"safe start\"": {
+   "generated": "align-content:safe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"safe end\"": {
+   "generated": "align-content:safe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"safe flex-start\"": {
+   "generated": "align-content:safe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"safe flex-end\"": {
+   "generated": "align-content:safe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"safe center\"": {
+   "generated": "align-content:safe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"unsafe start\"": {
+   "generated": "align-content:unsafe start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"unsafe end\"": {
+   "generated": "align-content:unsafe end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"unsafe flex-start\"": {
+   "generated": "align-content:unsafe flex-start;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"unsafe flex-end\"": {
+   "generated": "align-content:unsafe flex-end;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "align_content=\"unsafe center\"": {
+   "generated": "align-content:unsafe center;position:relative;display:flex;",
+   "same": true,
+   "absent": false,
    "inherited": false
   },
   "flex_grow=0": {
@@ -5964,6 +6204,12 @@
    "absent": false,
    "inherited": true
   },
+  "text_wrap_style=\"pretty\"": {
+   "generated": "position:relative;display:flex;text-wrap-style:pretty;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
   "text_wrap_style=<absent>": {
    "generated": "position:relative;display:flex;",
    "same": true,
@@ -7229,6 +7475,42 @@
    "same": true,
    "absent": true,
    "inherited": true
+  },
+  "text_decoration_color=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;text-decoration-color:#ff0000ff;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "text_decoration_color=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;text-decoration-color:#00800080;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "text_decoration_color=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;text-decoration-color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "text_decoration_color=\"transparent\"": {
+   "generated": "position:relative;display:flex;text-decoration-color:#00000000;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "text_decoration_color=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;text-decoration-color:currentcolor;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "text_decoration_color=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
   }
  }
 }

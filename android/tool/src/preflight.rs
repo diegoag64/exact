@@ -56,7 +56,8 @@ pub fn builder_java() -> Result<[(&'static str, std::ffi::OsString); 2]> {
 pub(crate) const NO_SURFACES: &str =
     "Android builds on Windows do not draw app surfaces yet. Build this app on macOS or Linux.";
 
-pub fn check_plain_app(app: &Path) -> Result<()> {
+/// What no Android build on Windows supports.
+pub(crate) fn check_contract_app(app: &Path) -> Result<()> {
     if app.join("app.ts").try_exists().map_err(|e| e.to_string())? {
         return Err("Windows Android builds do not support TypeScript.".into());
     }
@@ -67,8 +68,14 @@ pub fn check_plain_app(app: &Path) -> Result<()> {
     if !crate::surfaces::declared(&config)?.is_empty() {
         return Err(NO_SURFACES.into());
     }
-    if config.get("event_streams").is_some() {
-        return Err("Windows Android builds do not support event_streams.".into());
+    Ok(())
+}
+
+/// An app that a prepared Android host can serve.
+pub fn check_plain_app(app: &Path) -> Result<()> {
+    check_contract_app(app)?;
+    if (crate::hybrid_verify::app_config(app)?.get("event_streams")).is_some() {
+        return Err("An Android host pack has no reader for event_streams. Build the app with an Exact checkout and without --host-pack.".into());
     }
     Ok(())
 }

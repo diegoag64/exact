@@ -241,3 +241,156 @@ fn a_percentage_of_vertical_text_is_not_of_its_own_height() {
         ],
     );
 }
+
+/// Chromium's widths. The basis of vertical text decides how wide its row is, and not
+/// `width`, as with horizontal text.
+#[test]
+fn a_row_is_as_wide_as_the_basis_of_its_vertical_text() {
+    let none = LengthValue::Auto;
+    let cases = [
+        (30., 0., [none, none], [0., 1.], 16.),
+        (30., 20., [none, none], [0., 1.], 20.),
+        (30., 40., [none, none], [0., 1.], 30.),
+        (30., 20., [none, none], [1., 1.], 30.),
+        (30., 20., [none, none], [0., 0.], 20.),
+        (30., 40., [none, none], [0., 0.], 40.),
+        (10., 0., [none, none], [0., 1.], 10.),
+        (30., 0., [px(0.), none], [0., 1.], 0.),
+        (30., 0., [px(25.), none], [0., 1.], 25.),
+        (30., 20., [none, px(12.)], [0., 1.], 12.),
+    ];
+    for display in [Display::Flex, Display::Grid] {
+        for (width, basis, [min, max], [grow, shrink], expected) in cases {
+            let mut outer = style(display);
+            outer.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Start);
+            let mut s = style(Display::Block);
+            s.writing.mode = WritingMode::VerticalRl;
+            s.size[1] = px(width);
+            s.min_size[1] = min;
+            s.max_size[1] = max;
+            s.flex_basis = px(basis);
+            (s.flex_grow, s.flex_shrink) = (grow, shrink);
+            let root = node(outer, vec![node(style(Display::Flex), vec![text(s)])]);
+            for tree in [
+                solve(&root, u32::MAX),
+                solve(&root, 1),
+                solve_in_turn(&root),
+            ] {
+                let widths = boxes(&tree)[1..].iter().map(|b| b[2]).collect::<Vec<_>>();
+                assert_eq!(widths, [expected; 2], "{width} {basis} {min:?} {max:?}");
+            }
+        }
+    }
+}
+
+/// The boxes of Chromium, and of Firefox where no maximum is smaller than the height. A column
+/// shrinks an item to its content's minimum. Vertical text in it takes the item's height as room
+/// for its lines and as the basis of percentages for that minimum too.
+#[test]
+fn a_height_holds_vertical_text_while_its_minimum_is_measured() {
+    let start = |mut s: BoxStyle| {
+        s.align_items = AlignItems::FlexStart;
+        s
+    };
+    let block = style(Display::Block);
+    for of in [block, start(style(Display::Flex)), start(column())] {
+        for (max, padding, limit, [item, width, height]) in [
+            (None, 0., None, [120., 32., 120.]),
+            (None, 0., Some(0), [60., 80., 30.]),
+            (None, 0., Some(1), [60., 80., 30.]),
+            (None, 10., None, [130., 32., 120.]),
+            (None, 10., Some(0), [70., 80., 30.]),
+            (Some(90.), 0., None, [90., 48., 90.]),
+            (Some(90.), 0., Some(0), [45., 80., 22.5]),
+        ] {
+            let mut outer = column();
+            outer.max_size[1] = px(30.);
+            let mut s = of.clone();
+            s.size[1] = px(120.);
+            s.max_size[1] = max.map_or(LengthValue::Auto, px);
+            s.padding[0] = px(padding);
+            let half = LengthValue::Percent(0.5);
+            let words = vertical(|s| match limit {
+                Some(0) => s.max_size[0] = half,
+                Some(_) => s.size[0] = half,
+                None => {}
+            });
+            let boxes = [
+                [0., 0., 320., 30.],
+                [0., 0., 320., item],
+                [0., padding, width, height],
+            ];
+            let root = node(outer, vec![node(s, vec![words])]);
+            assert_boxes(root, &boxes);
+        }
+        // A percentage height holds no text for the minimum, so this item does not shrink.
+        let mut outer = column();
+        outer.size[1] = px(100.);
+        let mut s = of.clone();
+        s.size[1] = LengthValue::Percent(2.);
+        let words = vertical(|s| s.size[0] = LengthValue::Percent(0.5));
+        let boxes = [
+            [0., 0., 320., 100.],
+            [0., 0., 320., 200.],
+            [0., 0., 48., 100.],
+        ];
+        assert_boxes(node(outer, vec![node(s, vec![words])]), &boxes);
+    }
+}
+
+/// The rows of a grid of at most 80px shrink from the 200px of a line of vertical text to the
+/// maximum, also where the text is in an item, whose width then follows the height. The boxes are
+/// Chromium's.
+#[test]
+fn a_grid_at_its_maximum_wraps_vertical_text_in_its_items() {
+    for (display, width) in [
+        (Display::Block, 48.),
+        (Display::Flex, 48.),
+        (Display::Grid, 320.),
+    ] {
+        for in_column in [false, true] {
+            let mut item = style(display);
+            item.min_size[1] = px(60.);
+            let mut grid = style(Display::Grid);
+            grid.max_size[1] = px(80.);
+            let root = node(grid, vec![node(item, vec![vertical(|_| {})])]);
+            let boxes = [
+                [0., 0., 320., 80.],
+                [0., 0., 320., 80.],
+                [0., 0., width, 80.],
+            ];
+            if in_column {
+                let all = [&boxes[..1], &boxes].concat();
+                assert_boxes(node(column(), vec![root]), &all);
+            } else {
+                assert_boxes(root, &boxes);
+            }
+        }
+    }
+}
+
+/// It does so too where the rows are not higher than the maximum, if a percentage makes the item
+/// lower than its row. The boxes are Chromium's.
+#[test]
+fn a_percentage_height_wraps_vertical_text_below_a_maximum_height() {
+    let mut item = style(Display::Block);
+    item.size[1] = LengthValue::Percent(0.5);
+    let mut grid = style(Display::Grid);
+    grid.max_size[1] = px(300.);
+    grid.grid.columns = vec![GridTrackSize::Fr(1.), GridTrackSize::Auto].into();
+    let boxes = [
+        [0., 0., 320., 200.],
+        [0., 0., 320., 200.],
+        [0., 0., 272., 200.],
+        [272., 0., 48., 100.],
+        [0., 0., 48., 100.],
+    ];
+    let page = node(
+        grid,
+        vec![
+            node(style(Display::Block), vec![]),
+            node(item, vec![vertical(|_| {})]),
+        ],
+    );
+    assert_boxes(node(column(), vec![page]), &boxes);
+}

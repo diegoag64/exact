@@ -12,9 +12,9 @@ pub(super) fn refusals(
     if target == "web" {
         return Vec::new();
     }
-    if !matches!(target, "ios" | "macos" | "android" | "linux") {
+    if !matches!(target, "ios" | "macos" | "android" | "linux" | "windows") {
         let refusal = |row: &Backdrop| {
-            let message = format!("`{target}` cannot paint a dialog's `::backdrop` yet. Without the part, the dialog opens over the host's own dimming. Omit the part or target web, iOS, macOS, Android or Linux.");
+            let message = format!("`{target}` cannot paint a dialog's `::backdrop` yet. Without the part, the dialog opens over the host's own dimming. Omit the part or target web, iOS, macOS, Android, Linux or Windows.");
             (row.span, message)
         };
         return rows.first().map(refusal).into_iter().collect();
@@ -54,6 +54,7 @@ pub(super) fn notes(target: &str, rows: &BTreeSet<Backdrop>) -> BTreeSet<(Span, 
             "linux" if row.popover && row.blur.is_some() => (row.span, "Linux draws the colour of a `::backdrop` only when `showModal` opens the dialog. It does not dim a popover and does not blur the page."),
             "android" | "linux" if row.popover => (row.span, "Android and Linux do not dim the page behind a popover. They draw the `::backdrop` only when `showModal` opens the dialog."),
             "linux" => (row.blur?, "Linux draws the colour of a `::backdrop` and does not blur the page."),
+            "windows" => (row.blur?, "Windows draws the colour of a `::backdrop` and does not blur the page."),
             _ => return None,
         })
     };

@@ -90,8 +90,12 @@ pub(crate) const SHARE_ROWS: bool = HOST_TOOL || crate::host_facts::NATIVE_SHARE
 pub(crate) const FRAME_ROWS: bool = HOST_TOOL || cfg!(exact_android_frames);
 /// The dynamic host and an app with a command to its own document can open Find in it.
 pub(crate) const FIND_ROWS: bool = cfg!(any(not(exact_core_product), exact_document_commands));
+/// The dynamic host and an app that listens can hear that a document lost its process.
+pub(crate) const LOST_ROWS: bool = cfg!(any(not(exact_core_product), exact_reader_lost));
 pub(crate) const SEEK_ROWS: bool = HOST_TOOL || cfg!(exact_media_seek);
 pub(crate) const CAPTURE_ROWS: bool = HOST_TOOL || cfg!(exact_canvas_capture);
+pub(crate) const SHOW_ROWS: bool = HOST_TOOL || cfg!(exact_show_file);
+pub(crate) const PICKER_ROWS: bool = HOST_TOOL || cfg!(exact_show_picker);
 pub(crate) const MOTION_ROWS: bool = HOST_TOOL || cfg!(exact_motion_transaction);
 /// No native host answers `motion("id", then=action)` yet, so no host tool admits it.
 pub(crate) const MOTION_RESULTS: bool = cfg!(exact_motion_results);
@@ -104,6 +108,20 @@ pub(crate) const VIDEO_POLICY: bool = HOST_TOOL || cfg!(exact_video_policy);
 pub(crate) const POPOVER_SIDE: bool = HOST_TOOL || cfg!(exact_popover_side);
 pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
 pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
+pub(crate) const KEYBOARD_CONTEXT: bool =
+    cfg!(any(not(exact_core_product), exact_keyboard_context));
+pub(crate) const WINDOW_REQUESTS: bool = HOST_TOOL || cfg!(exact_window_requests);
+/// An app that asks nothing of its window carries no name of a request.
+#[cfg(all(exact_core_product, not(exact_window_requests)))]
+const _: () = {
+    use crate::vocab::PropId::{Screenbrightness, Screencapture};
+    let mut at = 0;
+    while at < crate::catalog::PROPS.len() {
+        let id = crate::catalog::PROPS[at].0;
+        assert!(id != Screencapture as u16 && id != Screenbrightness as u16);
+        at += 1;
+    }
+};
 pub(crate) const KEYBOARD_ACCESSORY: bool =
     cfg!(any(not(exact_core_product), exact_keyboard_accessory));
 /// Whether a field can turn off inline predictions and Writing Tools.
@@ -138,6 +156,9 @@ pub(crate) fn screen(host: crate::AdmissionHost, key: &str, mask: u32) -> Option
 
 /// Host-specific columns have a storage kind even when another host refuses the key.
 pub(crate) fn held_kind(prop: u16) -> Option<K> {
+    if WINDOW_REQUESTS && prop == crate::vocab::PropId::Screenbrightness as u16 {
+        return Some(K::Float);
+    }
     carried(prop).or_else(|| {
         ((FIELD_PAINT && prop == crate::vocab::PropId::Decorations as u16)
             || (INLINE_ATOMS && prop == crate::vocab::PropId::AtomFaces as u16)
@@ -145,8 +166,10 @@ pub(crate) fn held_kind(prop: u16) -> Option<K> {
                 && prop == crate::vocab::PropId::AudiovisualBackgroundPlaybackPolicy as u16)
             || (WAKE_ROWS && prop == crate::vocab::PropId::Wakelock as u16)
             || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16)
+            || (WINDOW_REQUESTS && prop == crate::vocab::PropId::Screencapture as u16)
             || (cfg!(any(not(exact_core_product), exact_mac_type_select))
                 && prop == crate::vocab::PropId::TypeSelect as u16)
+            || (KEYBOARD_CONTEXT && prop == crate::vocab::PropId::KeyboardContext as u16)
             || (KEYBOARD_ACCESSORY && prop == crate::vocab::PropId::KeyboardAccessory as u16)
             || (WRITING_SUGGESTIONS && prop == crate::vocab::PropId::WritingSuggestions as u16)
             || (WHEEL_ROWS && prop == crate::vocab::PropId::NavigationHistory as u16))
@@ -168,7 +191,12 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 
 /// Android shares growing textareas with the Apple hosts.
 /// Only the Apple hosts read property transitions.
-pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
+pub(crate) fn lookup_for(
+    key: &str,
+    uikit: bool,
+    host: crate::AdmissionHost,
+    windows_fields: bool,
+) -> Option<Lower> {
     let appkit = host == crate::AdmissionHost::AppKit;
     let apple = uikit || appkit;
     let canvas = host == crate::AdmissionHost::AndroidCanvas;
@@ -178,16 +206,18 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "prop.typeSelect" if appkit => {
             Some(Column(crate::vocab::PropId::TypeSelect as u16, K::Str))
         }
+        "prop.keyboardContext" if KEYBOARD_CONTEXT && host == crate::AdmissionHost::UIKit => {
+            Some(Column(crate::vocab::PropId::KeyboardContext as u16, K::Str))
+        }
         "prop.keyboardAccessory" if KEYBOARD_ACCESSORY && host == crate::AdmissionHost::UIKit => {
             Some(Column(
                 crate::vocab::PropId::KeyboardAccessory as u16,
                 K::Str,
             ))
         }
-        "prop.writingSuggestions" if WRITING_SUGGESTIONS && apple => Some(Column(
-            crate::vocab::PropId::WritingSuggestions as u16,
-            K::Str,
-        )),
+        "prop.writingSuggestions" if WRITING_SUGGESTIONS && (apple || windows_fields) => Some(
+            Column(crate::vocab::PropId::WritingSuggestions as u16, K::Str),
+        ),
         #[cfg(any(not(exact_core_product), exact_native))]
         "prop.audiovisualBackgroundPlaybackPolicy"
             if VIDEO_POLICY && (host == crate::AdmissionHost::UIKit || canvas) =>
@@ -202,14 +232,23 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
             crate::vocab::PropId::NavigationHistory as u16,
             K::Str,
         )),
-        "prop.decorations" if FIELD_PAINT && (canvas || host == crate::AdmissionHost::UIKit) => {
+        "prop.decorations" if FIELD_PAINT && apple_canvas => {
             Some(Column(crate::vocab::PropId::Decorations as u16, K::Str))
         }
         #[cfg(any(not(exact_core_product), exact_inline_atoms))]
         "prop.atomFaces" if INLINE_ATOMS && apple_canvas => {
             Some(Column(crate::vocab::PropId::AtomFaces as u16, K::Str))
         }
-        "prop.textAxis" if VERTICAL_INPUT && canvas => Some(Metadata),
+        #[cfg(any(not(exact_core_product), exact_window_requests))]
+        "prop.screencapture" if WINDOW_REQUESTS && canvas => {
+            Some(Column(crate::vocab::PropId::Screencapture as u16, K::Str))
+        }
+        #[cfg(any(not(exact_core_product), exact_window_requests))]
+        "prop.screenbrightness" if WINDOW_REQUESTS && canvas => Some(Column(
+            crate::vocab::PropId::Screenbrightness as u16,
+            K::Float,
+        )),
+        "prop.textAxis" if VERTICAL_INPUT && apple_canvas => Some(Metadata),
         "style.cursor" if appkit => Some(Paint(crate::vocab::StyleId::Cursor as u16)),
         "style.font_smoothing" if appkit => {
             Some(Paint(crate::vocab::StyleId::FontSmoothing as u16))
@@ -235,16 +274,24 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
             None
         }
         "command.showPopover" | "command.hidePopover" if !apple => None,
+        "style.symbol_effect" | "style.symbol_value" if !apple => None,
         "style.resize" if !apple => None,
         "style.overscroll_behavior_y" if !appkit => None,
-        "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"
+        "style.content_transition"
+        | "style.font_variant_caps"
+        | "style.symbol_variant"
+        | "style.allows_tightening"
             if !apple =>
         {
             None
         }
+        // The text of a Mac app does not follow a size of the reader, so no limit is reached there.
+        "style.max_text_size" if appkit => Some(Metadata),
+        "style.max_text_size" if !uikit => None,
+        "style.text_decoration_color" if apple => None,
         #[cfg(any(not(exact_core_product), exact_vector_clips, exact_vector_gradients))]
         "node.SvgDefs" if host != crate::AdmissionHost::UIKit => None,
-        #[cfg(any(not(exact_core_product), exact_vector_clips))]
+        #[cfg(any(not(exact_core_product), exact_vector_clips, exact_inset_clip))]
         "node.SvgClipPath" | "node.SvgMask" | "style.clip_path" | "style.svg_mask"
             if host != crate::AdmissionHost::UIKit =>
         {
@@ -264,13 +311,13 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "style.scroll_behavior" if !uikit => None,
         #[cfg(any(not(exact_core_product), exact_native))]
         "style.scroll_timeline_name" | "style.scroll_timeline_axis" if !uikit => None,
-        // The Android canvas follows a drag but no scroller.
+        // The Android canvas and the GTK window follow a drag but no scroller.
         #[cfg(any(not(exact_core_product), exact_native))]
         "style.animation_timeline"
         | "style.animation_range"
         | "style.timeline_scope"
         | "style.drag_timeline"
-            if !uikit && !canvas =>
+            if !uikit && !canvas && host != crate::AdmissionHost::Gtk =>
         {
             None
         }
@@ -320,6 +367,11 @@ pub(crate) fn style_name(id: u16) -> Option<&'static str> {
         .map(|(name, _)| name)
 }
 
+pub(crate) const SCROLL_PHASE: &str = "resource.exactGeometry.scroll.phase";
+pub(crate) const SIZE_CLASSES: &str = "resource.exactGeometry.sizeClasses";
+
+/// What an action asks of a point, which a host that shows the engine's own layout answers.
+pub const POINT_KEYS: [&str; 2] = ["stdlib.elementFromPoint", "stdlib.elementsFromPoint"];
 /// The rows that show in a list, which a host answers from its own scroll reports.
 pub(crate) const VISIBLE_KEYS: &str = "resource.exactGeometry.visibleKeys";
 
@@ -334,10 +386,15 @@ pub(crate) fn node(id: u8) -> Option<Lower> {
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
     if let Some(name) = key.strip_prefix("stdlib.") {
         return exact_plan::Stdlib::from_name(name)
-            // Only a host that reports scrollers and reads fields answers these two.
+            // Only a host that reports scrollers and reads fields answers these.
             .filter(|f| {
-                use exact_plan::Stdlib::{RangeFrame, ScrollMetrics};
-                !matches!(f, RangeFrame | ScrollMetrics) && exact_core_eval::calls::supports(*f)
+                use exact_plan::Stdlib::{
+                    ElementFromPoint, ElementsFromPoint, RangeFrame, ScrollMetrics,
+                };
+                !matches!(
+                    f,
+                    ElementFromPoint | ElementsFromPoint | RangeFrame | ScrollMetrics
+                ) && exact_core_eval::calls::supports(*f)
             })
             .map(|_| Literal);
     }

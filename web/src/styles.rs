@@ -593,7 +593,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressCursor => Behaviour(PRESS),
         S::PressHaptic => Print(Keyword),
         S::HoverEffect | S::ScrollEdgeEffect | S::ScrollEdgeEffectHidden | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment
-        | S::ControlSize | S::ControlCornerStyle | S::SymbolRendering | S::SymbolPalette | S::SymbolVariant | S::AllowsTightening | S::SymbolValue
+        | S::ControlSize | S::ControlCornerStyle | S::SymbolRendering | S::SymbolPalette | S::SymbolVariant | S::AllowsTightening | S::MaxTextSize | S::SymbolValue
         | S::SymbolEffect | S::Mode | S::SafeArea => Behaviour(NATIVE),
         S::HitSlopTop | S::HitSlopRight | S::HitSlopBottom | S::HitSlopLeft => Behaviour("a button's symmetric hit target extends through its ::before box"),
         S::Fill | S::Stroke | S::StopColor | S::FloodColor | S::LightingColor
@@ -610,7 +610,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::StrokeMiterlimit | S::FillOpacity | S::StrokeOpacity | S::StopOpacity | S::FloodOpacity
         | S::Opacity | S::Scale | S::Order | S::ColumnCount | S::Widows | S::Orphans
         | S::ZIndex => Print(Number),
-        S::CaretColor | S::TextStrokeColor | S::ColumnRuleColor => Print(Color),
+        S::CaretColor | S::TextStrokeColor | S::ColumnRuleColor | S::TextDecorationColor => Print(Color),
         S::FontStretch => Print(Percent),
         S::LineClamp => Print(Clamp),
         S::FontVariantLigatures => Print(Bits),
@@ -711,6 +711,13 @@ pub(crate) const STYLES: [(StyleId, &str, Printer); printed()] = {
 };
 
 pub(crate) fn unsupported(id: StyleId) -> String {
+    if id == StyleId::ContentTransition {
+        return "Omit -exact-content-transition on the web. Use font-variant-numeric=\"tabular-nums\" for a readout that updates in place.".into();
+    }
+    if id == StyleId::MaxTextSize {
+        return "Remove -exact-max-text-size on the web. Only iOS stops text from growing there."
+            .into();
+    }
     if matches!(id, StyleId::AllowsTightening | StyleId::SymbolVariant) {
         for (name, _, target) in STYLE_NAMES {
             if matches!(target, AttrTarget::Styles([row]) if *row == id) {
@@ -795,6 +802,11 @@ pub(crate) fn own_declaration(
     if id == StyleId::Fit && crate::text_fit::SCRIPT.selected(plan) {
         let limit = text.trim_start_matches("shrink ").trim_end_matches('%');
         css.push_str(&format!("--exact-text-fit:{limit};"));
+    }
+    if id == StyleId::FieldSizing && plan.facts.replies.fonts {
+        // A `div` that draws a `textarea` follows its text only through this (`live_replies::FONTS`).
+        let fit = if text == "content" { "none" } else { "initial" };
+        css.push_str(&format!("--exact-fit:{fit};"));
     }
     if id == StyleId::FontSmoothing {
         // On macOS Firefox calls WebKit's antialiased setting grayscale.

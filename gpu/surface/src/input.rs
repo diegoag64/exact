@@ -6,6 +6,8 @@ pub enum Input<'a> {
     Wheel(Wheel),
     Pinch(Pinch),
     Key(Key<'a>),
+    /// A software keyboard edits at the drawer's cursor.
+    Edit(&'a Edit),
     /// Whether the surface's window takes input now. Before a loss, a held pointer is cancelled
     /// and every held key is released.
     Focus(bool),
@@ -14,6 +16,22 @@ pub enum Input<'a> {
     Visibility(bool),
     /// The text of a `postMessage` to this surface.
     Message(&'a str),
+}
+
+/// The surface owns the document. Only the draft belongs to the input method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// Replace the draft. The marked range in it is half-open, in UTF-16 units.
+    Compose { text: String, marked: [u32; 2] },
+    /// Discard the draft and insert this text once. Empty cancels, and Enter commits "\n".
+    Commit(String),
+    /// Remove text on each side of the cursor or draft, in UTF-16 units unless
+    /// `code_points` asks for Unicode scalar values.
+    Delete {
+        before: u32,
+        after: u32,
+        code_points: bool,
+    },
 }
 
 /// A finger or the mouse. Two fingers that pinch cancel their contacts, and

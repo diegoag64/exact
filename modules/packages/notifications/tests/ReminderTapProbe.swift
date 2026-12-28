@@ -106,7 +106,14 @@ final class UNUserNotificationCenter: NSObject, @unchecked Sendable {
   private static let shared = UNUserNotificationCenter()
   static func current() -> UNUserNotificationCenter { shared }
   weak var delegate: (any UNUserNotificationCenterDelegate)?
-  func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { true }
+  struct Settings { let authorizationStatus: UNAuthorizationStatus }
+  nonisolated(unsafe) var status = UNAuthorizationStatus.notDetermined
+  nonisolated(unsafe) var prompts = 0
+  func notificationSettings() async -> Settings { Settings(authorizationStatus: status) }
+  func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
+    prompts += 1
+    return true
+  }
   func add(_ request: UNNotificationRequest) async throws {}
   func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {}
   func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {}

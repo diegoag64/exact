@@ -35,7 +35,8 @@ fn search_tab_help_distinguishes_placement_from_focus() {
     let help = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for detail in [
         "With no search field, iOS 26.5 sets the tab apart",
-        "iOS 27.0 and 27.2 group it with the other tabs",
+        "iOS 27 and later group it with the other tabs",
+        r#"`tabPlacement="separate"`"#,
         "`autofocus` only requests focus",
     ] {
         assert!(help.contains(detail), "missing {detail}: {text}");
@@ -56,6 +57,22 @@ fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
             ][..],
         ),
         (
+            "screencapture",
+            &[
+                "display: none",
+                "an empty `column` is enough",
+                "Only Android has it so far",
+            ][..],
+        ),
+        (
+            "screenbrightness",
+            &[
+                "The brightest displayed request wins",
+                "The person's own setting stays as it is",
+                "Only Android has it so far",
+            ][..],
+        ),
+        (
             "orientationlock",
             &[
                 "manifest's `orientation`",
@@ -69,7 +86,12 @@ fn screen_lock_help_reports_the_engine_admission_in_both_formats() {
         let note = doc["attribute"]["note"].as_str().unwrap_or_default();
         assert!(samples.iter().all(|s| note.contains(s)), "{doc}");
         assert!(text.contains(note), "{text}");
-        assert!(text.contains("\"none\""), "{text}");
+        // A brightness is a number alone.
+        assert_eq!(
+            text.contains("\"none\""),
+            name != "screenbrightness",
+            "{text}"
+        );
     }
 }
 

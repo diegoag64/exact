@@ -157,7 +157,9 @@ component App:
     let plain = run().unwrap();
     assert!(!plain.classification.entitlements.contains("applesignin"));
     let key = "com.apple.developer.healthkit";
+    let cloud = "com.apple.developer.private-cloud-compute";
     manifest["grants"] = serde_json::json!([
+        "device.private-cloud-compute",
         "device.health-read",
         "device.health-write",
         "device.health-background",
@@ -180,6 +182,7 @@ component App:
             true,
         ),
         ("device.photos-add", false),
+        ("device.private-cloud-compute", false),
     ] {
         fs::write(
             module.join("module.contract"),
@@ -203,6 +206,16 @@ component App:
             xml.contains(&format!("<key>{key}.background-delivery</key><true/>")),
             required.ends_with("background"),
             "{required}"
+        );
+        let requests_cloud = required == "device.private-cloud-compute";
+        assert_eq!(
+            xml.contains(&format!("<key>{cloud}</key><true/>")),
+            requests_cloud,
+            "{required}"
+        );
+        assert_eq!(
+            product["signing_inputs"]["entitlements"].get(cloud),
+            requests_cloud.then_some(&serde_json::Value::Bool(true))
         );
     }
     manifest["grants"] = serde_json::json!(["device.cloudkit iCloud.org.example.shared"]);
@@ -449,13 +462,14 @@ fn seeded_app_groups_reach_the_app_and_its_extensions() {
         json!(["group.*"]),
         json!([shared, shared]),
     ] {
-        write_hello_app(app.path(), manifest("ios", groups));
+        write_hello_app(app.path(), manifest("ios", groups.clone()));
         let error = contract::Manifest::read(app.path()).unwrap_err();
         assert!(error.contains("/host/ios/appGroups"), "{error}");
+        write_hello_app(app.path(), manifest("macos", groups));
+        let error = contract::Manifest::read(app.path()).unwrap_err();
+        assert!(error.contains("/host/macos/appGroups"), "{error}");
     }
-    for host in [
-        "android", "macos", "linux", "windows", "tvos", "watchos", "web",
-    ] {
+    for host in ["android", "linux", "windows", "tvos", "watchos", "web"] {
         write_hello_app(app.path(), manifest(host, json!([shared])));
         let error = contract::Manifest::read(app.path()).unwrap_err();
         assert!(
@@ -1120,4 +1134,59 @@ fn seeded_memory_switches_sign_only_the_device_app() {
             assert!(!bundle.plist(false).contains(&key));
         }
     }
+}
+
+#[test]
+fn apple_sign_in_uses_the_signed_identifier_only_when_called() {
+    use exact_module_schema::local::SIGN_IN;
+    let dir = TempDir::new().unwrap();
+    let app = dir.path();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/packages/sign-in/tests/apple");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.join("app.json")).unwrap()).unwrap();
+    let run = |manifest: &serde_json::Value, id: Option<&str>| {
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        let mut request = ClassifyRequest {
+            app_dir: app,
+            overrides: Default::default(),
+            sdk: SdkTarget::Device,
+            host_target: Target::MacArm64,
+            host_env: HostEnvironment::default(),
+            development_host: None,
+            keeps_secrets: false,
+        };
+        request.overrides.bundle_id = id;
+        classify(&request).map(|c| c.entitlements.contains("com.apple.developer.applesignin"))
+    };
+    let entry = app.join("app.contract");
+    let unused = format!(
+        r#"use {{ SignInCredential }} from "{SIGN_IN}"
+
+component App:
+  mutation cred as shape SignInCredential
+  view:
+    text "Hello"
+"#
+    );
+    fs::write(&entry, unused).unwrap();
+    assert!(!run(&json, None).unwrap());
+    fs::copy(fixture.join("app.contract"), &entry).unwrap();
+    assert!(run(&json, None).unwrap());
+    json["host"]["ios"]["bundleId"] = "org.example.store".into();
+    let mismatch = run(&json, None).unwrap_err().message;
+    assert!(
+        mismatch.contains("dev.example.preview") && mismatch.contains("org.example.store"),
+        "{mismatch}"
+    );
+    json["config"][SIGN_IN]["apple.clientId"] = "org.example.store".into();
+    assert!(run(&json, None).unwrap());
+    let dev = "org.example.dev";
+    let mismatch = run(&json, Some(dev)).unwrap_err().message;
+    assert!(
+        mismatch.contains("org.example.store") && mismatch.contains("org.example.dev"),
+        "{mismatch}"
+    );
+    json["config"][SIGN_IN]["apple.clientId"] = dev.into();
+    assert!(run(&json, Some(dev)).unwrap());
 }

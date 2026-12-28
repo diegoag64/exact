@@ -211,6 +211,11 @@ impl LayoutSeam {
             return None;
         }
         if parent != other.parent {
+            // A limit restyles what the box inherits, so its ancestors count too.
+            #[cfg(exact_text_limit)]
+            if other.style.get().text_limit() != 0 {
+                return None;
+            }
             let parent = self.rows.get(parent?)?;
             let previous = self.rows.get(other.parent?)?;
             if !parent.style.0.identical(&previous.style.0) {
@@ -287,6 +292,19 @@ impl TextSource {
             Some(HostText::Platform(_, Some(pixels))) => pixels.get(),
             _ => 1.,
         }
+    }
+
+    /// Horizontal allowance, fitted height and system font, in layout units.
+    #[cfg(exact_host_appkit)]
+    pub fn control_metrics(&self, kind: LayoutKind, size: u32) -> Option<[i32; 3]> {
+        let Some(HostText::Platform(host, ..)) = self.host.as_deref() else {
+            return None;
+        };
+        let [inset, height, font] = (host.0)(&points::TextRequest {
+            control: Some((kind, size)),
+            ..Default::default()
+        });
+        (height > 0. && font > 0.).then(|| [inset, height, font].map(|v| (v * 64.) as i32))
     }
 
     /// The session uses the built-in hostless grid.
@@ -1019,7 +1037,7 @@ impl Turn<'_> {
                     if on.is_top_layer() && !enable {
                         let row = s.layout.row(id)?;
                         if let Some(parent) = row.parent {
-                            driver.place_before(id, parent, s.layout.in_flow(row.next))?;
+                            driver.place_before(id, parent, s.layout.in_flow(row.next.get()))?;
                         }
                     }
                 }
@@ -1244,7 +1262,7 @@ impl Turn<'_> {
         self.stage(|s| {
             let r = s.layout.edit(id, &mut s.scratch.journal)?;
             r.site = site;
-            let last = r.parent.is_some() && r.next.is_none();
+            let last = r.parent.is_some() && r.next.get().is_none();
             r.site.last(&mut r.state, last)?;
             s.layout
                 .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)
@@ -1293,7 +1311,7 @@ impl Turn<'_> {
         let Some(parent) = row.parent else {
             return true;
         };
-        if row.prev.is_some() || row.next.is_some() {
+        if row.prev.get().is_some() || row.next.get().is_some() {
             return false;
         }
         self.session

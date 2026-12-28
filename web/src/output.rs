@@ -333,6 +333,17 @@ pub(crate) fn cache_session(
     }
 }
 
+/// The links that ask for the visible images of high priority before the markup arrives.
+pub(crate) fn image_preloads(page: &Page) -> String {
+    let link = |href| {
+        format!(
+            r#"<link rel="preload" as="image" href="{}" fetchpriority="high">"#,
+            escape(href)
+        )
+    };
+    page.hero_preloads.iter().map(|href| link(href)).collect()
+}
+
 pub(crate) fn open_document(
     title: &str,
     (lang, rtl): (&str, bool),
@@ -356,16 +367,7 @@ pub(crate) fn open_document(
     };
     let css = crate::sanitize::escape_inline_style(css);
     let preconnect = &page.request_head.preconnect;
-    let preloads: String = page
-        .hero_preloads
-        .iter()
-        .map(|href| {
-            format!(
-                r#"<link rel="preload" as="image" href="{}" fetchpriority="high">"#,
-                escape(href)
-            )
-        })
-        .collect();
+    let preloads = image_preloads(page);
     // Preserve comparison operators in the media prelude. Only raw-text
     // terminators need escaping in the generated size sheet.
     let sizes = if sizes.is_empty() || !page.media_styles {

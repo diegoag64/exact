@@ -129,6 +129,8 @@ mod component;
 mod dense;
 mod guard;
 mod holds;
+#[cfg(not(target_arch = "wasm32"))]
+mod lanes;
 mod lending;
 mod marks;
 mod page;

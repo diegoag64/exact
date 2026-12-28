@@ -261,6 +261,11 @@ impl Context {
         crate::monotonic_ns()
     }
 
+    /// The index of the queue's family.
+    pub fn family(&self) -> u32 {
+        self.family
+    }
+
     pub fn platform(&self) -> Option<SurfacePlatform> {
         self.instance.platform
     }

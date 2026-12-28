@@ -83,6 +83,37 @@ fn dump(more: &str) -> String {
 }
 
 #[test]
+fn offline_sources_must_be_local_even_when_they_are_conditional() {
+    let image = |expr: &str| {
+        let source = format!(
+            r#"component App:
+  state large = false
+  view:
+    image {expr} width=96 height=48 alt=""
+"#
+        );
+        contract::compile(&source).unwrap()
+    };
+    let local = image(r#"(large ? "assets/large.png" : "assets/small.png")"#);
+    check_offline(&local, None).unwrap();
+    let remote = image(r#"(large ? "https://cdn.invalid/large.png" : "assets/small.png")"#);
+    assert!(check_offline(&remote, None).unwrap_err().contains("image"));
+    let data = contract::compile(
+        r#"source feed() -> string:
+  url "https://cdn.invalid/feed"
+component App:
+  resource event = feed() as shape string else empty()
+  view:
+    text event
+"#,
+    )
+    .unwrap();
+    assert!(check_offline(&data, None).unwrap_err().contains("fetches"));
+    let error = check_offline(&local, Some(&module(&PLAIN))).unwrap_err();
+    assert!(error.contains("app.ts"), "{error}");
+}
+
+#[test]
 fn an_app_that_calls_nothing_in_its_script_keeps_plain_http_closed() {
     let module = module(&PLAIN);
     let folder = tempfile::tempdir().unwrap();
@@ -118,4 +149,75 @@ fn the_client_sends_plain_http_under_the_name_that_the_configuration_opens() {
     assert!(opened[0].has_tag_name("domain-config"));
     let names = opened[0].descendants().filter(|node| node.is_text());
     assert_eq!(names.map(|n| n.text().unwrap()).collect::<Vec<_>>(), [NAME]);
+}
+
+#[test]
+fn offline_atom_icons_follow_the_face_list() {
+    for (icon, allowed) in [
+        ("assets/icon.png", true),
+        ("https://cdn.invalid/icon.png", false),
+    ] {
+        let plan = contract::compile(&format!(r#"atom who link="who:"
+component App:
+  derive faces = [AtomFace(source="[A](who:1)", label="A", icon="{icon}", title="", color="", backgroundColor="", direction="", ariaLabel="")]
+  view:
+    text "[A](who:1)" markup="markdown" atoms="who" atomFaces=faces
+"#)).unwrap();
+        assert_eq!(check_offline(&plan, None).is_ok(), allowed, "{icon}");
+    }
+}
+
+#[test]
+fn offline_schemes_ignore_case() {
+    for (url, allowed) in [
+        ("DATA:image/png;base64,AAAA", true),
+        ("HTTPS://cdn.invalid/p.png", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    image \"{url}\" width=24 height=24 alt=\"\"\n"
+        ))
+        .unwrap();
+        assert_eq!(check_offline(&plan, None).is_ok(), allowed, "{url}");
+    }
+}
+
+#[test]
+fn offline_frame_navigation() {
+    let plan = contract::compile(
+        r#"component App:
+  action next:
+    navigate("tab", "https://example.com/next")
+  view:
+    column:
+      button "Next" press=next
+      iframe "data:text/html,hello" id="tab"
+"#,
+    )
+    .unwrap();
+    assert!(check_offline(&plan, None).unwrap_err().contains("navigate"));
+}
+
+#[test]
+fn offline_sources_need_bytecode() {
+    let plan = contract::compile(
+        "component App:\n  resource r = fetch() as shape string\n  view:\n    text r\n",
+    )
+    .unwrap();
+    assert!(check_offline(&plan, None).unwrap_err().contains("app.ibc"));
+    check_offline(&plan, Some(&module(&[]))).unwrap();
+}
+
+#[test]
+fn offline_checks_each_media_and_frame_address() {
+    for view in [
+        r#"video "https://cdn.invalid/clip.mp4""#,
+        r#"video "assets/clip.mp4" poster="https://cdn.invalid/frame.png""#,
+        r#"video "assets/clip.mp4" audiovisualBackgroundPlaybackPolicy="continuesIfPossible"
+      metadata=MediaMetadata(title="", artist="", album="", artwork="https://cdn.invalid/art.png")"#,
+        r#"audio "https://cdn.invalid/song.mp3""#,
+        r#"iframe "https://cdn.invalid/page""#,
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {view}\n")).unwrap();
+        assert!(check_offline(&plan, None).is_err(), "{view}");
+    }
 }

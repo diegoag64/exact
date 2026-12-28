@@ -155,7 +155,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Heightrelease => Disposition::Lowered(Lowered { dom: "heightrelease", inline: false, carried: Carried::Fixed(&["e.height", "e.velocity"]), attachment: Attachment::HeightDrag }),
         E::Transformgeometry => Disposition::Lowered(Lowered { dom: "transformgeometry", inline: false, carried: Carried::Fixed(TRANSFORM_GEOMETRY_ARGS), attachment: Attachment::Gesture }),
         E::Transformrelease => Disposition::Lowered(Lowered { dom: "transformrelease", inline: false, carried: Carried::Fixed(TRANSFORM_RELEASE_ARGS), attachment: Attachment::Gesture }),
-        E::Reorderdrop => Disposition::Lowered(Lowered { dom: "reorderdrop", inline: false, carried: Carried::Fixed(&["e.item", "e.before", "[e.from,e.to]"]), attachment: Attachment::Reorder }),
+        E::Reorderdrop => Disposition::Lowered(Lowered { dom: "reorderdrop", inline: false, carried: Carried::Fixed(&["e.item", "e.before", "[e.from,e.to,'move']"]), attachment: Attachment::Reorder }),
         E::Reachstart => Disposition::Lowered(Lowered { dom: "reachstart", inline: false, carried: Carried::None, attachment: Attachment::Edge }),
         E::Delete => Disposition::Refused("delete needs its own web delivery mechanism"),
         E::Reachend => Disposition::Lowered(Lowered { dom: "reachend", inline: false, carried: Carried::None, attachment: Attachment::Edge }),
@@ -233,9 +233,10 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Swipeleft => Disposition::Lowered(Lowered { dom: "swipeleft", inline: false, carried: Carried::None, attachment: Attachment::Gesture }),
         E::Compositionstart => Disposition::Lowered(Lowered { dom: "compositionstart", inline: false, carried: Carried::Composition, attachment: Attachment::Listener }),
         E::Compositionend => Disposition::Lowered(Lowered { dom: "compositionend", inline: false, carried: Carried::Composition, attachment: Attachment::Listener }),
+        E::ExactDetentChange => Disposition::Refused("Remove -exact-detent-change and use responsive layout or display the requested stop."),
         E::Accessibilityfocuschange => Disposition::Refused("The web does not expose screen reader focus to a page. Remove `accessibilityfocuschange` and keep the controls on screen."),
         E::Scrolldragstart => Disposition::Refused("The web does not send `scrolldragstart`. Use `scroll` for movement and `scrollend` when it stops. Only Android, standalone iOS apps and macOS report the start of a drag."),
-        E::Scrolldragend => Disposition::Refused("The web does not send `scrolldragend`. Use `scrollend` when movement stops, including momentum. Only Android and standalone iOS apps report release or cancellation."),
+        E::Scrolldragend => Disposition::Refused("The web does not send `scrolldragend`. Use `scrollend` when movement stops, including momentum. Only Android, standalone iOS apps and macOS report release or cancellation."),
         E::Detentrelease => Disposition::Lowered(Lowered { dom: "detentrelease", inline: false, carried: Carried::Fixed(&["e.target", "e.velocity"]), attachment: Attachment::Gesture }),
         E::Longpress => Disposition::Lowered(Lowered { dom: "longpress", inline: false, carried: Carried::None, attachment: Attachment::Gesture }),
     }
@@ -352,7 +353,10 @@ pub(crate) fn on_node(
     if matches!(kind, EventKind::Copy | EventKind::Cut) && html() {
         row.carried = Carried::Fixed(COPY_HTML_ARGS);
     }
-    if kind == EventKind::Error
+    if kind == EventKind::Error && exact_core_plan::takes_folder(plan, &node) {
+        row.attachment = Attachment::Listener;
+        row.carried = Carried::Fixed(&["e.message"]);
+    } else if kind == EventKind::Error
         && (exact_core_plan::file_input(plan, &node) || handles(plan, &node, EventKind::Drop))
     {
         return Err("the web copies no files for a file input or drop, so it reports no `error` for either. Remove `error` here and report a failed read where the app's web module reads the files".into());
@@ -499,7 +503,12 @@ pub(crate) fn parameters(
                 None => format!("const p{}={v};", authored + i),
             },
         )
-        .collect();
+        .collect::<String>();
+    let prefix = if exact_core_plan::relative_paths(plan) {
+        prefix.replace("f.duration??null", "f.duration??null,f.relativePath??''")
+    } else {
+        prefix
+    };
     Ok((prefix, String::new()))
 }
 
@@ -648,6 +657,7 @@ pub(crate) fn runtime_for_plan(
     early: String,
     press_keys: bool,
     fieldset: bool,
+    popover_toggles: bool,
     inert: Inert,
 ) -> String {
     runtime_for(
@@ -664,6 +674,7 @@ pub(crate) fn runtime_for_plan(
             press_keys,
             layout_pan: layout_pan(plan),
             inert,
+            popover_toggles,
             swipe_toggles: exact_core_plan::swipes::has_swipe_toggles(plan),
             pan_start: pan_start(plan),
             pan_switch: pan_switch(plan),
@@ -868,6 +879,11 @@ fn runtime_for(
             hooks.window_margin.1,
             hooks.exits,
         );
+        let edge = if hooks.window_across {
+            reach::across(&edge)
+        } else {
+            edge
+        };
         out = edge + &out;
         out.push_str("if(row.event[1]==='Edge'){");
         out.push_if(multi, "n._eventRun=row.press;");
@@ -1230,6 +1246,16 @@ fn runtime_for(
          n.addEventListener('ratechange',e=>{const next=(e._media??n).playbackRate;\
          rate??=e._media?1:initial;if(rate!==next){rate=next;run(e)}});return;}",
     );
+    // A declarative opener can run before the page script. After adoption, tell only
+    // the app. A queued toggle belongs to that opening until the next beforetoggle.
+    out.push_if(
+        hooks.popover_toggles,
+        "if(row.event[0]==='toggle'&&n.popover&&n.matches(':popover-open')){let initial=true;\
+         n.addEventListener('beforetoggle',()=>initial=false,{once:true});\
+         n.addEventListener('toggle',e=>{if(!initial)run(e)});\
+         queueMicrotask(()=>{if(initial&&n.matches(':popover-open'))\
+         run({target:n,oldState:'closed',newState:'open',stopPropagation(){}})});return;}",
+    );
     out.push_str("n.addEventListener(row.event[0],");
     // A short key handler stops propagation implicitly. A stopped key still
     // gets its default action unless the handler canceled it.
@@ -1297,9 +1323,19 @@ pub(crate) fn wire(
     early: String,
     press_keys: bool,
     fieldset: bool,
+    popover_toggles: bool,
     inert: Inert,
 ) -> Result<String, String> {
-    let helper = runtime_for_plan(plan, multi, true, early, press_keys, fieldset, inert);
+    let helper = runtime_for_plan(
+        plan,
+        multi,
+        true,
+        early,
+        press_keys,
+        fieldset,
+        popover_toggles,
+        inert,
+    );
     if helper.is_empty() {
         return Ok(runtime.into());
     }

@@ -51,7 +51,7 @@ fn library_manifest(mut manifest: Value, name: Option<&str>) -> Result<String, S
     }
     for target in list(&manifest["targets"]) {
         let name = &target["name"];
-        reject_if!(target["type"] != "regular" && target["type"] != "test" =>
+        reject_if!(!matches!(target["type"].as_str(), Some("regular" | "test" | "macro")) =>
             "target {name} has the type {}", target["type"]);
         for (key, what) in [
             ("resources", "resources"),
@@ -245,8 +245,12 @@ impl Graph {
             let root = root.canonicalize().map_err(|e| e.to_string())?;
             let folders = local_packages(&mut manifest, &root, lock)?;
             let name = name.filter(|_| folder == library);
-            Ok::<_, String>((library_manifest(manifest, name)?, folders))
+            let macros = manifest["targets"]
+                .as_array()
+                .is_some_and(|targets| targets.iter().any(|target| target["type"] == "macro"));
+            Ok::<_, String>((library_manifest(manifest, name)?, folders, macros))
         };
+        let mut has_macros = false;
         let mut digests = BTreeMap::new();
         let mut sources = Vec::new();
         let mut packages = vec![library.clone()];
@@ -256,8 +260,9 @@ impl Graph {
             }
             let root = app.join(&folder);
             let manifest = folder.join("Package.swift");
-            let (digest, folders) =
+            let (digest, folders, macros) =
                 inspect(app, &folder).map_err(|why| format!("{}: {why}", manifest.display()))?;
+            has_macros |= macros;
             packages.extend(folders);
             stage(&app.join(&manifest)).map_err(|e| e.to_string())?;
             let mut pending = vec![root.clone()];
@@ -293,11 +298,23 @@ impl Graph {
         // same packages before and after staging.
         for (folder, digest) in &digests {
             let moved = inspect(snapshot, folder).ok();
-            reject_if!(moved.map(|(moved, _)| moved).as_ref() != Some(digest) =>
+            reject_if!(moved.map(|(moved, _, _)| moved).as_ref() != Some(digest) =>
                 "{}/Package.swift depends on its location", folder.display());
         }
+        // A pinned dependency can supply a macro even when no local manifest declares one.
+        let host = if lock.is_file() || has_macros {
+            Some(
+                super::run(
+                    "xcrun",
+                    &strings(&["--sdk", "macosx", "swiftc", "-print-target-info"]),
+                )
+                .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
         *package = snapshot.join(library);
-        Ok(sha256(&digests))
+        Ok(sha256(&(digests, host)))
     }
 }
 

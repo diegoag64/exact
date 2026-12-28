@@ -11,7 +11,10 @@ fn hosts_that_ignore_a_language_refuse_it() {
         let built = contract::check_plan_target(&plan, host, Some(&map), path);
         let saved = contract::check_plan_target(&plan, host, None, path);
         let checked = session.check_target(path, Some(host), &mut Default::default());
-        if matches!(host, "web" | "ios" | "macos" | "android" | "linux") {
+        if matches!(
+            host,
+            "web" | "ios" | "macos" | "android" | "linux" | "windows"
+        ) {
             built.unwrap();
             saved.unwrap();
             checked.unwrap();
@@ -22,7 +25,7 @@ fn hosts_that_ignore_a_language_refuse_it() {
         for part in [
             host,
             "Remove `lang`",
-            "The web, iOS, macOS, Linux and Android",
+            "The web, iOS, macOS, Linux, Android and Windows",
         ] {
             assert!(refusal.message.contains(part), "{refusal}");
         }

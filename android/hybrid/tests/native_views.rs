@@ -976,6 +976,9 @@ class Tier2Host {
     fun render(canvas: android.graphics.Canvas, node: SceneNode, l: Float, t: Float, r: Float, b: Float) {}
     fun invalidate(id: Int) {}
 }
+internal const val PAGE_KEYFRAMES = false
+internal typealias PageParts = Any
+internal fun SceneState.readPageMotion(buf: java.nio.ByteBuffer) = Unit
 internal const val ROUTE_ZOOM = false
 internal fun SceneState.readRouteSources(buf: java.nio.ByteBuffer) = Unit
 internal const val GESTURE_TRANSFORMS = true
@@ -991,8 +994,15 @@ class GestureController : CanvasGestureState() {
     fun reorderAvailableActions(id: Int): Array<String>? = null
     fun performReorderAction(id: Int, kind: Int, target: Long): Boolean = false
 }
+internal const val APP_SURFACES = false
+internal const val SURFACE_KEYBOARD = false
+internal fun SurfaceCanvas.blurSurface(id: Int) {}
+internal typealias CanvasOwner = MotionOwner
+internal fun SceneState.isSurface(node: SceneNode) = false
 typealias SurfaceCanvas = android.view.View
 class ExactCanvasView(context: android.content.Context) : InterestCanvas(context) {
+    internal fun hasSurface(node: SceneNode) = false
+    internal fun describeSurface(node: SceneNode, info: android.view.accessibility.AccessibilityNodeInfo) {}
     override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
         info.isFocusable = true
@@ -1074,6 +1084,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/ExactPredictiveBackStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/SelectMenuStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/TextLanguageStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/TextLineInkStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ScrollClipStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/TextSelectionStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/TextGroupsStub.kt"))
@@ -1092,6 +1103,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/BorderPatternStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/BoxShadowStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ImageBlurStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ImageFadeStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/HitSlopStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/PressFeedbackStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/KeyframesStub.kt"))
@@ -1109,6 +1121,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/GestureTransform.kt"))
             .arg(root.join("app/src/main/java/exact/android/SceneOcclusion.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasTouchMath.kt"))
+            .arg(root.join("app/src/main/java/exact/android/CornerRadii.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactVideoHostStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/VideoAlphaStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/VideoPartStub.kt"))
@@ -1123,6 +1136,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/AtomsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/LineRoomStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/FieldDecorationsStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/MarkdownFieldStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactBackdropBlurStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/CanvasEffects.kt"))
             .arg(root.join("app/src/main/java/exact/android/LayoutMotionStub.kt"))
@@ -1142,8 +1156,10 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/ShortcutsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ExactWindowInsets.kt"))
             .arg(root.join("app/src/main/java/exact/android/DisplayCornerStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/ScreenTurnStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/PointersStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/WindowFont.kt"))
-            .arg(root.join("app/src/main/java/exact/android/LineRoomStub.kt"))
+            .arg(root.join("app/src/main/java/exact/android/CanonicalStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/ListRevealsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/RevealResultsStub.kt"))
             .arg(root.join("app/src/main/java/exact/android/PlacementStub.kt"))
@@ -1165,6 +1181,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("app/src/main/java/exact/android/nativeviews/NativeViewBackdrop.kt"))
             .arg(root.join("app/src/main/java/exact/android/nativeviews/OcclusionSyncCache.kt"))
             .arg(root.join("app/src/main/java/exact/android/nativeviews/ExactNativeViewHost.kt"))
+            .arg(root.join("app/src/main/java/exact/android/nativeviews/NativeAccessibility.kt"))
             .arg(root.join("app/src/main/java/exact/android/localcalls/ExactLocalCalls.kt"))
             .output()
             .expect("invoke kotlinc for prod sources");
@@ -1238,6 +1255,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
             .arg(root.join("tests/jvm/NativeStretchTest.kt"))
             .arg(root.join("tests/jvm/NativeHoleTest.kt"))
             .arg(root.join("tests/jvm/NamedGroupTest.kt"))
+            .arg(root.join("tests/jvm/ReturnFocusTest.kt"))
             .arg(root.join("tests/jvm/SvgNameTest.kt"))
             .arg(root.join("tests/jvm/ToggleStateTest.kt"))
             .arg(root.join("tests/jvm/ElementActionsTest.kt"))
@@ -1258,6 +1276,7 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
         std::fs::remove_file(prod_classes.join("exact/android/AtomsStubKt.class")).unwrap();
         std::fs::remove_file(prod_classes.join("exact/android/FieldDecorationsStubKt.class"))
             .unwrap();
+        std::fs::remove_file(prod_classes.join("exact/android/MarkdownFieldStubKt.class")).unwrap();
         // D8 keeps field reads even when every backdrop has a null gradient.
         let plan = jdk
             .command("javap")
@@ -1293,7 +1312,10 @@ class ExactCanvasView(context: android.content.Context) : InterestCanvas(context
         let calls = tools::diagnostic(&calls.stdout);
         assert!(calls.contains("Compiled from \"ExactNativeViewWire.kt\""));
         let removed = |class: &str| {
-            let build = include_str!("../build.sh");
+            let build = concat!(
+                include_str!("../build.sh"),
+                include_str!("../host-sources.sh")
+            );
             [" ", "/"]
                 .iter()
                 .any(|before| build.contains(&format!("{before}{class}.class")))

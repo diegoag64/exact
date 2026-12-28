@@ -122,7 +122,8 @@ pub fn needs_button_face(p: &Plan, active_style: impl Fn(&BindingsRow) -> bool) 
         if button(p, &node) {
             buttons[i] = true;
             if node_bindings(p, &node).any(|b| {
-                b.is_prop(PropId::ButtonStyle) && active_style(&b)
+                b.is_prop(PropId::Destructive)
+                    || b.is_prop(PropId::ButtonStyle) && active_style(&b)
                     || written_style(&b).is_some_and(|id| {
                         face_geometry(id)
                             || matches!(
@@ -329,7 +330,9 @@ pub(crate) fn control_sizing<const SELECT: u32>(p: &Plan, n: &NodesRow, b: &Bind
             && b.direct_text(p) == Some("-exact-grouped-switch-size");
     }
     SELECT & crate::PROPERTY_WORDS != 0
-        && button(p, n)
+        && (button(p, n)
+            || form_control(p, n) == Some(LayoutKind::Select)
+            || n.node_type == NodeType::TextInput as u8 && !color_input(p, n))
         && button_sizes(p, b, |_| {})
         && node_bindings(p, n).all(|style| measurable_style(p, &style))
 }

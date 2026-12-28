@@ -1,6 +1,6 @@
 //! Target-host plan-admission diagnostics with source ranges for native checks and builds.
 
-use exact_core_plan::AdmissionSite;
+use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
 use exact_op::Outcome;
 use exact_plan::Plan;
@@ -27,9 +27,86 @@ pub(super) fn read_entry(root: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+pub(super) fn android_queries(
+    ctx: &AdmissionContext<'_>,
+    request: &exact_op::Request,
+    pack: bool,
+    origin: bool,
+) -> Result<bool, String> {
+    if let Some((manifest, _)) = ctx.map.admitted_manifest() {
+        let standalone = !pack
+            && request.flags.get("export-host-pack") != Some(&true)
+            && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none()
+            && !(cfg!(windows) && request.verb == "build");
+        return exact_android_tool::queries::select(
+            ctx.map.compiled_app_root(),
+            manifest,
+            ctx.plan,
+            standalone,
+            origin,
+        )
+        .map(|queries| queries.is_some());
+    }
+    Ok(false)
+}
+
+pub(super) fn release_inputs(
+    ctx: &AdmissionContext<'_>,
+    origin: bool,
+    android_queries: bool,
+) -> Option<Diagnostic> {
+    let root = ctx.map.compiled_app_root();
+    let manifest = ctx.map.admitted_manifest().map(|(m, _)| m);
+    if ctx.host == "linux" {
+        return super::linux::release_manifest(root);
+    }
+    // admit_ios_collection already checks providers. Android checks a collection as an ordinary plan.
+    if origin || root.join("app.ts").is_file() || !exact_core_plan::has_app_sources(ctx.plan) {
+        return None;
+    }
+    let message = match ctx.host {
+        "ios" => {
+            if manifest
+                .is_some_and(|m| exact_apple_tool::build::queries::package(root, m).is_some())
+            {
+                return None;
+            }
+            let message =
+                exact_apple_tool::build::actor::check_module(ctx.plan, ctx.map, true).err()?;
+            if root.join("app.ibc").is_file() {
+                return Some(Diagnostic::new(ids::CHECK_FINDING, message));
+            }
+            message
+        }
+        "android" if !android_queries => {
+            // The APK stage gets app.ibc only from compiling app.ts.
+            let sources = exact_core_plan::app_sources(ctx.plan).join(", ");
+            format!("Android app sources require nonempty assets/app.ibc. Export {sources} from app.ts beside app.contract.")
+        }
+        _ => return None,
+    };
+    let names = exact_core_plan::app_source_names(ctx.plan).collect::<BTreeSet<_>>();
+    let sites = ctx
+        .plan
+        .sources
+        .iter()
+        .filter(|s| names.contains(ctx.plan.str(s.name)))
+        .map(|s| AdmissionSite::ModuleSource(s.name))
+        .collect();
+    Some(host_finding(
+        message,
+        None,
+        None,
+        mapped_ranges(ctx, &sites),
+    ))
+}
+
 /// Check grants before invoking the compiler so a refusal keeps its source
 /// range even on a machine without the TypeScript tools.
-pub(super) fn app_module(ctx: &AdmissionContext<'_>, verb: &str) -> Option<Diagnostic> {
+pub(super) fn app_module(
+    ctx: &AdmissionContext<'_>,
+    request: &exact_op::Request,
+) -> Option<Diagnostic> {
     if !matches!(ctx.host, "ios" | "android" | "preview")
         || !exact_core_plan::has_app_sources(ctx.plan)
     {
@@ -38,14 +115,6 @@ pub(super) fn app_module(ctx: &AdmissionContext<'_>, verb: &str) -> Option<Diagn
     let root = ctx.map.compiled_app_root();
     let entry = root.join("app.ts");
     if !entry.is_file() {
-        if ctx.host == "android" {
-            let (manifest, _) = ctx.map.admitted_manifest()?;
-            let package = exact_apple_tool::build::queries::package(root, manifest)?;
-            let sources = exact_core_plan::app_sources(ctx.plan).join(", ");
-            return Some(Diagnostic::new(ids::CHECK_FINDING, format!(
-                "Android cannot answer app sources from rust.module.package `{package}`. Export {sources} from app.ts or call Rust through a local module."
-            )).actual("rust.module.package"));
-        }
         return None;
     }
     let file = rel_display(ctx.cwd, &entry.to_string_lossy());
@@ -63,7 +132,7 @@ pub(super) fn app_module(ctx: &AdmissionContext<'_>, verb: &str) -> Option<Diagn
     }
     // `check_standalone` already requires the compiler for a data actor.
     if !matches!(ctx.host, "ios" | "android")
-        || verb != "check"
+        || request.verb != "check"
         || ctx
             .map
             .admitted_manifest()
@@ -78,7 +147,8 @@ pub(super) fn app_module(ctx: &AdmissionContext<'_>, verb: &str) -> Option<Diagn
         );
         return Some(Diagnostic::new(ids::CHECK_WARNING, message).actual(e.code()));
     }
-    let message = exact_apple_tool::build::actor::check(ctx.plan, ctx.map).err()?;
+    let release = request.flags.get("release") == Some(&true);
+    let message = exact_apple_tool::build::actor::check_module(ctx.plan, ctx.map, release).err()?;
     Some(Diagnostic::new(ids::CHECK_FINDING, message))
 }
 
@@ -111,9 +181,11 @@ pub(super) fn source_finding(host: &str, message: String) -> Outcome {
     ])
 }
 
-pub(super) const FIXED_REPAIR: &str = r#"`position="fixed"` is drawn on the web only. Pin the box with `position="absolute"` directly inside a viewport-sized root and put the scrolling content in a `scroll` beside it."#;
+pub(super) const FIXED_REPAIR: &str = r#"`position="fixed"` is drawn on the web and in Linux windows only. Pin the box with `position="absolute"` directly inside a viewport-sized root and put the scrolling content in a `scroll` beside it."#;
 
-pub(super) const FORMAT_REPAIR: &str = "Remove `format` here and edit the Markdown source directly, or keep formatting commands in an entry for the web, iOS or macOS.";
+const FORMAT_REPAIR: &str = "Remove `format` here and edit the Markdown source directly, or keep formatting commands in an entry for the web, iOS, macOS, Android or Linux.";
+
+const DROP_ACCEPT: &str = "value.prop.dropAccept";
 
 /// Only expand the link refusal the presenter actually returned. An earlier
 /// packaging error (for example an invalid app id) keeps its own diagnostic.
@@ -133,7 +205,7 @@ pub(super) fn linux_findings(
             linux::account::links(plan),
             linux::delivery::live_links(),
         ];
-        let Some((mut missing, sites)) = links.into_iter().find_map(|links| {
+        let Some((mut missing, mut sites)) = links.into_iter().find_map(|links| {
             let mut sites = Sites::new();
             let missing = links
                 .admit_with_sites(plan, |id, key| {
@@ -146,6 +218,21 @@ pub(super) fn linux_findings(
         }) else {
             return false;
         };
+        if let Some(drops) = sites.get_mut(DROP_ACCEPT) {
+            // Admission names the `drop` handler, and the repair is for the attribute beside it.
+            *drops = std::mem::take(drops)
+                .into_iter()
+                .map(|site| {
+                    let AdmissionSite::Handler(node, _) = site else {
+                        return site;
+                    };
+                    let mut bindings = plan.node(node).bindings.iter();
+                    bindings
+                        .find(|&id| plan.binding(id).is_prop(exact_schema::PropId::DropAccept))
+                        .map_or(site, |id| AdmissionSite::NodeBinding(node, id))
+                })
+                .collect();
+        }
         if has_video {
             // The player and its picture-in-picture controls have one repair.
             let controls = missing
@@ -167,6 +254,9 @@ pub(super) fn linux_findings(
                 }
                 if key == "command.hideWindow" {
                     return Some(format!("{} {}", remove(), linux::HIDE_REPAIR));
+                }
+                if key == DROP_ACCEPT {
+                    return Some(linux::DROP_REPAIR.into());
                 }
                 binding_repair(key).is_none().then(remove)
             },
@@ -278,16 +368,17 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "handlers.event.compositionstart" => exact_core_link::COMPOSITION_START_REPAIR,
         "command.requestFullscreen.window" | "command.exitFullscreen" => "Remove this call from this entry. Only the web, macOS, Linux and Windows can show a whole page or window full screen.",
         "handlers.event.toggle" => "Remove `toggle` here. On a row with `delete=`, only iOS, Android and macOS report it, and on a `scroll` with `SwipeActions` iOS, macOS and the web. For a popover, change your state in the action that shows or hides it.",
+        "handlers.event.-exact-detent-change" => "Only iOS reports the selected sheet stop. Remove -exact-detent-change and display the requested stop.",
         "handlers.event.accessibilityfocuschange" => "Only iOS reports accessibility focus. Remove `accessibilityfocuschange` and keep the controls on screen.",
         "handlers.event.truncationchange" => "Remove `truncationchange` here and always offer the full text. The web, iOS, macOS and Android tell whether a text is cut.",
         "handlers.event.compositionend" => "Use submit on a single-line input.",
         "handlers.event.scrolldragstart" => "Use `scroll` for movement and `scrollend` when it stops. Only Android, standalone iOS apps and macOS report the start of a drag.",
-        "handlers.event.scrolldragend" => "Use `scrollend` when movement stops, including momentum. Only Android and standalone iOS apps report release or cancellation.",
-        "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup" => "This host does not report it yet. The web, iOS, macOS, Windows and Android do. Here use `press` for a tap or `longpress` for a hold.",
-        "handlers.event.scrollsnapchange" => "Only the web and Android report which element a scroller came to rest on. Here, keep the offset that `scroll` reports and work out the element from the width of a card and the gap in `scrollend`.",
+        "handlers.event.scrolldragend" => "Use `scrollend` when movement stops, including momentum. Only Android, standalone iOS apps and macOS report release or cancellation.",
+        "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup" => "This host does not report it yet. The web, iOS, macOS, Android, Linux and Windows do. Here use `press` for a tap or `longpress` for a hold.",
+        "handlers.event.scrollsnapchange" => "The web, standalone iOS apps, macOS and Android report which element a scroller came to rest on. Here, keep the offset that `scroll` reports and work out the element from the width of a card and the gap in `scrollend`.",
         "handlers.event.pinch" | "handlers.event.pinchrelease" => "Only the web and Android report a pinch. Here, put buttons beside it that run the same action.",
         "resource.exactGeometry.visibleKeys" => "Only the web and Android report which rows of a list show. On iOS and macOS, put `intersect` on each row and keep the keys whose last entry had `isIntersecting`. On Linux, `scroll` on the list reports the first row as `firstVisibleKey`.",
-        "stdlib.elementFromPoint" | "stdlib.elementsFromPoint" => "Only the web answers what is under a point. Put the handler on each element that can be under it, or compare the point with `frame(id)`.",
+        "stdlib.elementFromPoint" | "stdlib.elementsFromPoint" => "Only the web, Android and Linux answer what is under a point. Put the handler on each element that can be under it, or compare the point with `frame(id)`.",
         "command.format" => FORMAT_REPAIR,
         "command.motion" => exact_core_link::MOTION_REPAIR,
         "command.motion.then" => exact_core_link::MOTION_THEN_REPAIR,
@@ -295,8 +386,13 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "command.openFind" => "Remove `openFind` from this entry. Only iOS and macOS open the system's Find bar in an `iframe`.",
         "command.setSelectionRange.then" => "Remove `then=` from this call. Only the web, iOS, macOS and Linux can say what a field has selected.",
         "command.showModal.target" => "Give this id to a `dialog` for `showModal`. To open this popover, use a button with `popovertarget`.",
+        "style.content_transition" => "Omit `-exact-content-transition` here. Use `font-variant-numeric=\"tabular-nums\"` for a readout that updates in place.",
         "style.fit" => "Omit `text-fit`. `white-space=\"nowrap\" overflow=\"hidden\" text-overflow=\"ellipsis\"` cuts off a long line at its font size.",
         "value.style.fit" => TEXT_FIT_REPAIR,
+        "style.symbol_value" => "Omit `-exact-symbol-value` here. Only iOS and macOS draw variable system symbols.",
+        "value.style.symbol_value" => "Set `-exact-symbol-value` on an image to a number from 0 to 1 or `none`.",
+        "style.max_text_size" => "Omit `-exact-max-text-size` in this entry. Only iOS stops text from growing in part of a page. Here all text follows the reader's setting, so let the row wrap.",
+        "style.text_decoration_color" => "Omit `text-decoration-color`, or the colour in `text-decoration`, in this entry. The web, Android and Linux draw it. Here `text-decoration` draws the line in the text's own colour.",
         "style.writing_mode" => "Remove `writing-mode` for horizontal text or target web.",
         "layout.position.fixed" => FIXED_REPAIR,
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
@@ -306,9 +402,9 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "style-binding.control-inheritance" => "Give this control a fixed `appearance`.",
         "handlers.event.paste" => "Use `input` or `change` to read the updated field value, including pasted text.",
         exact_core_plan::presentation::SWIPE_HAPTIC => "Omit `haptic` or write `haptic=none`. A swipe on this host plays no cue.",
-        "prop.decorations" => "Omit `decorations` to keep the plain editable text on this host. The web and Android paint them in a `textarea` and an `input`, and a standalone iOS app in a `textarea`.",
+        "prop.decorations" => "Omit `decorations` to keep the plain editable text on this host. Use a plain `textarea` or text `input` on the web or in a standalone Android, iOS or macOS app.",
         "value.SwipeActions" => "Use explicit action buttons on this host. SwipeActions requires iOS, macOS or the web.",
-        "node.Audio" => "Omit audio from this entry. Use audio on the web, on Android or in a standalone iOS app. On Android, omit the event handlers that this check refuses.",
+        "node.Audio" => "Use audio on the web, on Android or in a standalone iOS or macOS app. Omit controls on native hosts. On Android, omit the event handlers that this check refuses.",
         "timers.tolerance_ms" => "No host groups timers yet. Remove `tolerance=`, and the timer runs at its deadline.",
         "timers.wait.1" => "No host runs `wait=frame` yet. Remove it, and the timer runs at its deadline. To act on the next frame, use `every(frame, action)` in a task with `when`, and let the action end that condition.",
         "timers.wait.2" => "Only macOS runs `wait=update`. Remove it, and the timer runs at its deadline.",
@@ -510,7 +606,6 @@ pub(super) fn push_admission_missing(
     guidance_for: impl Fn(&str, usize, Option<&BTreeSet<AdmissionSite>>) -> Option<String>,
     findings: &mut Vec<Diagnostic>,
 ) {
-    use exact_core_plan::native_tables::{is_audio, listeners, BUFFER_EVENTS};
     let sources: BTreeMap<&Path, &str> = ctx.map.compiled_sources().collect();
     let mut module = admission_sites
         .get("modules.send")
@@ -525,15 +620,6 @@ pub(super) fn push_admission_missing(
             continue;
         }
         let host = ctx.host;
-        // Removing an unsupported audio element also removes its buffering handlers.
-        if host == "macos"
-            && missing.contains_key("node.Audio")
-            && BUFFER_EVENTS.iter().any(|&(event, name)| {
-                key == name && listeners(ctx.plan, event).all(|(_, n)| is_audio(ctx.plan, &n))
-            })
-        {
-            continue;
-        }
         let mut sites = admission_sites.get(key);
         let remaining;
         if let Some(ids) = sites.filter(|_| contract::percentages::applies(key)) {
@@ -606,6 +692,12 @@ pub(super) fn push_admission_missing(
             .flatten()
         {
             (refusal, None)
+        } else if key == "resources.delivery-refusal" {
+            let hint = match host {
+                "ios" => "Read `checkStatus` there, which is `\"failed\"` after a refused update.",
+                _ => "Read `version` and `buildNumber` there, which name the installed app.",
+            };
+            (format!("The `{host}` host does not say why it refused an update, so its `exactDelivery()` has no `refusedReason` and no `refusedSeq` ({uses}). {hint}"), Some(hint.into()))
         } else {
             let computed = key.ends_with(exact_core_link::COMPUTED);
             let styles = sites.and_then(|ids| authored_styles(ctx.plan, ids));
@@ -626,7 +718,10 @@ pub(super) fn push_admission_missing(
             };
             let elsewhere = !matches!(key.as_str(), "command.requestMIDIAccess" | "command.sendMIDI");
             let hint = match key.starts_with("command.") && host != "preview" && elsewhere {
-                true => Some([hint, Some(omit_call(host))].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+                true => Some(match hint {
+                    Some(hint) => format!("{}. {}", hint.trim_end_matches('.'), omit_call(host)),
+                    None => omit_call(host),
+                }),
                 false => hint,
             };
             let what = match names.as_str() {
@@ -889,7 +984,7 @@ fn select_repairs_distinguish_host_support_from_invalid_children() {
     for name in ["elementFromPoint", "elementsFromPoint"] {
         assert!(binding_repair(&format!("stdlib.{name}"))
             .unwrap()
-            .contains("Only the web"));
+            .contains("Only the web, Android and Linux"));
     }
     assert!(binding_repair("select.options")
         .unwrap()

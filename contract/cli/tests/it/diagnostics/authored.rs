@@ -120,7 +120,7 @@ fn authored_refusals_name_the_fix() {
         ("padStart(s, 2, \"0\")", "`padStart` is not in Contract"),
         ("parseInt(s)", "write `parseNumber(s)` for `parseInt`"),
         ("Number(s)", "`none` for anything else"),
-        ("random()", "random-rolls.md"),
+        ("random()", "contract vocab random-rolls"),
     ] {
         let (id, message) = idiom(call);
         assert_eq!(id, "type-refused-idiom", "{call}: {message}");

@@ -148,13 +148,60 @@ public class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     _ webView: WKWebView,
     decidePolicyFor navigationAction: WKNavigationAction
   ) async -> WKNavigationActionPolicy {
-    guard let url = navigationAction.request.url else {
-      return .cancel
-    }
-    return await decision(
-      url, navigationAction.navigationType,
-      mainFrame: navigationAction.targetFrame?.isMainFrame == true)
+    let url = navigationAction.request.url
+    let policy = await decision(
+      url, navigationAction.navigationType, fromMain: navigationAction.sourceFrame.isMainFrame,
+      toMain: navigationAction.targetFrame?.isMainFrame, current: webView.url)
+    #if os(macOS)
+      if policy == .allow, navigationAction.navigationType == .linkActivated,
+        let place = Self.fragment(url)?.dropFirst()
+      {
+        reveal(place.removingPercentEncoding ?? "", in: webView)
+      }
+    #endif
+    return policy
   }
+
+  /// `#note` for `about:blank#note`, empty for the document without scripts itself, and nil for
+  /// any other address. `URL` parses no fragment here.
+  static func fragment(_ url: URL?) -> Substring? {
+    let blank = "about:blank"
+    guard let text = url?.absoluteString, text.hasPrefix(blank) else { return nil }
+    let rest = text.dropFirst(blank.count)
+    return rest.isEmpty || rest.first == "#" ? rest : nil
+  }
+
+  func decision(
+    _ url: URL?, _ type: WKNavigationType, fromMain: Bool, toMain: Bool?, current: URL?
+  ) async -> WKNavigationActionPolicy {
+    guard let url, !detached else { return .cancel }
+    // WebKit scrolls to a fragment. The same address without one would load an empty page.
+    if local, type == .linkActivated, fromMain, toMain == true,
+      Self.fragment(current) != nil, Self.fragment(url)?.isEmpty == false
+    {
+      return .allow
+    }
+    return await decision(url, type, mainFrame: toMain == true)
+  }
+
+  #if os(macOS)
+    /// A frame as high as its document has nothing to scroll, so the page around it scrolls.
+    private func reveal(_ place: String, in webView: WKWebView) {
+      webView.callAsyncJavaScript(
+        """
+        if (document.scrollingElement.scrollHeight > innerHeight) return null;
+        const target = document.getElementById(place) ?? document.getElementsByName(place)[0];
+        if (target) return target.getBoundingClientRect().top;
+        return /^(top)?$/i.test(place) ? 0 : null;
+        """, arguments: ["place": place], in: nil, in: .world(name: "exact.webview.measure")
+      ) { [weak webView] result in
+        guard let webView, case .success(let value) = result, let top = value as? Double,
+          let page = webView.enclosingScrollView?.documentVisibleRect
+        else { return }
+        webView.scrollToVisible(NSRect(x: 0, y: top, width: 1, height: page.height))
+      }
+    }
+  #endif
 
   func decision(_ url: URL, _ type: WKNavigationType, mainFrame: Bool) async
     -> WKNavigationActionPolicy
@@ -674,22 +721,39 @@ extension WKWebView {
     private var retry: Task<Void, Never>?
 
     private func report(_ next: Float, _ send: @escaping @MainActor (Float, Float) -> Bool) {
-      retry?.cancel()
-      retry = nil
       height = next
       let measuredWidth = width
-      guard !send(measuredWidth, next) else { return }
+      deliver { send(measuredWidth, next) }
+    }
+
+    private func deliver(_ send: @escaping @MainActor () -> Bool) {
+      retry?.cancel()
+      retry = nil
+      guard !send() else { return }
       retry = Task { @MainActor [weak self] in
         while !Task.isCancelled {
           do { try await Task.sleep(nanoseconds: 1_000_000) } catch { return }
           if Task.isCancelled { return }
-          if send(measuredWidth, next) {
+          if send() {
             if !Task.isCancelled { self?.retry = nil }
             return
           }
         }
       }
     }
+
+    #if os(macOS)
+      /// The process of the document ended. The app hears it once, or the frame says it. The app
+      /// can still `reload` the document.
+      private func lose(
+        _ resized: @escaping @MainActor (Float, Float) -> Bool, _ lost: (@MainActor () -> Bool)?
+      ) {
+        let (key, again) = (current, again)
+        detach()
+        (current, self.again) = (key, again)
+        if let lost { deliver(lost) } else { refuse(resized) }
+      }
+    #endif
 
     private func measureRefusal(
       _ label: ExactReaderBase, _ resized: @escaping @MainActor (Float, Float) -> Bool
@@ -779,9 +843,12 @@ extension WKWebView {
         if window != nil { needsLayout = true }
       }
 
+      /// Find occupies a frame inside the safe area. Only WebKit needs the edges under controls.
+      var viewportInsets: NSEdgeInsets { safeAreaInsets }
+
       private func updateViewport(_ web: WKWebView) {
         guard window != nil, !bounds.isEmpty else { return }
-        var current = safeAreaInsets
+        var current = viewportInsets
         if header > 0 { current.top = 0 }
         if #available(macOS 26.0, *) {
           let old = web.obscuredContentInsets
@@ -849,7 +916,8 @@ extension WKWebView {
       width: Float,
       policy: @escaping @MainActor () -> Bool,
       resized: @escaping @MainActor (Float, Float) -> Bool,
-      loaded: (@MainActor () -> Bool)? = nil, receive: (@MainActor (String?) -> Bool)? = nil,
+      loaded: (@MainActor () -> Bool)? = nil, lost: (@MainActor () -> Bool)? = nil,
+      receive: (@MainActor (String?) -> Bool)? = nil,
       makeGate:
         @escaping @MainActor (@escaping @MainActor () -> Bool, @escaping (Double) -> Void) ->
         ExactWebViewNavigationGate = ExactWebViewNavigationGate.init(localPolicy:height:),
@@ -860,8 +928,10 @@ extension WKWebView {
         session: session, node: node, generation: generation, resource: document, source: source)
       guard current != key else {
         if self.width != width {
-          retry?.cancel()
           self.width = width
+          // A document that lost its process has no height, and its report may still wait.
+          guard gate != nil || refusal != nil else { return }
+          retry?.cancel()
           height = nil
           if let refusal {
             measureRefusal(refusal, resized)
@@ -887,7 +957,8 @@ extension WKWebView {
         self.present(
           session: session, node: node, generation: generation, document: document,
           source: source, width: width, policy: policy, resized: resized, loaded: loaded,
-          receive: receive, makeGate: makeGate, prepared: prepared, csp: csp, rules: rules)
+          lost: lost, receive: receive, makeGate: makeGate, prepared: prepared, csp: csp,
+          rules: rules)
       }
       var firstLoad = loaded
       let gate = makeGate(policy) { [weak self] measured in
@@ -964,15 +1035,23 @@ extension WKWebView {
             view.scrollView.delegate = gate
             if receive == nil { gate.terminated = { [weak self] in self?.restart(resized) } }
           #else
-            self.safeAreaObservation = self.observe(\.safeAreaInsets) { [weak view] reader, _ in
-              guard let view, reader.window != nil else { return }
-              // A surrounding clip can scroll past unchanged edges.
-              if #available(macOS 26.0, *),
-                NSEdgeInsetsEqual(view.obscuredContentInsets, reader.safeAreaInsets)
-              {
-                return
+            if receive == nil {
+              gate.terminated = { [weak self, weak view] in
+                guard let self, let view, self.content === view else { return }
+                self.lose(resized, lost)
               }
-              reader.needsLayout = true
+            }
+            self.safeAreaObservation = self.observe(\.safeAreaInsets) { [weak view] reader, _ in
+              MainActor.assumeIsolated {
+                guard let view, reader.window != nil else { return }
+                // A surrounding clip can scroll past unchanged edges.
+                if #available(macOS 26.0, *),
+                  NSEdgeInsetsEqual(view.obscuredContentInsets, reader.viewportInsets)
+                {
+                  return
+                }
+                reader.needsLayout = true
+              }
             }
             self.updateViewport(view)
           #endif

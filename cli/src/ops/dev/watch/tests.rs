@@ -439,3 +439,27 @@ fn a_large_file_is_known_by_its_stamp_alone() {
     inputs.rebuild(false, |_| builds += 1);
     assert_eq!(builds, 1);
 }
+
+#[test]
+fn a_dependency_added_after_an_idle_poll_keeps_its_contents_for_one_clock_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    let input = temp.path().join("color.rs");
+    fs::write(&input, "red").unwrap();
+    let time = input.metadata().unwrap().modified().unwrap();
+    let mut watch = InputWatch::new(&app);
+    watch.captured -= TIME_STEP * 2;
+    watch.watch_data(|app| Ok([app.with_file_name("color.rs")].into()));
+    watch.rebuild(false, |_| panic!("unchanged"));
+    fs::write(&input, "tan").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(input)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let mut builds = 0;
+    watch.rebuild(false, |_| builds += 1);
+    assert_eq!(builds, 1);
+}

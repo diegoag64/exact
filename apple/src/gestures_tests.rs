@@ -39,6 +39,17 @@ fn a_pan_uses_the_authored_curve_for_edits_and_release() {
     for (sample, expected) in pose.iter().zip([60., 0., 2., 45.]) {
         assert!((sample - expected).abs() < 0.001, "{pose:?}");
     }
+    #[cfg(exact_motion_transaction)]
+    {
+        assert!(s.observe_authored(5, Property::Scale, Value::scalar(4.), 0.3));
+        unsafe { exact_gesture_finish_style(core::ptr::from_mut(&mut s).cast(), 5, 1) };
+        let (pose, active) = s.sample_transform(5, 0.45);
+        assert!(active);
+        assert_eq!(pose[2], 4.);
+        assert!((pose[0] - 90.).abs() < 0.001);
+        assert!(s.observe_authored(5, Property::Scale, Value::scalar(2.), 0.45));
+        assert!((s.sample_transform(5, 0.75).0[2] - 3.).abs() < 0.001);
+    }
     for (phase, x, time) in [
         (PointerPhase::Down, 0., 1.),
         (PointerPhase::Move, 20., 1.02),
@@ -617,6 +628,7 @@ fn reorder_releases_lend_one_complete_payload_without_allocating() {
     for extra in [0, 1] {
         let pad = "a".repeat(REORDER_DROP_MAX_PAYLOAD_BYTES - escaped.len() + extra);
         let kind = GestureCommitKind::ReorderDrop(Box::new(ReorderDropCommit {
+            copy: false,
             item_key: format!("{pad}é\"\\\u{08}\u{0c}\n\r\t\u{01}"),
             before_key: None,
             from_list_id: "L".into(),

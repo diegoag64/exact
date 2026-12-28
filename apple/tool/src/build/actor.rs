@@ -6,7 +6,15 @@ use serde_json::json;
 use std::path::Path;
 
 pub fn check(plan: &exact_plan::Plan, map: &contract::SourceMap) -> Result<(), String> {
-    app_bytecode::resolve(map.compiled_app_root(), plan, map, true, false).map(drop)
+    check_module(plan, map, false)
+}
+
+pub fn check_module(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    release: bool,
+) -> Result<(), String> {
+    app_bytecode::resolve(map.compiled_app_root(), plan, map, !release, false).map(drop)
 }
 
 /// Link the app of `exact dev ios` that no prebuilt host runs. The next build in `out` keeps the

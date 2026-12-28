@@ -2,6 +2,7 @@
 use super::{parse_launch_pid, HumanSimulator};
 use crate::{build::watch, Result};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::{cmp::Reverse, collections::BTreeMap, path::Path};
 
 #[derive(Deserialize)]
@@ -68,7 +69,10 @@ struct Installed {
     plan: Vec<u8>,
     info: serde_json::Value,
     sync: Vec<String>,
+    watch_state: Vec<String>,
     carried: bool,
+    provider: Option<(String, String)>,
+    digest: Option<[u8; 32]>,
 }
 
 /// The watch app of one session.
@@ -108,7 +112,8 @@ impl WatchApp {
         alive: fn(u32) -> bool,
         simctl: &dyn Fn(&[&str]) -> Result<String>,
     ) -> Result<Option<String>> {
-        let_or_return!(Some(entry) = contract::Manifest::read(app)?.watch()? => Ok(None));
+        let manifest = contract::Manifest::read(app)?;
+        let_or_return!(Some(entry) = manifest.watch()? => Ok(None));
         let carried = Some(phone.join(watch::path(phone))).filter(|bundle| bundle.is_dir());
         let toolchain = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some();
         let found = if carried.is_none() && toolchain {
@@ -128,11 +133,42 @@ impl WatchApp {
         self.missing = None;
         let plan = watch::plan(app, &entry)?;
         let given = watch::given(phone)?;
+        let archive = if carried.is_none() {
+            plan.query_archive(true, &out.join("work"))?
+        } else {
+            None
+        };
+        let binary = carried
+            .as_ref()
+            .map(|bundle| bundle.join(&given.executable_name));
+        let mut digest = None;
+        for file in binary
+            .iter()
+            .chain(archive.iter())
+            .chain(plan.provider_inputs())
+        {
+            let hash = digest.get_or_insert_with(Sha256::new);
+            hash.update(file.as_os_str().as_encoded_bytes());
+            let mut source = std::fs::File::open(file)?;
+            hash.update(source.metadata()?.len().to_le_bytes());
+            std::io::copy(&mut source, hash)?;
+        }
+        let digest = digest.map(|hash| hash.finalize().into());
         let wanted = Installed {
+            digest,
+            provider: plan.queries.as_ref().map(|q| {
+                (
+                    crate::build::queries::package(app, &manifest)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    q.package.clone(),
+                )
+            }),
             watch: watch.udid.clone(),
-            plan: plan.encode(),
-            info: watch::simulator_info(&given),
+            plan: plan.plan.encode(),
+            info: plan.simulator_info(&given),
             sync: entry.sync.clone(),
+            watch_state: entry.watch_state.clone(),
             carried: carried.is_some(),
         };
         if self.installed.as_ref() != Some(&wanted) {
@@ -144,7 +180,7 @@ impl WatchApp {
                         "exact dev (iOS): building the watch app for {}...",
                         watch.name
                     );
-                    watch::for_host(&entry, &plan, &given, out)?
+                    watch::for_host(&entry, &plan, &given, out, archive)?
                 }
             };
             simctl(&["bootstatus", &watch.udid])?;
@@ -159,7 +195,7 @@ impl WatchApp {
             .pid
             .map_or_else(String::new, |pid| format!(" [pid {pid}]"));
         let mut line = format!("running {id} on {}{pid}", watch.name);
-        if !wanted.carried && !entry.sync.is_empty() {
+        if !wanted.carried && entry.syncs() {
             line += ", without the states of `watch.sync`, which this iPhone host does not send";
         }
         self.installed = Some(wanted);

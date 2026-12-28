@@ -1,5 +1,8 @@
 use super::*;
 pub(super) struct PassContext<'a> {
+    pub rate: Option<&'a rate::RateMap>,
+    pub tiles: bool,
+    pub lists: &'a [indirect::Counted],
     pub no_depth: Option<&'a ProtocolObject<dyn MTLDepthStencilState>>,
     pub sample: Option<(&'a ProtocolObject<dyn MTLCounterSampleBuffer>, usize, usize)>,
     pub indirect: Option<indirect::PassIndirect<'a>>,
@@ -14,11 +17,18 @@ pub(super) fn render(
     count: &mut MetalCounters,
 ) -> Result<(), String> {
     let PassContext {
+        rate,
+        tiles,
+        lists,
         no_depth,
         sample,
         indirect,
     } = ctx;
+    let mut lists = lists.iter();
     let d = ffi::pass_descriptor()?;
+    if let Some(map) = rate {
+        d.setRasterizationRateMap(Some(&map.raw));
+    }
     for (index, a) in pass.colors.iter().enumerate() {
         let c = ffi::pass_color(&d, index)?;
         c.setTexture(Some(r.view(a.view.index)));
@@ -61,6 +71,7 @@ pub(super) fn render(
     if let Some((buf, start, end)) = sample {
         ffi::attach_pass_timestamps(&d, buf, start, end);
     }
+    let tiles = tiles && pass.depth.is_none() && tile::configure(&d, commands, r);
     let enc = scope.open(
         scope
             .cmd
@@ -109,7 +120,7 @@ pub(super) fn render(
                     continue;
                 }
                 let p = r.pipeline(h.index);
-                enc.setRenderPipelineState(&p.state);
+                enc.setRenderPipelineState(p.counted_state.get().unwrap_or(&p.state));
                 count.pipeline_sets(1);
                 enc.setFrontFacingWinding(match p.desc.front {
                     FrontFace::Ccw => MTLWinding::CounterClockwise,
@@ -194,8 +205,39 @@ pub(super) fn render(
             Command::Draw(..)
             | Command::DrawIndexed(..)
             | Command::DrawIndirect(..)
-            | Command::DrawIndexedIndirect(..) => {
+            | Command::DrawIndexedIndirect(..)
+            | Command::MultiDrawIndirectCount(..)
+            | Command::MultiDrawIndexedIndirectCount(..) => {
                 let (_, p, topology) = pipeline.expect("validated pipeline");
+                #[cfg(target_os = "macos")]
+                if let Some(mesh) = p.mesh {
+                    let Command::DrawIndirect(queue, offset) = c else {
+                        unreachable!("validated mesh draw");
+                    };
+                    let changed = if pipeline_dirty {
+                        u8::MAX
+                    } else {
+                        dirty_groups
+                    };
+                    mesh.encode(&enc, &groups, changed, r.buffer(queue.index), *offset)?;
+                    pipeline_dirty = false;
+                    dirty_groups = 0;
+                    count.draws(1);
+                    continue;
+                }
+                if tiles
+                    && let Some(tile) = &p.tile
+                    && matches!(
+                        c,
+                        Command::Draw(Span { start: 0, end: 3 }, Span { start: 0, end: 1 })
+                    )
+                {
+                    tile.dispatch(&enc, &groups)?;
+                    count.tile_dispatches(1);
+                    enc.setRenderPipelineState(p.counted_state.get().unwrap_or(&p.state));
+                    count.pipeline_sets(2);
+                    continue;
+                }
                 if pipeline_dirty || dirty_groups != 0 || dirty_vertices != 0 {
                     for s in &p.stages {
                         let vertex = s.stage == Stages::Vertex;
@@ -247,6 +289,32 @@ pub(super) fn render(
                     pipeline_dirty = false;
                     dirty_groups = 0;
                     dirty_vertices = 0;
+                }
+                if let Command::MultiDrawIndirectCount(_, _, _, _, max)
+                | Command::MultiDrawIndexedIndirectCount(_, _, _, _, max) = c
+                {
+                    let indices = matches!(c, Command::MultiDrawIndexedIndirectCount(..))
+                        .then(|| index_buffer.expect("validated index buffer").0);
+                    match lists.next().expect("prepared counted draw") {
+                        indirect::Counted::Commands(list, _) => {
+                            ffi::execute_counted(&enc, list, indices, *max);
+                            count.draws(1);
+                        }
+                        indirect::Counted::Arguments(args, base, stride) => {
+                            for i in 0..*max as usize {
+                                ffi::draw(
+                                    &enc,
+                                    topology,
+                                    c,
+                                    index_buffer,
+                                    Some((args, base + i * stride)),
+                                    r,
+                                );
+                                count.draws(1);
+                            }
+                        }
+                    }
+                    continue;
                 }
                 let clamped = if matches!(c, Command::DrawIndexedIndirect(..)) {
                     let slot = indirect.as_ref().map(|p| {

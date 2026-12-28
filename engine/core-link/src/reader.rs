@@ -1,7 +1,7 @@
 //! Local documents (LLP 1253.002 D1 and D4 and LLP 1231.000 D20).
-use exact_core_plan::vocab::{NodeType, PropId};
+use exact_core_plan::vocab::{NodeType, PropId, StyleId};
 use exact_core_plan::FRAME_EVENTS;
-use exact_plan::EventKind::{Close, Load, Message, Navigate, Newwindow};
+use exact_plan::EventKind::{Close, Load, Message, Navigate, Navigateerror, Newwindow};
 use exact_plan::{BindingKind, EventKind, Opcode, Plan, StrId};
 use std::{fs, path::Path};
 
@@ -32,6 +32,42 @@ pub fn web_page(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub fn names_file(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     let source = setting(plan, node, PropId::Src).flatten();
     source.is_some_and(|src| !html_data(src)) && !web_page(plan, node)
+}
+
+/// Whether controls of the app cover an edge of an `iframe`.
+pub fn covered(plan: &Plan) -> bool {
+    plan.nodes
+        .iter()
+        .any(|node| node.node_type == NodeType::WebView as u8 && covers(plan, &node).is_some())
+}
+
+/// The first `scroll-padding` of an `iframe`, by its CSS name.
+fn covers(plan: &Plan, node: &exact_plan::NodesRow) -> Option<&'static str> {
+    use exact_core_plan::{node_bindings, BindingKey};
+    let edges = [
+        (StyleId::ScrollPaddingTop, "scroll-padding-top"),
+        (StyleId::ScrollPaddingRight, "scroll-padding-right"),
+        (StyleId::ScrollPaddingBottom, "scroll-padding-bottom"),
+        (StyleId::ScrollPaddingLeft, "scroll-padding-left"),
+    ];
+    node_bindings(plan, node).find_map(|b| {
+        edges
+            .iter()
+            .find(|edge| b.is_style(edge.0))
+            .map(|edge| edge.1)
+    })
+}
+
+fn refuse_cover(
+    plan: &Plan,
+    node: &exact_plan::NodesRow,
+    refuse: &dyn Fn(&str) -> String,
+) -> Result<(), String> {
+    covers(plan, node).map_or(Ok(()), |edge| {
+        Err(refuse(&format!(
+            "cannot keep its document clear of a control over it. Remove `{edge}` and put the control beside the iframe"
+        )))
+    })
 }
 
 /// Whether an `iframe` of the app needs AndroidX WebKit: storage of its own, or messages from
@@ -111,6 +147,9 @@ pub fn documents(
         if node.node_type != NodeType::WebView as u8 {
             continue;
         }
+        if host != "macOS" {
+            refuse_cover(plan, &node, &refuse)?;
+        }
         let page = web.filter(|_| web_page(plan, &node));
         let mut heard = node.handlers.iter().map(|id| plan.handler(id).event);
         if let Some(event) =
@@ -125,6 +164,7 @@ pub fn documents(
             messages,
             closes,
             navigates,
+            loses,
             sandbox,
             src,
         } = frame(
@@ -138,6 +178,9 @@ pub fn documents(
             if navigates && vetoes(plan, node) {
                 return Err(refuse(FOLLOWS));
             }
+            if exact_core_plan::presentation::fits_document(plan, &node) {
+                return Err(refuse(FITS));
+            }
             let known = |token| token == "allow-scripts" || web.allows.contains(&token);
             if messages || closes || !sandbox.is_some_and(|s| s.split_ascii_whitespace().all(known))
             {
@@ -148,10 +191,16 @@ pub fn documents(
             }
             continue;
         }
-        if navigates && events.contains(&Message) && (sandbox != Some("") || messages || closes) {
-            return Err(refuse(
-                r#"supports `navigate=` only on passive documents. Use sandbox="" without `message=` or `close=`. For scripts, remove `navigate=` and use sandbox="allow-scripts" with `message=`"#,
-            ));
+        let passive = navigates
+            .then_some(Navigate)
+            .or(loses.then_some(Navigateerror));
+        if let Some(event) = passive.filter(|_| events.contains(&Message)) {
+            if sandbox != Some("") || messages || closes {
+                let name = event.name();
+                return Err(refuse(&format!(
+                    r#"supports `{name}=` only on passive documents. Use sandbox="" without `message=` or `close=`. For scripts, remove `{name}=` and use sandbox="allow-scripts" with `message=`"#
+                )));
+            }
         }
         match sandbox {
             Some("") if !messages && !closes => {}
@@ -215,6 +264,7 @@ struct Frame<'a> {
     messages: bool,
     closes: bool,
     navigates: bool,
+    loses: bool,
     sandbox: Option<&'a str>,
     src: Option<&'a str>,
 }
@@ -233,6 +283,7 @@ fn frame<'a>(
     let mut messages = false;
     let mut closes = false;
     let mut navigates = false;
+    let mut loses = false;
     for id in node.handlers.iter() {
         let event = plan.handler(id).event;
         if !handlers.contains(&event) {
@@ -250,6 +301,7 @@ fn frame<'a>(
             }
         }
         navigates |= event == Navigate;
+        loses |= event == Navigateerror;
         messages |= event == Message;
         closes |= event == Close;
     }
@@ -296,6 +348,7 @@ fn frame<'a>(
         messages,
         closes,
         navigates,
+        loses,
         sandbox,
         src: src.ok_or_else(|| refuse("requires a source"))?,
     })
@@ -349,6 +402,7 @@ fn html_data(src: &str) -> bool {
 pub(crate) fn android(plan: &Plan, node: exact_plan::NodesRow) -> Result<(), String> {
     use exact_core_plan::{binding_closed_values, node_bindings, BindingKey};
     let refuse = |reason: &str| format!("Android iframe {reason}.");
+    refuse_cover(plan, &node, &refuse)?;
     let partition = setting(plan, &node, PropId::Partition);
     let origins = setting(plan, &node, PropId::MessageOrigins);
     let hears = exact_core_plan::handles(plan, &node, Message);
@@ -451,6 +505,8 @@ fn trusted(origin: &str) -> bool {
         && exact_core_fetch::normalized_request_url(origin)
             .is_some_and(|url| url.strip_suffix('/') == Some(origin))
 }
+
+const FITS: &str = r#"takes its height only from a document of the app. Give a web page a `height` and remove `frame-sizing="content-height"`"#;
 
 const FOLLOWS: &str =
     "follows a link after `navigate=` runs. Remove `preventDefault()` from its action";

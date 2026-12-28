@@ -78,8 +78,8 @@ pub(crate) struct Census {
     pub(crate) cold_documents: BTreeMap<String, crate::control::ColdControls>,
     /// The documents being projected all keep a log, and whether it has the edits of a choice.
     pub(crate) shared_log: Option<bool>,
-    /// The documents being projected exceed a connection's first flight (`control::large_presses`).
-    pub(crate) large: bool,
+    /// The documents being projected keep early presses and choices (`control::large_presses`).
+    pub(crate) keeps_early: bool,
     /// The documents being projected keep their scripts, although others share modules.
     pub(crate) own_scripts: bool,
     pub(crate) route_targets: crate::regions::RouteTargets,
@@ -99,6 +99,8 @@ pub(crate) struct Census {
     pub defer_cover: bool,
     /// A request takes its scripts from the published page (`request_document.rs`).
     pub(crate) markup_only: bool,
+    /// The view shows the answers of a request, not the first values that a build starts from.
+    pub(crate) answered: bool,
     pub pattern_cover: bool,
     pub development: bool,
     pub(crate) session_selection: bool,
@@ -114,6 +116,8 @@ pub(crate) struct Census {
     pub(crate) lang: Option<String>,
     pub(crate) mounted_refs: bool,
     pub(crate) settings: Option<crate::web_persist::Settings>,
+    /// The root states that say `restore`, which only this tab keeps.
+    pub(crate) restored: std::collections::BTreeSet<String>,
     /// The manifest's `auth.web`, with its issuer, for a page with web sign-in (`auth.rs`).
     pub(crate) web_auth: Option<contract::WebAuth>,
     pub webpage_origin: Option<String>,
@@ -247,9 +251,9 @@ impl Census {
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
         use crate::{diagnostic::input_error, shortcuts, web_persist};
         self.mounted_refs = manifest["web_mounted_references"] == true;
-        self.settings = web_persist::Settings::read(manifest, plan).map_err(input_error(
-            "Declare root persisted states in web_settings.slots in app.json",
-        ))?;
+        self.settings = web_persist::Settings::read(manifest, plan, &self.restored).map_err(
+            input_error("Declare root persisted states in web_settings.slots in app.json"),
+        )?;
         self.tooltips = contract::TooltipSettings::from_manifest(manifest)
             .map_err(input_error("Check the web_tooltips settings in app.json"))?;
         self.shortcuts = shortcuts::read(manifest, plan).map_err(input_error(
@@ -298,7 +302,8 @@ impl Census {
             app_id,
             mounted_refs,
             settings,
-            large,
+            restored,
+            keeps_early,
             web_auth,
             webpage_origin,
             scheme_cookie,
@@ -482,7 +487,8 @@ impl Census {
             errors
         };
         for error in errors {
-            let source = action.map(|id| (id, error.command_pc));
+            let place = |id| error.command_pc.map(|pc| plan.authored_place(id, pc));
+            let source = action.map(|id| (id, place(id)));
             self.refuse_at(site.into(), error.message, source);
         }
         value
@@ -495,6 +501,7 @@ impl Census {
         app: &std::path::Path,
     ) -> Vec<exact_diag::Diagnostic> {
         let mut binding_nodes = None;
+        let mut refused_resources = None;
         self.refusals
             .iter()
             .map(|((site, _, action), d)| {
@@ -569,7 +576,6 @@ impl Census {
                     .range
                     .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
                     .or_else(|| {
-                        use crate::resource::sources::{arguments, resource};
                         if matches!(kind, "plan" | "region") {
                             let missing = crate::bindings::missing::range(plan, map, app, &d.message);
                             if missing.is_some() {
@@ -578,11 +584,16 @@ impl Census {
                         }
                         let name = match (kind, *action) {
                             ("plan", _) => {
-                                let refused = |row: &&exact_plan::ResourcesRow| {
-                                    let why = resource(plan, row).and(arguments(plan, row)).err();
-                                    why.is_some_and(|why| why == d.message)
-                                };
-                                plan.resources.iter().find(refused)?.name
+                                let names = refused_resources.get_or_insert_with(|| {
+                                    let mut names = BTreeMap::new();
+                                    for row in plan.resources.iter() {
+                                        if let Some(why) = crate::resource::sources::refusal(plan, row) {
+                                            names.entry(why).or_insert(row.name);
+                                        }
+                                    }
+                                    names
+                                });
+                                *names.get(&d.message)?
                             }
                             ("mutation" | "use_action", Some((id, _))) => plan.action(id).name,
                             ("slot", _) => plan.slots[id?].name,

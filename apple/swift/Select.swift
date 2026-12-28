@@ -156,7 +156,7 @@ extension SessionView {
     default: select.contentHorizontalAlignment = .leading
     }
 
-    var face = UIButton.Configuration.plain()
+    var face = menuConfiguration(snapshot, id)
     if !actions.isEmpty { face.indicator = .popup }
     let edges: ExactSceneFieldInsets = snapshot.row(id, .fieldinsets) ?? .init()
     let rtl = direction == .rightToLeft
@@ -201,11 +201,16 @@ extension SessionView {
     for (action, option) in zip(select.menu?.options ?? [], options) {
       if let name = option.name { action.accessibilityLabel = name }
     }
-    // Without a name UIKit gives the title of a pop-up button.
+    // UIKit says the title of a pop-up button only while the button has no name.
+    let speaks = !pushes && snapshot.name(id).isEmpty
     select.accessibilityValue = chosen.flatMap {
-      options[$0].name ?? (pushes ? options[$0].label : nil)
+      options[$0].name ?? (speaks ? nil : options[$0].label)
     }
     select.titleLabel?.textAlignment = position
+    // The closed control has one line. At the accessibility sizes a long choice shrinks to fit it.
+    select.titleLabel?.adjustsFontSizeToFitWidth =
+      select.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    select.titleLabel?.minimumScaleFactor = 0.5
     if let handler {
       select.configurationUpdateHandler = handler
       select.setNeedsUpdateConfiguration()

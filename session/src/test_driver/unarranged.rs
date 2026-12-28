@@ -34,7 +34,7 @@ impl Unarranged {
         let failed = failed.map(|failed| self.failed(failed, faults));
 
         for turn in super::recorded(client, Range::Since(self.checkpoint.clone()))? {
-            self.checkpoint = Some(turn.checkpoint);
+            self.checkpoint = Some(turn.checkpoint.clone());
             let (Commit::Refused { cause } | Commit::ReplyRefused { cause }) = &turn.commit else {
                 continue;
             };
@@ -45,9 +45,9 @@ impl Unarranged {
                     let at = faults.lock().answers.get(&ticket).copied();
                     (at, cause.clone())
                 }));
-                let (index, input, commit) = (turn.turn, &turn.input, &turn.commit);
+                let (index, input, outcome) = (turn.turn, &turn.input, turn.outcome());
                 self.arrived
-                    .push(format!("turn {index} (`{input}`): {commit}"));
+                    .push(format!("turn {index} (`{input}`): {outcome}"));
             }
         }
         failed

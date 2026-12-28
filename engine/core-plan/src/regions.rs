@@ -255,7 +255,6 @@ fn option_group(p: &Plan, n: &exact_plan::NodesRow) -> bool {
 
 pub(super) fn check_options<const SELECT: u32>(
     mounts: &crate::Mounts<'_, SELECT>,
-    host: AdmissionHost,
     admission: &mut crate::Admission,
     site: &mut dyn FnMut(crate::AdmissionSite, &str),
 ) {
@@ -266,18 +265,6 @@ pub(super) fn check_options<const SELECT: u32>(
     };
     let selects: alloc::collections::BTreeSet<_> = select_mounts(p).collect();
     if selects.is_empty() {
-        return;
-    }
-    if !matches!(
-        host.presenter(),
-        AdmissionHost::Portable
-            | AdmissionHost::UIKit
-            | AdmissionHost::AppKit
-            | AdmissionHost::AndroidCanvas
-    ) {
-        for id in selects {
-            refuse(id, "select.options");
-        }
         return;
     }
     // The outer interval can sit above the select. Check every attachment,

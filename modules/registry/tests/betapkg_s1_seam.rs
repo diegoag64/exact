@@ -366,6 +366,22 @@ fn authentication_accepts_background_completions() {
 #[test]
 #[ignore = "needs the macOS and iOS simulator SDKs with Translation"]
 fn translation_checks_the_sdk_and_requires_a_press_for_setup() {
+    apple_probe(
+        "translation",
+        exact_module_schema::local::translation::schema(),
+    );
+}
+
+#[test]
+#[ignore = "needs the macOS and iOS simulator SDKs with Foundation Models"]
+fn language_model_streams_only_in_the_foreground() {
+    apple_probe(
+        "language-model",
+        exact_module_schema::local::language_model::schema(),
+    );
+}
+
+fn apple_probe(name: &str, schema: exact_module_schema::ModuleSchema) {
     use exact_module_schema::Target;
     for (host, sdk_name, triple) in [
         (
@@ -375,7 +391,7 @@ fn translation_checks_the_sdk_and_requires_a_press_for_setup() {
         ),
         (Target::Macos, "macosx", MAC_TARGET),
     ] {
-        let out = scratch().join("translation").join(sdk_name);
+        let out = scratch().join(name).join(sdk_name);
         std::fs::create_dir_all(&out).unwrap();
         let runtime = runtime_for(&out, sdk_name, triple);
         let swift = || {
@@ -409,10 +425,19 @@ fn translation_checks_the_sdk_and_requires_a_press_for_setup() {
             .arg(sdk.join("ExactSDK.swift"))
             .arg("-o")
             .arg(&app));
-        let schema = exact_module_schema::local::translation::schema();
-        let package = modules_root().join("packages/translation");
+        let package = modules_root().join("packages").join(name);
         let mut sources = std::collections::BTreeSet::new();
+        let support = schema
+            .default_provider(host)
+            .unwrap()
+            .targets
+            .iter()
+            .find(|t| t.target == host)
+            .unwrap();
         for slice in &schema.slices {
+            if support.refusal_for_slice(&slice.name).is_some() {
+                continue;
+            }
             let file = out.join(format!("{}Bindings.swift", slice.name));
             let stub = generate_swift6(&schema, &slice.name, "ExactModules").unwrap();
             std::fs::write(&file, stub.content).unwrap();
@@ -421,9 +446,15 @@ fn translation_checks_the_sdk_and_requires_a_press_for_setup() {
                 sources.insert(package.join(source));
             }
         }
-        // Check the Apple signatures before the offline probe supplies its own language assets.
+        // Check the real SDK before the probe supplies its own language assets.
         run(swift().arg("-typecheck").args(&sources));
         if host == Target::Ios {
+            if name == "language-model" {
+                run(swift()
+                    .arg("-typecheck")
+                    .args(&sources)
+                    .arg(package.join("tests/Offline.swift")));
+            }
             continue;
         }
         let probe = out.join("offline");
@@ -485,6 +516,33 @@ fn a_search_follows_the_services_and_leaves_nothing_behind() {
 
 #[test]
 #[ignore = "needs the macOS SDK"]
+fn a_hinge_reader_rests_in_the_background_and_ends_with_its_page() {
+    let package = modules_root().join("packages/sensors");
+    let out = scratch().join("sensors");
+    std::fs::create_dir_all(&out).unwrap();
+    let kit = out.join("libUIKit.a");
+    run(Command::new("xcrun")
+        .args(["--sdk", "macosx", "swiftc", "-swift-version", "6"])
+        .args(["-parse-as-library", "-target", MAC_TARGET])
+        .args(["-emit-library", "-static", "-emit-module"])
+        .args(["-module-name", "UIKit", "-emit-module-path"])
+        .arg(out.join("UIKit.swiftmodule"))
+        .arg(package.join("tests/UIKit.swift"))
+        .arg("-o")
+        .arg(&kit));
+    mac_probe(
+        "sensors",
+        &exact_module_schema::local::sensors::schema(),
+        &[
+            package.join("swift/Hinge.swift"),
+            package.join("tests/Readings.swift"),
+            kit,
+        ],
+    );
+}
+
+#[test]
+#[ignore = "needs the macOS SDK"]
 fn a_passkey_ceremony_answers_in_webauthn_json() {
     let package = modules_root().join("packages/passkeys");
     mac_probe(
@@ -505,6 +563,22 @@ fn a_passkey_ceremony_answers_in_webauthn_json() {
     );
 }
 
+#[test]
+#[ignore = "needs an active AppKit session"]
+fn photos_belong_to_the_requesting_window() {
+    let package = modules_root().join("packages/photos");
+    mac_probe(
+        "photos",
+        &exact_pkg_photos::schema(),
+        &[
+            package.join("swift/ExactPhotos.swift"),
+            package.join("swift/Module.swift"),
+            package.join("swift/PickerProvider.swift"),
+            package.join("tests/Windows.swift"),
+        ],
+    );
+}
+
 /// Builds `sources` with the app-module runtime and the generated interface, then runs them.
 fn mac_probe(name: &str, schema: &exact_module_schema::ModuleSchema, sources: &[PathBuf]) {
     let out = scratch().join(name);
@@ -520,7 +594,15 @@ fn mac_probe(name: &str, schema: &exact_module_schema::ModuleSchema, sources: &[
     };
     let sdk = modules_root().join("apple-runtime");
     let app = out.join("libExactAppModules.a");
-    run(swift()
+    let mut build = swift();
+    if name == "photos" {
+        build
+            .arg(sdk.join("ExactFileSnapshot.swift"))
+            .arg(sdk.join("ExactPickedFiles.swift"))
+            .arg(sdk.join("ExactTemporaryFiles.swift"))
+            .arg(modules_root().join("../apple/image-pipeline/ExactAppFiles.swift"));
+    }
+    run(build
         .args(["-emit-library", "-static", "-emit-module"])
         .args(["-module-name", "ExactAppModules", "-emit-module-path"])
         .arg(out.join("ExactAppModules.swiftmodule"))
@@ -547,4 +629,78 @@ fn mac_probe(name: &str, schema: &exact_module_schema::ModuleSchema, sources: &[
         .arg("-o")
         .arg(&probe));
     run(&mut Command::new(probe));
+}
+
+#[test]
+#[ignore = "needs Xcode and both iOS SDKs"]
+fn bluetooth_virtual_sensor() {
+    let schema = exact_module_schema::local::bluetooth::schema();
+    let package = modules_root().join("packages/bluetooth");
+    mac_probe(
+        "bluetooth",
+        &schema,
+        &[
+            package.join("swift/Central.swift"),
+            package.join("tests/Sensor.swift"),
+        ],
+    );
+    for (sdk, triple) in [
+        ("iphonesimulator", "arm64-apple-ios17.0-simulator"),
+        ("iphoneos", "arm64-apple-ios17.0"),
+    ] {
+        let out = scratch().join("bluetooth").join(sdk);
+        std::fs::create_dir_all(&out).unwrap();
+        runtime_for(&out, sdk, triple);
+        let swift = || {
+            let mut command = Command::new("xcrun");
+            command
+                .args([
+                    "--sdk",
+                    sdk,
+                    "swiftc",
+                    "-swift-version",
+                    "6",
+                    "-target",
+                    triple,
+                    "-parse-as-library",
+                    "-I",
+                ])
+                .arg(&out);
+            command
+        };
+        let api = modules_root().join("apple-runtime");
+        run(swift()
+            .args([
+                "-emit-module",
+                "-module-name",
+                "ExactAppModules",
+                "-emit-module-path",
+            ])
+            .arg(out.join("ExactAppModules.swiftmodule"))
+            .arg(api.join("ExactAppModules.swift"))
+            .arg(api.join("ExactSDK.swift")));
+        let sources = schema.slices[0]
+            .adapter_sources(exact_module_schema::Target::Ios)
+            .unwrap();
+        run(swift()
+            .args(["-emit-library", "-static", "-o"])
+            .arg(out.join("libBluetooth.a"))
+            .arg(out.join("../Bindings.swift"))
+            .args(sources.iter().map(|p| package.join(p))));
+    }
+}
+
+#[test]
+#[ignore = "needs Xcode and a named macOS pasteboard"]
+fn ordered_clipboard_items() {
+    let package = modules_root().join("packages/clipboard");
+    mac_probe(
+        "clipboard-items",
+        &exact_pkg_clipboard::schema(),
+        &[
+            package.join("swift/ClipboardItems.swift"),
+            package.join("swift/Write.swift"),
+            package.join("tests/Items.swift"),
+        ],
+    );
 }

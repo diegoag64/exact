@@ -156,6 +156,7 @@ class PushService : FirebaseMessagingService() {
         val path = data["navigate"]?.takeIf { it.startsWith("/") }
         if (PUSH_EVENTS) announce(title, body, chosen, data, path)
         if (title == null && body == null) return
+        if (QUIET_PUSH && path != null && quietPush(path)) return
         val channel = pushChannels.find { it.id == named }?.id ?: CHANNEL
         // Firebase uses the tag of a message in the same way, so both kinds of post replace each other.
         val tag = chosen ?: "exact.push.${message.messageId}"

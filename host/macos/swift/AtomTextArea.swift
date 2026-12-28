@@ -109,10 +109,4 @@ extension MacMarkdownArea {
   _: some NSView, _: FieldAtoms, _: NSTextStorage
 ) {}
 
-extension MacMarkdownEditor {
-  fileprivate func markPills() { (area as? MacMarkdownArea)?.markAtoms() }
-}
-
-@MainActor func markAtoms(_ editor: MacMarkdownEditor) { editor.markPills() }
-
 @MainActor func markAtoms(_ area: SceneTextAreaView) { (area as? MacMarkdownArea)?.markAtoms() }

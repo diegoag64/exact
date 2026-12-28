@@ -377,6 +377,31 @@ class KeySurfaceTest {
         expect("no element has the keys")
     }
 
+    @Test fun aCanvasTakesTheKeysAfterAFormatThatWaits() {
+        fields.markdown = object : MarkdownEngine() {
+            override fun style(source: String) = IntArray(0)
+            override fun format(source: String, start: Int, end: Int, words: String) = arrayOf("0 0 2 2", "****", "")
+        }
+        scene.nodes[4]!!.apply {
+            flags = FLAG_FIELD_MULTILINE
+            fieldHints = FieldHints(1 shl 24, 0)
+        }
+        fields.sync(darkMode = false)
+        fields.moveFocus(canvas, 4, blur = false)
+        idle()
+        val batch = edit.onCreateInputConnection(EditorInfo())!!
+        batch.beginBatchEdit()
+        fields.inOrder(4) { fields.formatField(4, "bold\n") }
+        fields.moveFocus(canvas, 3, blur = false)
+        assertTrue("the canvas waits too", edit.isFocused)
+        batch.endBatchEdit()
+        idle()
+        assertEquals("****", edit.text.toString())
+        assertFalse(edit.isFocused)
+        press(KEYCODE_A)
+        expect("keys for the box", "3 a|KeyA|false|false")
+    }
+
     @Test fun anElementThatIsHiddenDisabledOrInertTakesNoKeys() {
         val changes = listOf<Pair<() -> Unit, () -> Unit>>(
             { screen.flags = screen.flags or FLAG_DISABLED } to { screen.flags = KEYS or OPENS },

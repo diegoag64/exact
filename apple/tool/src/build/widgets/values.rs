@@ -23,10 +23,10 @@ impl Selected {
         Ok(())
     }
 
-    /// Whether the app sends values to its watch app, its widgets or its Live Activities. The
-    /// session that does so runs on the main thread.
+    /// App Intents and companion updates require the window session.
     pub(in crate::build) fn has_companions(&self) -> bool {
-        self.watch_state.is_some()
+        self.tools.is_some()
+            || self.watch_state.is_some()
             || self.config.uikit.widget_values
             || self.config.uikit.activities
     }
@@ -41,7 +41,8 @@ impl Selected {
         sources: &mut Vec<PathBuf>,
     ) -> Result<()> {
         self.link_watch_state(registry, sources);
-        let placed = contract::placed_widgets(manifest, plan, self.config.uikit.widget_values)
+        let needs = (!self.config.uikit.widget_values).then_some(contract::PLACED_ON_IOS);
+        let placed = contract::placed_widgets(manifest, plan, needs)
             .map_err(|errors| Failure::check(contract::format_compile_errors(&errors)))?;
         return_if!(!self.config.uikit.widget_values => Ok(()));
         let entries = declared::entries(app_dir, manifest)?;

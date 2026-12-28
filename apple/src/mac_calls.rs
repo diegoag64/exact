@@ -47,13 +47,23 @@ impl Drop for Wake {
     }
 }
 
-#[cfg(exact_live_queries)]
+#[cfg(all(exact_live_queries, target_os = "watchos"))]
+pub use crate::watch_queries::Queries;
+
+#[cfg(all(exact_live_queries, not(target_os = "watchos")))]
 pub type Queries = Box<dyn FnMut(&str, &[u8]) -> Reply>;
 
 #[cfg(exact_live_queries)]
 unsafe extern "Rust" {
     // The product crate supplies the constructor in the same Cargo build.
     safe fn exact_open_queries() -> Queries;
+}
+
+#[cfg(exact_live_queries)]
+pub(super) fn open_queries() -> Queries {
+    std::panic::catch_unwind(exact_open_queries).unwrap_or_else(|_| {
+        Box::new(|_, _| Runtime::unavailable("The Rust data source failed to open"))
+    })
 }
 
 struct Runtime {
@@ -82,9 +92,7 @@ impl Runtime {
             #[cfg(exact_mac_store)]
             store: app_store::Store::open(library.into()),
             #[cfg(exact_live_queries)]
-            queries: std::panic::catch_unwind(|| exact_open_queries()).unwrap_or_else(|_| {
-                Box::new(|_, _| Self::unavailable("The Rust data source failed to open"))
-            }),
+            queries: open_queries(),
         }
     }
 
@@ -120,7 +128,9 @@ impl Runtime {
                 Err(error) => Self::unavailable(error),
             };
         }
-        #[cfg(feature = "ibex-carrier")]
+        #[cfg(all(feature = "ibex-carrier", exact_live_queries))]
+        compile_error!("Choose either ibex-carrier or exact_live_queries for app calls.");
+        #[cfg(all(feature = "ibex-carrier", not(exact_live_queries)))]
         {
             match &mut self.ibex {
                 Ok(ibex) => ibex.reply(target, name, args),

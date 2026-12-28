@@ -38,7 +38,7 @@ pub(super) fn compile_scene(files: &[&Path], out: &Path, catalyst: bool, native:
     compile_scene_with_defines(files, out, catalyst, native, &[]);
 }
 
-fn compile_scene_with_defines(
+pub(super) fn compile_scene_with_defines(
     files: &[&Path],
     out: &Path,
     catalyst: bool,
@@ -63,6 +63,8 @@ fn compile_scene_with_defines(
     let scene = out.with_extension("swift");
     let (c, swift) = if defines.contains(&"COLOUR_SCOPES") {
         exact_scene::scene_headers(true, false, true, false, false)
+    } else if defines.contains(&"TIER2") {
+        exact_scene::scene_headers(false, false, true, false, true)
     } else if native {
         (exact_scene::NATIVE_C_HEADER, exact_scene::NATIVE_SWIFT)
     } else {
@@ -125,6 +127,8 @@ final class Snapshot {
   var clips: [UInt32: ExactSceneClipRect] = [:]
   var paints: [UInt32: ExactScenePaint] = [:]
   #if APPEARANCE
+    var inks: [UInt32: ExactSceneTextColour] = [:]
+    var gradient: ExactSceneLinearGradient?
     var materials: [UInt32: ExactSceneMaterial] = [:]
     var effects: [UInt32: ExactSceneEffect] = [:]
     var transform: ExactSceneTransform?
@@ -138,6 +142,8 @@ final class Snapshot {
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
     #if APPEARANCE
+      case .textcolour: return inks[id] as? T
+      case .lineargradient: return gradient as? T
       case .material: return materials[id] as? T
       case .effect: return effects[id] as? T
       case .transform: return transform as? T
@@ -159,6 +165,7 @@ final class Snapshot {
   func firstChild(_ id: UInt32) -> UInt32? { children(id).first }
 }
 final class SessionView: UIView {
+  var projectedBarItems: [UInt32: UIBarButtonItem] = [:]
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
   var layers: [UInt32: CALayer] = [:]
@@ -310,6 +317,9 @@ fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
         &[
             &root().join("apple/swift/Style.swift"),
             &root().join("apple/glass/GlassHost.swift"),
+            &root().join("apple/clip/ScrollPaint.swift"),
+            &root().join("apple/image-pipeline/EdgeBands.swift"),
+            &root().join("apple/image-pipeline/BoxEdges.swift"),
             &harness,
         ],
         &bin,
@@ -322,6 +332,48 @@ fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+#[test]
+fn an_extended_border_needs_no_effect_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Chart.swift");
+    let bin = temp.path().join("plain");
+    let chart = r#"
+@main @MainActor struct Chart {
+  static func main() {
+    guard #available(iOS 26, *) else { return }
+    let host = SessionView()
+    let box = SceneBox()
+    host.views[1] = box
+    var node = ExactSceneNode()
+    node.node = 1
+    node.width = 150
+    node.height = 40
+    host.snapshot!.nodes[1] = node
+    var paint = ExactScenePaint()
+    paint.top = 2
+    host.snapshot!.paints[1] = paint
+    applyBoxEdges(box, 8)
+    host.style(1)
+    precondition(host.layers[1]?.superlayer === boxEdgeFace(box).layer)
+  }
+}
+"#;
+    fs::write(&harness, [BOX_HOST, chart].concat()).unwrap();
+    let apple = root().join("apple");
+    compile_swift(
+        &[
+            &apple.join("swift/Style.swift"),
+            &apple.join("shadow/GroupOpacity.swift"),
+            &apple.join("image-pipeline/EdgeBands.swift"),
+            &apple.join("image-pipeline/BoxEdges.swift"),
+            &harness,
+        ],
+        &bin,
+        true,
+    );
+    assert!(Command::new(bin).status().unwrap().success());
 }
 
 #[test]

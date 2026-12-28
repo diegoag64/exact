@@ -1,6 +1,8 @@
 import ObjectiveC
 import UIKit
 
+private func boxEdgeContent(_ view: some UIView) -> UIView { view }
+private func boxEdgeFace(_ view: some UIView) -> UIView { view }
 private func ordersMaterialChildren<T>(_: T.Type) -> Bool { false }
 
 // The two glass materials occupy slots 21 and 22 of the material table.
@@ -62,18 +64,21 @@ private final class GlassPress: UIGestureRecognizer {
     guard room?.superlayer == nil, let view,
       let scroll = sequence(first: view, next: \.superview).dropFirst().first(where: {
         $0 is SceneScroll
-      }) as? SceneScroll, let host = scroll.host,
-      scroll.clipsToBounds || hasGlassRoom(scroll)
+      }) as? SceneScroll, let host = scroll.host
     else { return }
-    let rect = scroll.convert(view.bounds, from: view).offsetBy(
-      dx: -scroll.bounds.minX, dy: -scroll.bounds.minY)
-    let current = scroll.layer.mask as? CAShapeLayer
-    let port = current?.path?.boundingBoxOfPath ?? CGRect(origin: .zero, size: scroll.bounds.size)
+    let current = scroll.layer.mask
+    let shape = current as? CAShapeLayer
+    // The mask of `-exact-scroll-clip-margin` has no path. Its frame is the visible area.
+    let hasMargin = current != nil && shape == nil
+    guard hasMargin || scroll.clipsToBounds || hasGlassRoom(scroll) else { return }
+    let frame = hasMargin ? current!.frame : scroll.bounds
+    let rect = scroll.convert(view.bounds, from: view).offsetBy(dx: -frame.minX, dy: -frame.minY)
+    let port = shape?.path?.boundingBoxOfPath ?? CGRect(origin: .zero, size: frame.size)
     let expanded = rect.insetBy(dx: -8, dy: -8)
     guard port.contains(rect), !port.contains(expanded) else { return }
     let mask = current ?? CAShapeLayer()
     suppressLayerActions(mask)
-    mask.frame = scroll.bounds
+    mask.frame = frame
     let room = GlassRoom()
     suppressLayerActions(room)
     room.frame = expanded
@@ -152,8 +157,9 @@ private final class GlassHost {
 
   func sync(_ id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot, let node = snapshot.node(id),
-      let hostView = session.views[id]
+      let box = session.views[id]
     else { return retire(id, on: session) }
+    let hostView = boxEdgeContent(box)
     guard var row: ExactSceneMaterial = snapshot.row(id, .material) else {
       return retire(id, restoringTo: hostView, on: session)
     }
@@ -188,7 +194,7 @@ private final class GlassHost {
       hostView.insertSubview(ev, at: 0)
       effect = ev
       entries[id] = ev
-      refreshGradient(hostView)
+      refreshGradient(box)
       session.remountMaterialChildren(of: id)
     }
 
@@ -204,7 +210,7 @@ private final class GlassHost {
       if #available(iOS 26, *), !isGroup, isGlassMaterial(row.material), row.interactive == 2 {
         if effect.press == nil {
           let press = GlassPress(target: nil, action: nil)
-          press.install(on: hostView, behindChildrenIn: effect.contentView)
+          press.install(on: box, behindChildrenIn: effect.contentView)
           effect.press = press
         }
       } else {
@@ -213,7 +219,8 @@ private final class GlassHost {
       }
     }
 
-    let corners = session.layers[id] ?? (hostView.layer.cornerRadius > 0 ? hostView.layer : nil)
+    let face = boxEdgeFace(box).layer
+    let corners = session.layers[id] ?? (face.cornerRadius > 0 ? face : nil)
     clipCorners(id, from: corners, on: session)
   }
 
@@ -368,7 +375,7 @@ extension SessionView {
 
   func materialMountTarget(for view: UIView) -> UIView {
     guard view.tag > 0, let effect = glassHost?.entries[UInt32(view.tag)],
-      effect.superview === view
+      effect.superview === boxEdgeContent(view)
     else { return view }
     return effect.contentView
   }
@@ -394,7 +401,7 @@ extension SessionView {
       scroll.layer.mask?.sublayers = nil
       clip(id, scroll)
     }
-    glassHost?.retire(id, restoringTo: view, on: self, removingNode: false)
+    glassHost?.retire(id, restoringTo: boxEdgeContent(view), on: self, removingNode: false)
   }
 
   // Switching the material moves views and standalone paint layers between

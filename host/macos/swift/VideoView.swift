@@ -393,20 +393,6 @@ final class SceneVideoView: NSView, MacBorderSurface {
   }
 }
 
-/// Tells the app of an event of a video, if the engine still shows it.
-@MainActor func postMacVideo(
-  _ host: SessionView, _ id: UInt32, _ event: SceneNativeEvent, request: UInt64 = 0, _ value: String
-) {
-  guard !host.retired, let session = host.session, let scene = host.snapshot,
-    let node = scene.node(id)
-  else { return }
-  let target = ExactSceneTarget(
-    revision: scene.header.revision, node: id, generation: node.generation)
-  if postAppNativeEventWithRequest(session, target, event.rawValue, request, value, scene) {
-    host.take()
-  }
-}
-
 // VideoReports.swift replaces these in an app that handles a playback event of a video.
 @MainActor private func watchVideo<T: NSView>(
   _: T, _: AVPlayer?, _: String, _: AVPlayerLooper?

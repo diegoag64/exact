@@ -110,7 +110,7 @@ fn an_android_update_brings_the_files_its_features_need() {
         .iter()
         .find(|host| host.name == ANDROID_HOST)
         .unwrap();
-    let installed = linked(host, &["app-sources", "vectors"]);
+    let installed = linked(host, &["app-sources", "vectors", "collection"]);
     fixture.envelope.linked_capabilities.extend(installed);
     let mut store = fixture.open();
     let mut sequence = 1;
@@ -143,12 +143,21 @@ fn an_android_update_brings_the_files_its_features_need() {
         ),
         // The installed host reads the bytecode of every plan, and icons only for one that has them.
         (&[], &["app.plan"], "app-sources without app.ibc"),
+        (
+            &[],
+            &["app.plan", "app.ibc"],
+            "collection without app.collection",
+        ),
     ] {
         let error = stage(features, files).expect_err(reason);
         assert!(error.contains(reason), "{reason}: {error}");
     }
-    stage(&all, &["app.plan", "app.ibc", "vectors.bin"]).unwrap();
-    stage(&[], &["app.plan", "app.ibc"]).unwrap();
+    stage(
+        &all,
+        &["app.plan", "app.ibc", "vectors.bin", "app.collection"],
+    )
+    .unwrap();
+    stage(&[], &["app.plan", "app.ibc", "app.collection"]).unwrap();
 }
 
 /// An update brings nothing of a widget, so its widgets have to be the installed ones.
@@ -185,6 +194,44 @@ fn an_ios_update_with_another_widget_is_refused_by_its_name() {
         let said = |error: &String| refused.is_some_and(|reason| error.contains(reason));
         assert_eq!(error.is_some(), refused.is_some(), "{listed:?}: {error:?}");
         assert!(error.as_ref().is_none_or(said), "{listed:?}: {error:?}");
+    }
+}
+
+/// The app holds these tables by the numbers of its own plan, and an update brings none.
+#[test]
+fn an_apple_update_with_another_numbered_table_is_refused() {
+    for (prefix, what) in [
+        (IOS_ROUTES, "route settings"),
+        (MAC_ROUTES, "route settings"),
+        (IOS_WORLDS, "canvas worlds"),
+        (MAC_WORLDS, "canvas worlds"),
+    ] {
+        let own = &["a"][..];
+        for (installed, listed, taken) in [
+            (own, own, true),
+            (&[], &[], true),
+            (own, &["b"], false),
+            (own, &[], false),
+            (&[], own, false),
+        ] {
+            let mut fixture = Fixture::new();
+            let host = prefix.starts_with(MAC_HOST).then_some(MAC_HOST);
+            let named = |rows: &[&str]| {
+                let rows = rows.iter().map(|row| format!("{prefix}{row}"));
+                rows.chain(host.map(str::to_owned)).collect::<Vec<_>>()
+            };
+            let mut manifest = plain(&fixture, &FEATURE_HOSTS[0]);
+            manifest.linked_capabilities.extend(named(listed));
+            let caps = &mut fixture.envelope.linked_capabilities;
+            caps.retain(|cap| !cap.starts_with("host."));
+            caps.extend(named(installed));
+            let signed = fixture.signed(2, &manifest);
+            let staged = fixture.open().stage_update(signed.input(), SCHEMA);
+            let error = staged.map(drop).err().map(|error| error.to_string());
+            assert_eq!(error.is_none(), taken, "{prefix} {listed:?}: {error:?}");
+            let reason = format!("{what}, which only a new binary can change");
+            assert!(error.is_none_or(|error| error.contains(&reason)));
+        }
     }
 }
 

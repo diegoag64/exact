@@ -26,7 +26,7 @@
   "properties": {
     "quiet_push_when_shown": {
       "type": "boolean",
-      "description": "On iOS, keep a foreground push quiet when navigate matches the visible route's path and query.",
+      "description": "On iOS and Android, keep a foreground push quiet when navigate matches the visible route's path and query.",
       "x-ios-impact": "native-binary"
     },
     "toolchain": {
@@ -112,10 +112,10 @@
     },
     "launch": {
       "type": "array",
-      "description": "On macOS, launch modules run in the order listed. Each module supplies Swift sources in modules/<name>/apple/launch/. iOS builds reject nonempty launch lists.",
+      "description": "On macOS, launch modules run in the order listed. Each module supplies Swift sources in modules/<name>/apple/launch/. iOS builds reject nonempty launch lists. An app for both lists the modules in host.macos.launch.",
       "items": {
         "type": "string",
-        "pattern": "^[a-z][a-z0-9]*$"
+        "pattern": "^[a-z][a-z0-9-]*$"
       },
       "x-ios-impact": "native-binary"
     },
@@ -375,7 +375,7 @@
       "additionalProperties": false,
       "properties": {
         "client_shell": { "type": "boolean", "description": "Publish one shared document for client routes." },
-        "transition": { "type": "string", "const": "slide", "description": "Slide between visits in one web client shell stack on push, Back and Forward." },
+        "transition": { "type": "string", "enum": ["fade", "slide"], "description": "Move between visits in one web client shell. fade cross-fades on every visit. slide moves one web client shell stack on push, Back and Forward." },
         "external_paths": {
           "type": "array",
           "uniqueItems": true,
@@ -474,7 +474,7 @@
     },
     "web_shortcuts": {
       "type": "object",
-      "description": "Dispatch visible buttons' aria-keyshortcuts in the current document or modal. Chords listed in in_editors also act in editable fields. Chords listed in repeat may act on repeated keydown.",
+      "description": "Dispatch visible buttons' aria-keyshortcuts in the current document or modal. Editable fields keep the keys that type or edit, except the chords listed in in_editors. Chords listed in repeat may act on repeated keydown.",
       "additionalProperties": false,
       "properties": {
         "in_editors": {"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true},
@@ -714,7 +714,7 @@
       "type": "array",
       "uniqueItems": true,
       "items": { "type": "string", "minLength": 1 },
-      "description": "Surfaces of `worlds` whose game receives every finger, up to sixteen, each in a slot it keeps until it lifts. Android. A web page opts in with `multiTouch: true` in its page.mjs.",
+      "description": "Surfaces of `worlds` whose game receives every finger, up to sixteen, each in a slot it keeps until it lifts. Android and iOS. A web page opts in with `multiTouch: true` in its page.mjs.",
       "x-ios-impact": "native-binary"
     },
     "$schema": {
@@ -844,9 +844,9 @@
     },
     "renderer": {
       "type": "string",
-      "enum": ["platform", "canonical"],
+      "enum": ["platform", "uniform"],
       "default": "platform",
-      "description": "Who draws what the app does not say. `platform` is each platform's own drawing. `canonical` draws the app the same on every platform, its controls included (LLP 1172.023.007).",
+      "description": "Who draws what the app does not say. `platform` is each platform's own drawing. `uniform` draws the app the same on every platform, its controls included (LLP 1172.023.007).",
       "x-ios-impact": "native-binary"
     },
     "orientation": {
@@ -1001,7 +1001,7 @@
       "x-ios-impact": "native-binary"
     },
     "alternate_icons": {
-      "description": "Named iOS Home Screen icons. Supply a 1024x1024 PNG for each set and the primary icon. Names are unique ignoring case. AppIcon is reserved.",
+      "description": "Named icons for iOS and Android beside the app's own. Supply a 1024x1024 PNG for each set and the primary icon. Names are unique ignoring case. AppIcon is reserved.",
       "type": "array",
       "items": {
         "type": "object",
@@ -1066,6 +1066,48 @@
           "frequent": {
             "type": "boolean",
             "default": false
+          },
+          "android": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The parts of the notification that shows the activity on Android.",
+            "properties": {
+              "channel": {
+                "type": "string",
+                "minLength": 1,
+                "description": "An id of host.android.notificationChannels. Without one, the activity has a quiet channel of its own."
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A string field of the state."
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A string field of the state."
+              },
+              "progress": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A field of the state with a number from 0 to 1."
+              },
+              "chip": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A string field of the state, for the status bar of Android 16."
+              },
+              "when": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A number field of the state with a time in Unix milliseconds."
+              },
+              "visibility": {
+                "enum": ["private", "public"],
+                "default": "private",
+                "description": "`public` shows all the parts on the lock screen."
+              }
+            }
           }
         }
       },
@@ -1089,12 +1131,15 @@
           "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
           "description": "The root of the watch entry (LLP 1126.002 D4): the first component of `source`, compiled to its own live plan, which the watch app boots."
         },
+        "independent": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether users can install and run the watch app without the iPhone app."
+        },
         "sync": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "state"
-          ],
+          "minProperties": 1,
           "properties": {
             "state": {
               "type": "array",
@@ -1102,12 +1147,22 @@
               "uniqueItems": true,
               "items": {
                 "type": "string",
-                "pattern": "^_*[A-Za-z][A-Za-z0-9_-]*$"
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
               },
               "description": "Root `persist` states of both entries. The phone writes them and the watch reads them."
+            },
+            "watchState": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+              },
+              "description": "Root `persist` states of both entries. The watch writes them and the phone reads them."
             }
           },
-          "description": "What the iPhone app sends to the watch app."
+          "description": "Persisted states exchanged by the iPhone and watch apps."
         }
       },
       "description": "The app's watch entry: its own live plan (state, resources, timers, handlers), the app's screen on Apple Watch. Not a widget: no families, preview props or refresh.",
@@ -1425,7 +1480,7 @@
     },
     "shortcuts": {
       "type": "array",
-      "description": "The Web App Manifest's shortcuts: the app icon's menu, fixed per binary (LLP 1133.023 D3). Each opens its url at the navigation root, which the app must have. A browser shows them where it supports them. No native build uses them yet.",
+      "description": "The Web App Manifest's shortcuts: the app icon's menu, fixed per binary (LLP 1133.023 D3). Each opens its url at the navigation root, which the app must have. iOS lists them on the Home Screen. A browser shows them where it supports them.",
       "items": {
         "type": "object",
         "required": [
@@ -1504,7 +1559,7 @@
           }
         }
       },
-      "x-ios-impact": "metadata-only"
+      "x-ios-impact": "stamp-plist"
     },
     "intents": {
       "type": "object",
@@ -1571,6 +1626,11 @@
                       "minLength": 1,
                       "description": "What the parameter means and what it takes, for a caller choosing a value: App Intents' parameter description, the input schema's description on the web."
                     },
+                    "prompt": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "The question Siri asks when this value is missing."
+                    },
                     "entity": {
                       "type": "string",
                       "minLength": 1,
@@ -1589,6 +1649,15 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "openOnFailure": {
+                    "type": "boolean",
+                    "description": "Offer to open the app when the tool's fails when condition holds."
+                  },
+                  "systemImage": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The SF Symbol for the App Shortcut created by phrases."
+                  },
                   "phrases": {
                     "type": "array",
                     "items": {
@@ -1646,7 +1715,7 @@
     },
     "file_handlers": {
       "type": "array",
-      "description": "The W3C Web App Manifest's file handling declaration: what this app opens. A browser reads it. No native build uses it yet.",
+      "description": "The W3C Web App Manifest's file handling declaration: what this app opens. A browser reads it. Standalone macOS apps register the declared types as viewers.",
       "items": {
         "type": "object",
         "required": [
@@ -1903,7 +1972,7 @@
           "additionalProperties": false,
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
-            "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "appGroups": { "$ref": "#/$defs/appGroupsOutsideAppleApps" },
             "extendedVirtualAddressing": { "$ref": "#/$defs/memoryOutsideIos" },
             "increasedMemoryLimit": { "$ref": "#/$defs/memoryOutsideIos" },
             "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
@@ -2222,11 +2291,21 @@
               "x-ios-impact": "metadata-only"
             },
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
-            "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "appGroups": {
+              "description": "App Groups for the signed Mac app. A group. identifier requires a provisioning profile. A team prefix must match the signer.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^(group|[A-Z0-9]{10})(\\.[A-Za-z0-9-]+)+$",
+                "x-hint": "Use group.org.example.shared with a profile or prefix the group name with the signing team's ten-character ID."
+              }
+            },
             "extendedVirtualAddressing": { "$ref": "#/$defs/memoryOutsideIos" },
             "increasedMemoryLimit": { "$ref": "#/$defs/memoryOutsideIos" },
             "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
             "assets": { "$ref": "#/properties/assets" },
+            "launch": { "$ref": "#/properties/launch" },
             "mcpHttp": {
               "description": "Let the native store serve local MCP clients over HTTP at this URL.",
               "type": "string",
@@ -2247,16 +2326,29 @@
               "description": "Typed NSAppTransportSecurity settings."
             },
             "resources": {
-              "description": "Copy app-relative files or directories under Resources/. A signed direct release can also place one self-contained arm64 macOS executable at Helpers/<name>.",
+              "description": "Copy app files under Resources/ or install one executable under Helpers/. Use bin for a target in rust.module.package.",
               "type": "array",
               "items": {
-                "type": "object",
-                "required": ["from", "to"],
-                "additionalProperties": false,
-                "properties": {
-                  "from": { "type": "string", "minLength": 1 },
-                  "to": { "type": "string", "minLength": 1 }
-                }
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["from", "to"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": { "type": "string", "minLength": 1 },
+                      "to": { "type": "string", "minLength": 1 }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": ["bin", "to"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "bin": { "type": "string", "minLength": 1 },
+                      "to": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                ]
               }
             },
             "urlSchemes": {
@@ -2286,7 +2378,7 @@
           "description": "The Android host's settings.",
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
-            "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "appGroups": { "$ref": "#/$defs/appGroupsOutsideAppleApps" },
             "extendedVirtualAddressing": { "$ref": "#/$defs/memoryOutsideIos" },
             "increasedMemoryLimit": { "$ref": "#/$defs/memoryOutsideIos" },
             "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
@@ -2302,6 +2394,14 @@
               "pattern": "^([1-9][0-9]{0,8}|1[0-9]{9}|20[0-9]{8}|2100000000)$",
               "x-hint": "Use a decimal string from 1 to 2100000000 without leading zeros.",
               "description": "The version code for a direct APK. Overrides app.buildNumber."
+            },
+            "abis": {
+              "type": "array",
+              "items": { "enum": ["arm64-v8a", "armeabi-v7a"], "x-hint": "Use arm64-v8a or armeabi-v7a." },
+              "minItems": 1,
+              "uniqueItems": true,
+              "default": ["arm64-v8a"],
+              "description": "Native libraries to include in a direct Android APK built from source."
             },
             "minSdkVersion": {
               "type": "integer",
@@ -2328,6 +2428,31 @@
                 }
               },
               "description": "The channels on which scheduleLocal can post."
+            },
+            "carAppService": {
+              "type": "object",
+              "required": ["name", "category", "minCarApiLevel"],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$",
+                  "x-hint": "Write the class with its package, such as com.example.charge.ChargeCarService.",
+                  "description": "The class in one of the app's modules that extends dev.exact.car.PoiCarAppService."
+                },
+                "category": {
+                  "enum": ["POI", "NAVIGATION", "WEATHER", "IOT", "MEDIA"],
+                  "x-hint": "Android deprecates CHARGING and PARKING. Write POI for both.",
+                  "description": "What the car app does. POI covers charging, parking and other places."
+                },
+                "minCarApiLevel": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8,
+                  "description": "The lowest Car App API level that the screens need."
+                }
+              },
+              "description": "Declare a Kotlin service that draws screens for Android Auto with the Car App Library."
             },
             "television": {
               "type": "object",
@@ -2362,7 +2487,7 @@
           "description": "The linux host's settings.",
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
-            "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "appGroups": { "$ref": "#/$defs/appGroupsOutsideAppleApps" },
             "extendedVirtualAddressing": { "$ref": "#/$defs/memoryOutsideIos" },
             "increasedMemoryLimit": { "$ref": "#/$defs/memoryOutsideIos" },
             "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
@@ -2375,7 +2500,7 @@
           "description": "The windows host's settings.",
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
-            "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "appGroups": { "$ref": "#/$defs/appGroupsOutsideAppleApps" },
             "extendedVirtualAddressing": { "$ref": "#/$defs/memoryOutsideIos" },
             "increasedMemoryLimit": { "$ref": "#/$defs/memoryOutsideIos" },
             "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
@@ -2388,7 +2513,7 @@
           "description": "The tvos host's settings.",
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
-            "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "appGroups": { "$ref": "#/$defs/appGroupsOutsideAppleApps" },
             "extendedVirtualAddressing": { "$ref": "#/$defs/memoryOutsideIos" },
             "increasedMemoryLimit": { "$ref": "#/$defs/memoryOutsideIos" },
             "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
@@ -2401,7 +2526,7 @@
           "description": "The watchos host's settings.",
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
-            "appGroups": { "$ref": "#/$defs/appGroupsOutsideIos" },
+            "appGroups": { "$ref": "#/$defs/appGroupsOutsideAppleApps" },
             "extendedVirtualAddressing": { "$ref": "#/$defs/memoryOutsideIos" },
             "increasedMemoryLimit": { "$ref": "#/$defs/memoryOutsideIos" },
             "mailClient": { "$ref": "#/$defs/mailClientOutsideIos" },
@@ -2925,9 +3050,9 @@
       "not": {},
       "x-hint": "Remove mailClient from this host. Only host.ios.mailClient asks for the default mail app entitlement. On other hosts, handle mailto in protocol_handlers."
     },
-    "appGroupsOutsideIos": {
+    "appGroupsOutsideAppleApps": {
       "not": {},
-      "x-hint": "Remove appGroups from this host. Only host.ios.appGroups joins App Groups."
+      "x-hint": "Remove appGroups from this host. Use host.ios.appGroups or host.macos.appGroups."
     },
     "spokenAppName": {
       "type": "string",

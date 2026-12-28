@@ -71,7 +71,8 @@ mod ground;
 mod grouped;
 pub(crate) mod head;
 mod height_drag;
-pub(crate) mod img_dims;
+pub(crate) mod image_fade;
+mod img_dims;
 mod keyframes;
 mod known_values;
 pub(crate) mod leaf_updates;
@@ -98,6 +99,7 @@ mod output_measure;
 mod page_data;
 pub use output_measure::{report_largest_page, Measure};
 mod offline;
+mod page_motion;
 mod page_scroll;
 mod paint_edit;
 mod paint_ranges;
@@ -129,6 +131,7 @@ mod scroll_zoom;
 pub mod sdui;
 mod shapes;
 pub(crate) mod snapshot;
+mod startup_modules;
 mod static_pages;
 mod swipes;
 mod tab_keys;
@@ -311,14 +314,17 @@ fn prepare_inner(
         return Err(last.into());
     }
     let authored = compiled;
+    census.restored = web_persist::restored(compiled);
     let mut compiled = compiled.clone();
     lower_plan(&mut compiled, admitted, !options.development)?;
     let mut expansions = std::borrow::Cow::Borrowed(map.expansions());
+    let mut moved = known_values::Moved::new();
     if !options.development && !census.check_only {
         let settled = known_values::settle(compiled, &expansions)
             .map_err(input_error("Repair the plan expression"))?;
-        compiled = settled.0;
-        expansions = std::borrow::Cow::Owned(settled.1);
+        compiled = settled.plan;
+        expansions = std::borrow::Cow::Owned(settled.notes);
+        moved = settled.moved;
     }
     let reading = timed();
     let compiled_text = map.compiled_sources().collect::<BTreeMap<_, _>>();
@@ -476,6 +482,7 @@ fn prepare_inner(
     let mut plan = plan::Plan::new(&compiled);
     plan.event_fields = Some(map.event_fields());
     plan.expansions = Some(&expansions);
+    plan.moved = Some(&moved);
     plan.places = Some((map, app));
     readers.check_baked(&plan, &mut replies, map, app)?;
     plan.facts.replies = replies;
@@ -494,7 +501,10 @@ fn prepare_inner(
     if census.embed.is_none() && census.fragment.is_none() && routes::declared(&plan).reset {
         let key = route_window::app_id_hash(&plan, census.app_id.as_deref());
         let script = concat!("<script>", include_str!("past-page.js"), "</script>");
+        let drop = web_persist::drop_restored(census);
+        let script = web_persist::with_drop(script, drop.as_deref());
         plan.facts.route_options.fresh = Some(script.replace("/*app.key*/", &key));
+        plan.facts.route_options.restored = drop;
     }
     if standalone {
         plan.facts.route_options.sheets = map.declared_modals().iter().cloned().collect();
@@ -517,8 +527,8 @@ fn prepare_inner(
                 .map_err(input_error("Choose a cookie-safe app base path"))?,
         });
     }
-    routes::slide::admit(&plan, standalone)?;
-    let collected = assets::collect(
+    page_motion::admit(&mut plan, standalone)?;
+    let mut collected = assets::collect(
         &plan,
         app,
         standalone.then_some(manifest),
@@ -542,6 +552,9 @@ fn prepare_inner(
     plan.facts.asset_dims = std::sync::Arc::new(collected.dims());
     plan.facts.asset_urls = std::sync::Arc::new(collected.urls());
     plan.facts.templates = std::sync::Arc::new(collected.templates);
+    if plan.has_pictures() {
+        collected.head_sources.pictures();
+    }
     plan.facts.data_symbols = projection::props::artwork::data_symbols(&plan);
     let fonts = projection::styles::font_faces(&plan)
         .map_err(input_error("Use a local font file in the assets directory"))?;
@@ -869,7 +882,8 @@ fn prepare_inner(
             ColdEntries::CompareDeferred => regions::eligible(&plan),
         };
     census.split_regions = !options.development && (request_regions || literal_regions);
-    // SDUI's document policy excludes the blob modules used by transactional route splits.
+    // SDUI's document policy excludes the blob modules used by transactional route splits, and its
+    // import map would be the second in a page of the data split.
     let uses_sdui = options.fragment.is_none() && sdui::publish::plan_uses_sdui(&plan);
     if uses_sdui {
         collected
@@ -890,8 +904,9 @@ fn prepare_inner(
     ) && !uses_sdui
         && can_split;
     let account = admission::auth::declared(&plan);
-    let split_shell = cache_session && snapshot.is_none() && !uses_sdui;
+    let split_shell = cache_session && snapshot.is_none();
     census.data_regions = (full_documents || split_shell)
+        && !uses_sdui
         && (!account || client_shell)
         && drawing::Drawings::data_blockers(&plan).is_empty()
         && routed
@@ -995,7 +1010,7 @@ fn prepare_inner(
         route_documents::project(&shared, &plan, census, &routes, alone, &mut out)?;
     }
     OpenStage::Assemble.report(options, census)?;
-    route_documents::project_large(
+    route_documents::project_early(
         &shared,
         &plan,
         census,
@@ -1072,6 +1087,9 @@ fn prepare_inner(
         &mut import_map,
     )?;
     tx_lazy::maybe_wrap_documents(&plan, options, census, &document_files, &mut files);
+    if publishes {
+        startup_modules::request(&plan, &routes, &mut files);
+    }
     // A cold shell can mount its first mask from a sibling template.
     if split.file_mask {
         mask_retries.extend(split.scripted.iter().cloned());
@@ -1217,7 +1235,9 @@ fn prepare_inner(
     }
     // A refused projection has no finished files to read.
     let route_loading = if publishes && census.refusals.is_empty() {
-        let split = census.split_regions || tx_split || census.data_regions;
+        // The continuation takes an app that needs the data split only when that split refuses it.
+        let continued = census.split_regions && !regions::guards_need_data_split(&plan);
+        let split = continued || tx_split || census.data_regions;
         let app_rules = [
             (
                 account && !client_shell,
@@ -1325,6 +1345,8 @@ fn prepare_inner(
 
 #[cfg(test)]
 pub(crate) mod census_tests;
+#[cfg(test)]
+mod derive_chain_tests;
 #[cfg(test)]
 pub(crate) mod expr_tests;
 #[cfg(test)]

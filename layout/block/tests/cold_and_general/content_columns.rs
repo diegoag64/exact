@@ -182,7 +182,7 @@ impl SolverFrame for Asks {
 /// limits, or that has another width for a percentage in it.
 #[test]
 fn a_grid_does_not_answer_with_widths_kept_for_another_question() {
-    let plain = IntrinsicInput::default;
+    let plain = || IntrinsicInput::new(HeightKnown::First);
     let within = |width| IntrinsicInput {
         percent_basis: [Some(units(width)), None],
         ..plain()

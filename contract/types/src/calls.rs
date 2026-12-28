@@ -1049,6 +1049,13 @@ pub(super) fn unknown_function(
             span,
         );
     }
+    if name == "color" {
+        return TypeError::new(
+            "type-unknown-function",
+            "`color(…)` is an argument of a surface, as in `canvas surface=board(dot=color(\"board.dot\"))`. A style takes the colour's name alone".into(),
+            span,
+        );
+    }
     let mut message = format!(
         "`{name}` is not in the stdlib roster and is not an action; data comes from a `resource`"
     );
@@ -1066,6 +1073,7 @@ pub(super) fn unknown_function(
             | "exactTransport"
             | "exactMIDI"
             | "exactActivities"
+            | exact_plan::FRAMES
     ) {
         let call = if matches!(name, "exactSurface" | "exactCanvasPerformance") {
             format!("{name}(\"world\")")

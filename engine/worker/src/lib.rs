@@ -112,6 +112,13 @@ type WheelRun = ();
 type Motion = (Observation, WheelRun);
 
 impl<C> Call<C> {
+    #[cfg(all(exact_native, exact_host_appkit, exact_snap_changes))]
+    fn snap_change(&self) -> bool {
+        matches!(self, Self::Post(Event::Shown { input, .. }, _)
+            | Self::ReservedEnd(Event::Shown { input, .. }, _)
+            if matches!(**input, Event::Native { kind: NativeEvent::ScrollSnapChange, .. }))
+    }
+
     fn scroll(&self) -> Option<&Observation> {
         let (Self::Post(Event::Observed { record, .. }, _)
         | Self::ReservedEnd(Event::Observed { record, .. }, _)) = self
@@ -302,6 +309,8 @@ struct State<C> {
     capacity: usize,
     reserved_ends: usize,
     reserved_swipes: usize,
+    #[cfg(all(exact_native, exact_host_appkit, exact_snap_changes))]
+    reserved_snaps: usize,
     next: Sequence,
     active: Option<Sequence>,
     activity: Activity,
@@ -321,6 +330,8 @@ struct State<C> {
 impl<C> State<C> {
     fn reserve_count(&mut self, call: &Call<C>) -> &mut usize {
         match call {
+            #[cfg(all(exact_native, exact_host_appkit, exact_snap_changes))]
+            call if call.snap_change() => &mut self.reserved_snaps,
             Call::ReservedEnd(Event::Shown { .. }, _) => &mut self.reserved_swipes,
             _ => &mut self.reserved_ends,
         }
@@ -336,8 +347,10 @@ impl<C> State<C> {
 
     fn full(&self, reserve: bool) -> bool {
         let reserved = usize::from(reserve) + usize::from(reserve && self.active.is_some());
-        let full = self.queue.len() - self.reserved_ends - self.reserved_swipes + reserved
-            >= self.capacity;
+        let used = self.queue.len() - self.reserved_ends - self.reserved_swipes;
+        #[cfg(all(exact_native, exact_host_appkit, exact_snap_changes))]
+        let used = used - self.reserved_snaps;
+        let full = used + reserved >= self.capacity;
         #[cfg(test)]
         let full = full && self.seed != tests::Seed::Unbounded;
         full
@@ -598,6 +611,8 @@ where
                 capacity,
                 reserved_ends: 0,
                 reserved_swipes: 0,
+                #[cfg(all(exact_native, exact_host_appkit, exact_snap_changes))]
+                reserved_snaps: 0,
                 next: 0,
                 active: None,
                 activity: Activity::Running,
@@ -806,6 +821,11 @@ where
             // An accepted swipe owes one terminal even when scroll completions
             // fill their reserve. Both remain bounded and keep their FIFO order.
             let end = match &call {
+                // A snap change precedes its completed offset. Neither may spend the other's slot.
+                #[cfg(all(exact_native, exact_host_appkit, exact_snap_changes))]
+                call if call.snap_change() => {
+                    s.reserved_snaps < s.capacity && s.reserved_ends < s.capacity
+                }
                 #[cfg(all(exact_native, exact_host_appkit))]
                 Call::Post(Event::Shown { input, .. }, _) => {
                     use exact_scene::wheel_payload::HistorySwipePayload;
@@ -1139,6 +1159,8 @@ fn publish<'a, E: Engine>(
     s.active = None;
     s.activity = Activity::Idle;
     let retry = !s.full(true) && mem::take(&mut s.waiting_to_deliver);
+    #[cfg(test)]
+    let retry = retry && s.seed != tests::Seed::LostRetry;
     let available = retry
         || !matches!(revision, Ok(None))
         || !work.is_empty()

@@ -52,16 +52,64 @@ component App:
 }
 
 #[test]
+fn each_window_reads_the_last_refused_update_and_follows_a_new_one() {
+    let plan = contract::compile(
+        r#"type Release = { refusedReason: string, refusedSeq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `Refused ${release.refusedSeq} ${release.refusedReason}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let app = super::AndroidApp::from_bytes(&plan).unwrap();
+    let open = |id| {
+        let mut window = Session::new_in_app(
+            &app,
+            id,
+            id == 1,
+            false,
+            "/",
+            None,
+            exact_engine_api::DEFAULT_VIEWPORT,
+            Default::default(),
+            crate::FixedMeasure,
+            || {},
+        )
+        .unwrap();
+        window.take_and_acknowledge_delta().unwrap();
+        window
+    };
+    let shows = |window: &Session, expected: &str| {
+        let texts = window.snapshot().tables().sides.texts;
+        assert!(
+            texts.values().any(|(_, text)| text.trim_end() == expected),
+            "{texts:?}"
+        );
+    };
+    shows(&open(1), "Refused 0");
+    *app.refused() = ("boot".into(), 46);
+    let mut window = open(2);
+    shows(&window, "Refused 46 boot");
+    assert!(!window.show_refusal(&app, 10));
+    *app.refused() = ("content".into(), 47);
+    assert!(window.show_refusal(&app, 20));
+    window.take_and_acknowledge_delta().unwrap();
+    shows(&window, "Refused 47 content");
+}
+
+#[test]
 fn window_preferences_are_known_when_the_first_state_is_initialized() {
     let plan = contract::compile(
-        r#"type Media = { prefersReducedMotion: bool, prefersColorScheme: string }
+        r#"type Media = { prefersReducedMotion: bool, prefersColorScheme: string, orientationType: string, orientationAngle: number }
 component App:
   resource media = exactViewport() as shape Media
   view:
-    Intro(still=media.prefersReducedMotion, scheme=media.prefersColorScheme)
-component Intro(still: bool, scheme: string):
+    Intro(still=media.prefersReducedMotion, scheme=media.prefersColorScheme, position=`${media.orientationType} ${media.orientationAngle}`)
+component Intro(still: bool, scheme: string, position: string):
   state launch = still
-  state initial = scheme
+  state initial = `${position} ${scheme}`
   view:
     text `${initial}:${launch ? "still" : "animate"}`
 "#,
@@ -69,19 +117,20 @@ component Intro(still: bool, scheme: string):
     .unwrap()
     .encode();
     let viewport = Viewport {
-        width: 390.,
-        height: 844.,
+        width: 844.,
+        height: 390.,
         font: 16.,
     };
     let app = super::AndroidApp::from_bytes(&plan).unwrap();
-    for (dark, reduced_motion, expected) in [
-        (true, true, "dark:still"),
-        (false, false, "light:animate"),
-        (true, false, "dark:animate"),
+    for (dark, reduced_motion, turn, expected) in [
+        (true, true, 3, "landscape-secondary 270 dark:still"),
+        (false, false, 4, "landscape-primary 0 light:animate"),
+        (true, false, 1, "landscape-primary 90 dark:animate"),
     ] {
         let inputs = || crate::BootInputs {
             dark,
             reduced_motion,
+            screen_turn: turn,
             ..Default::default()
         };
         let insets = Default::default;
@@ -251,6 +300,87 @@ component App:
     }
 }
 
+#[test]
+fn a_mouse_that_comes_and_goes_changes_the_pointers_at_hand() {
+    let plan = contract::compile(
+        r#"type Pointers = { pointer: string, hover: string, anyPointer: string[], anyHover: string }
+component App:
+  resource v = exactViewport() as shape Pointers
+  view:
+    text `${v.pointer} ${v.hover} ${v.anyPointer.join(",")} ${v.anyHover}`
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    assert!(session.set_dark(true));
+    // This test runs on a computer, where the mouse stays the main pointer.
+    for (kinds, expected) in [
+        (1, "coarse none coarse none"),
+        (3, "fine hover coarse,fine hover"),
+        (1, "coarse none coarse none"),
+        (2, "fine hover fine hover"),
+    ] {
+        assert!(session.set_pointers(kinds, 0), "{expected}");
+        session.take_and_acknowledge_delta().unwrap();
+        let texts = session.snapshot().tables().sides.texts;
+        assert!(texts.values().any(|(_, t)| t == expected), "{texts:?}");
+        assert!(!session.set_pointers(kinds, 0));
+        assert_eq!(session.engine().viewport_sample().preferences & 16, 16);
+    }
+}
+
+/// Chrome on Android gives the same pairs for these rotations.
+#[test]
+fn a_resize_carries_the_position_of_the_screen() {
+    let plan = contract::compile(
+        r#"type Screen = { orientationType: string, orientationAngle: number, width: number, prefersReducedMotion: bool }
+component App:
+  resource v = exactViewport() as shape Screen
+  view:
+    text `${v.orientationType} ${v.orientationAngle} ${v.width} ${v.prefersReducedMotion}`
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    session.take_and_acknowledge_delta().unwrap();
+    // A phone, then a tablet that is naturally landscape. 90 to 270 is half a turn at one size.
+    for (turn, width, expected) in [
+        (1, 844., "landscape-primary 90 844"),
+        (3, 844., "landscape-secondary 270 844"),
+        (2, 390., "portrait-secondary 180 390"),
+        (0, 390., "portrait-primary 0 390"),
+        (4, 844., "landscape-primary 0 844"),
+        (4 + 1, 390., "portrait-secondary 90 390"),
+        (4 + 2, 844., "landscape-secondary 180 844"),
+        (4 + 3, 390., "portrait-primary 270 390"),
+    ] {
+        let window = Viewport {
+            width,
+            height: 1234. - width,
+            font: 16.,
+        };
+        // The position waits for the size of its window.
+        session.set_screen_turn(turn);
+        assert!(session.take_delta().is_none(), "{expected}");
+        session.resize_window(window, Default::default(), 0., false, 0);
+        let mut shows = |still: bool| {
+            session.take_and_acknowledge_delta().unwrap();
+            let texts = session.snapshot().tables().sides.texts;
+            let expected = format!("{expected} {still}");
+            assert!(texts.values().any(|(_, t)| *t == expected), "{texts:?}");
+            assert!(session.take_delta().is_none(), "one commit for {expected}");
+        };
+        shows(false);
+        assert!(session.set_reduced_motion(true, 0));
+        session.take_and_acknowledge_delta().unwrap();
+        assert!(session.set_reduced_motion(false, 0));
+        session.take_and_acknowledge_delta().unwrap();
+        session.resize_window(window, Default::default(), 0., false, 0);
+        assert!(session.take_delta().is_none(), "the same window");
+    }
+    assert_eq!(session.last_error(), "");
+}
+
 /// The page ends at the keyboard, or its bottom safe area does, and the app still learns its height.
 #[test]
 fn a_page_without_a_keyboard_policy_reads_the_height_of_the_keyboard() {
@@ -413,6 +543,56 @@ fn a_damaged_start_reports_what_a_restore_or_a_resize_does() {
         assert_eq!(damaged.take_error(), both);
         assert!(damaged.take_error().is_empty());
         assert_eq!(both.lines().count(), 1, "{both}");
+    }
+}
+
+/// `ExactActivity` puts `export_nav_snapshot` in the saved instance state and boots from it.
+#[test]
+fn a_recreated_window_has_its_restored_values_with_or_without_routes() {
+    let source = r#"component App:
+  state selection = "" restore
+  action choose:
+    selection = "A"
+  view:
+    button (selection == "" ? "None" : selection) testId="choose" press=choose
+"#;
+    for routes in ["", "routes nav:\n  home \"/\"\n"] {
+        let plan = contract::compile(&format!("{routes}{source}"))
+            .unwrap()
+            .encode();
+        let app = super::AndroidApp::from_bytes(&plan).unwrap();
+        let boot = |saved: Option<&[u8]>| {
+            let window = Viewport {
+                width: 390.,
+                height: 844.,
+                font: 16.,
+            };
+            let bars = Default::default();
+            let measure = crate::FixedMeasure;
+            Session::new_in_app(
+                &app,
+                1,
+                true,
+                false,
+                "/",
+                saved,
+                window,
+                bars,
+                measure,
+                || {},
+            )
+            .unwrap()
+        };
+        let selection =
+            |session: &Session| session.engine().slot_by_name("selection").cloned().unwrap();
+        let mut first = boot(None);
+        assert_eq!(selection(&first), Value::str(""));
+        press(&mut first, 0);
+        let saved = first.export_nav_snapshot().unwrap();
+        let mut again = boot(Some(&saved));
+        assert_eq!(again.take_error(), "");
+        assert_eq!(selection(&again), Value::str("A"));
+        assert_eq!(selection(&boot(None)), Value::str(""));
     }
 }
 
@@ -684,7 +864,7 @@ fn launch_window(plan: &exact_plan::Plan, attached: bool) -> Session {
 const LAUNCH: &str = r#"openURL("https://example.com")
     share(text="Hi")"#;
 #[cfg(exact_android_share)]
-const LAUNCHED: [&str; 2] = ["https://example.com", "\0\0Hi"];
+const LAUNCHED: [&str; 2] = ["https://example.com", "\0\0\0Hi"];
 
 #[test]
 fn root_settings_survive_a_cold_start_before_dependent_initializers() {

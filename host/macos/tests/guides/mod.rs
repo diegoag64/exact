@@ -1,35 +1,12 @@
 //! Apps that a guide shows in full. The guide holds the only copy of their code.
 use super::*;
 
-/// Write the files under `heading` of `guide`, each named on its code fence, and add a launch
-/// part that uses the app as a person would.
+mod files;
+
+/// Write the files of `heading`, and add a launch part that uses the app as a person would.
 fn app(guide: &str, heading: &str, check: &str) -> tempfile::TempDir {
-    let text = fs::read_to_string(workspace_root().join(guide)).unwrap();
-    let start = format!("\n{heading}\n");
-    assert_eq!(text.matches(&start).count(), 1, "{guide} {heading}");
-    let level = heading.split(' ').next().unwrap().len();
     let app = tempfile::tempdir().unwrap();
-    let mut file: Option<(PathBuf, String)> = None;
-    for line in text.split_once(&start).unwrap().1.lines() {
-        if let Some((_, body)) = &mut file {
-            if line != "```" {
-                *body += line;
-                body.push('\n');
-                continue;
-            }
-            let (path, body) = file.take().unwrap();
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, body).unwrap();
-        } else if let Some(fence) = line.strip_prefix("```") {
-            let name = fence
-                .split_once(' ')
-                .expect("a fence without a file name")
-                .1;
-            file = Some((app.path().join(name), String::new()));
-        } else if line.starts_with('#') && line.split(' ').next().unwrap().len() <= level {
-            break;
-        }
-    }
+    files::write(&workspace_root().join(guide), heading, app.path());
     let launch = app.path().join("modules/check/apple/launch");
     fs::create_dir_all(&launch).unwrap();
     fs::write(launch.join("Check.swift"), check).unwrap();
@@ -47,17 +24,21 @@ fn edit(app: &Path, change: impl FnOnce(&mut serde_json::Value)) {
 }
 
 fn run(app: &Path, out: &str, args: &[&str], folder: Option<&Path>) {
+    let status = status(app, out, args, folder);
+    assert!(status.success(), "{status}");
+}
+
+fn status(app: &Path, out: &str, args: &[&str], folder: Option<&Path>) -> std::process::ExitStatus {
     let out = workspace_root().join("target/macos-guides").join(out);
     let executable = build_app(app, &release_in(out)).unwrap().executable;
     let home = tempfile::tempdir().unwrap();
-    let status = run_probe_command(
+    run_probe_command(
         &executable,
         Command::new(&executable)
             .args(args)
             .envs(folder.map(|path| ("EXPORTS", path)))
             .env("CFFIXED_USER_HOME", home.path().canonicalize().unwrap()),
-    );
-    assert!(status.success(), "{status}");
+    )
 }
 
 #[test]
@@ -70,6 +51,41 @@ fn exported_files_keep_what_a_folder_has() {
     );
     let stick = export::Stick::insert();
     run(app.path(), "export", &[], Some(&stick.volume()));
+}
+
+#[test]
+#[ignore = "opens the Quick Look panel over an AppKit window"]
+fn seeded_the_preview_follows_the_list_and_ends_with_its_window() {
+    let app = app(
+        "docs/site/pages/platforms/macos.md",
+        "## Preview a document",
+        include_str!("Preview.swift"),
+    );
+    // The third document of the page has no file.
+    let documents = app.path().join("assets/documents");
+    fs::create_dir_all(&documents).unwrap();
+    for name in ["budget", "minutes"] {
+        fs::write(documents.join(name).with_extension("txt"), name).unwrap();
+    }
+    run(app.path(), "preview", &[], None);
+
+    let provider = app.path().join("modules/preview/macos/Preview.swift");
+    let source = fs::read_to_string(&provider).unwrap();
+    for (from, to) in [
+        (
+            "    window.sendEvent(key)\n    return true\n",
+            "    return false\n",
+        ),
+        (
+            "NSWindow.willCloseNotification",
+            "NSWindow.didResizeNotification",
+        ),
+    ] {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        fs::write(&provider, source.replace(from, to)).unwrap();
+        let status = status(app.path(), "preview", &[], None);
+        assert_eq!(status.code(), Some(1), "{from} went unnoticed");
+    }
 }
 
 #[test]

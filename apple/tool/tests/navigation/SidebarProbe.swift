@@ -1,10 +1,47 @@
+func exact_session_url(_ raw: UnsafeMutableRawPointer, _ length: UnsafeMutablePointer<Int>)
+  -> UnsafePointer<UInt8>?
+{
+  let path: StaticString =
+    Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().snapshot!.entries.isEmpty
+    ? "/deck/42" : "/new"
+  length.pointee = path.utf8CodeUnitCount
+  return path.utf8Start
+}
+
+extension SessionView {
+  func testIdentifier(_ id: UInt32) -> String? { "node-\(id)" }
+  var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
+}
+
+extension Snapshot {
+  var entries: [ExactSceneEntry] { inertNodes.contains(13) ? [ExactSceneEntry()] : [] }
+}
+
+extension ExactSceneEntry {
+  var modal_group: UInt32 { 1 }
+}
+
+// A command-line simulator probe has no render server frame to snapshot.
+private final class SlotView: UIView {
+  override func snapshotView(afterScreenUpdates: Bool) -> UIView? { UIView() }
+}
+
+private final class ForwardingSlot: UIViewController {
+  override func loadView() { view = SlotView() }
+}
+@MainActor func makeTabSlot(_ host: SessionView) -> UIViewController { ForwardingSlot() }
+
 @main
 @MainActor
 struct SidebarProbe {
   static func main() {
     guard #available(iOS 18.0, *) else {
-      print("SIDEBAR_SKIPPED")
-      exit(0)
+      fputs("The sidebar test requires iPadOS 18 or later.\n", stderr)
+      exit(2)
+    }
+    guard UIDevice.current.userInterfaceIdiom == .pad else {
+      fputs("The sidebar test requires an iPad simulator.\n", stderr)
+      exit(2)
     }
     var failures: [String] = []
     func check(_ ok: Bool, _ message: String) { if !ok { failures.append(message) } }
@@ -21,6 +58,7 @@ struct SidebarProbe {
     var tabs: [(node: UInt32, title: String)] = [(3, "Library"), (4, "Review"), (5, "Stats")]
     var adaptive: UInt32 = 1
     var inert: UInt32 = 0
+    var search: UInt32 = 0
     func show(_ selected: UInt32) {
       let nodes = tabs.map(\.node)
       snap.all = [1, 10, 2] + nodes
@@ -31,7 +69,8 @@ struct SidebarProbe {
         snap.parents[tab.node] = 2
         snap.itemRows[tab.node] = ExactSceneTabBarItem(
           node: tab.node, bar: 2, ordinal: UInt32(index),
-          flags: (tab.node == selected ? 1 : 0) | (tab.node == inert ? 16 : 0))
+          flags: (tab.node == selected ? 1 : 0) | (tab.node == inert ? 16 : 0)
+            | (tab.node == search ? 4 : 0))
         snap.sideTexts.texts[UInt64(tab.node)] = "\(tab.title.utf8.count):\(tab.title)4:star0:"
       }
       snap.tabBarRow = ExactSceneTabBar(
@@ -147,6 +186,43 @@ struct SidebarProbe {
       check(hidden() == ["Stats"], "an inert Stats in another bar hides \(hidden())")
     }
 
+    snap.names = [3: "Shared", 5: "Shared"]
+    for searchNode: UInt32 in [0, 6] {
+      search = searchNode
+      if search != 0 { tabs.swapAt(0, 3) }
+      for sidebar in [false, true] {
+        bar.sidebar.isHidden = !sidebar
+        for off: UInt32 in [3, 5, 5, 3] {
+          inert = off
+          tabs.swapAt(1, 2)
+          show(4)
+          session.syncTabBarHost()
+          window.layoutIfNeeded()
+          let host = TabBarHost.attached(to: session)!
+          _ = host.accessibleChrome()
+          var rest = host.shownChrome()
+          var checked = Set<UInt32>()
+          while let view = rest.popLast() {
+            rest += view.subviews
+            guard let label = view as? UILabel,
+              let tab = tabs.first(where: { $0.title == label.text }),
+              snap.names[tab.node] != nil,
+              let cell = sequence(first: view, next: \.superview).first(where: {
+                $0 is UICollectionViewCell
+              })
+            else { continue }
+            checked.insert(tab.node)
+            let hidden = tab.node == off
+            check(
+              cell.accessibilityElementsHidden == hidden && cell.isUserInteractionEnabled != hidden,
+              "shared name on \(tab.title), inert \(off), sidebar \(sidebar), search \(search)")
+          }
+          check(checked == [3, 5], "missing tabs with a shared name")
+        }
+      }
+    }
+    search = 0
+    snap.names = [:]
     // A tab opens for the first time in the revision that moves it and adds a tab beside it.
     tabs = [(7, "Notes"), (5, "Stats"), (4, "Review"), (3, "Decks"), (6, "Extra")]
     inert = 6
@@ -171,7 +247,7 @@ struct SidebarProbe {
       today !== review && review.parent === slots[1] && review.viewControllers.count == 1,
       "a new tab took over the stack of Review")
     check(
-      today.parent === bar.selectedTab?.viewController && today.viewControllers.count == 1,
+      today.parent?.parent === bar.selectedTab?.viewController && today.viewControllers.count == 1,
       "a new tab opened without its page")
 
     // The app takes the sidebar back, and offers it again beside another tab.
@@ -186,6 +262,110 @@ struct SidebarProbe {
     show(4)
     session.syncTabBarHost()
     check(bar.mode == .tabSidebar && last.parent === slot, "the new sidebar replaced a stack")
+    snap.kids[1] = [10, 9, 2]
+    snap.kids[9] = [11]
+    snap.kids[11] = [12, 13]
+    func item(_ id: UInt32, _ flags: UInt32, _ title: String, _ path: String = "") {
+      snap.itemRows[id] = ExactSceneTabBarItem(node: id, bar: 2, ordinal: 0, flags: flags)
+      snap.sideTexts.texts[UInt64(id)] = "\(title.utf8.count):\(title)\(path.utf8.count):\(path)0:"
+    }
+    item(11, 192, "Favorites")
+    item(12, 256, "Birds", "/deck/42")
+    item(13, 768, "New Deck")
+    session.syncTabBarHost()
+    if let group = bar.tabs.last as? UITabGroup, let deck = group.children.first {
+      check(
+        group.sidebarAppearance == .rootSection && group.title == "Favorites", "missing heading")
+      if #available(iOS 26.1, *) {
+        check(group.isCollapsedByDefault, "missing initial collapse")
+        group.isCollapsedByDefault = false
+      }
+      check(
+        second.viewController is ForwardingSlot && group.viewController is ForwardingSlot,
+        "missing forwarding slot")
+      let host = TabBarHost.attached(to: session)!
+      check(
+        deck.accessibilityIdentifier == "node-12"
+          && group.sidebarActions.first?.accessibilityIdentifier == "node-13", "missing identifiers"
+      )
+      let deadline = Date().addingTimeInterval(5)
+      while slot?.view.window == nil && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: deadline)
+      }
+      let other = host.slotControllers.first { $0 !== slot }!
+      let preview = host.crossfadePreview(
+        from: group.viewController, to: other.parent,
+        previous: slot!, destination: other)
+      check(preview?.superview === slot?.view, "missing crossfade preview")
+      preview?.removeFromSuperview()
+      session.frame.size.height -= 300
+      keyboardTop = session.frame.maxY
+      session.frame.size.width -= 80
+      host.layout(on: session)
+      window.layoutIfNeeded()
+      host.layout(on: session)
+      check(
+        last.view.frame.height == slot!.view.bounds.height - host.underKeyboard
+          && host.underKeyboard > 0, "wrong keyboard height")
+      keyboardTop = nil
+      session.frame = window.bounds
+      host.layout(on: session)
+      session.pressedNodes = []
+      snap.inertNodes.insert(12)
+      session.syncTabBarHost()
+      _ = bar.delegate?.tabBarController?(bar, shouldSelectTab: deck)
+      check(session.pressedNodes.isEmpty, "inert link opened")
+      if #available(iOS 18.4, *) { check(!deck.isEnabled, "inert link looks enabled") }
+      snap.inertNodes.remove(12)
+      session.syncTabBarHost()
+      _ = bar.delegate?.tabBarController?(bar, shouldSelectTab: deck)
+      check(session.pressedNodes == [12], "favorite did not follow its link")
+      snap.kids[11] = [14, 12, 13]
+      item(14, 256, "Trees", "/deck/21")
+      item(12, 256, "Bird calls", "/deck/42")
+      session.syncTabBarHost()
+      check(bar.selectedViewController === slot?.parent, "deck has no content")
+      check(
+        bar.selectedTab === deck && bar.tabs.last === group && group.children.last === deck
+          && deck.title == "Bird calls",
+        "favorite lost identity")
+      if #available(iOS 26.1, *) {
+        check(!group.isCollapsedByDefault, "reset user disclosure")
+      }
+      check(group.sidebarActions.count == 1, "missing section action")
+      if let action = group.sidebarActions.first {
+        let button = UIButton(primaryAction: action)
+        button.sendActions(for: .primaryActionTriggered)
+        snap.inertNodes.insert(13)
+        session.syncTabBarHost()
+        check(bar.selectedTab === deck && last.parent === slot, "modal changed favorite")
+        button.sendActions(for: .primaryActionTriggered)
+        check(session.pressedNodes == [12, 13], "covered action fired")
+        snap.inertNodes.remove(13)
+        item(13, 770, "New Deck")
+        session.syncTabBarHost()
+        button.sendActions(for: .primaryActionTriggered)
+        check(session.pressedNodes == [12, 13], "disabled action fired")
+      }
+      check(session.pressedNodes == [12, 13] && last.parent === slot, "action changed the stack")
+      let allowed = host.tabBarController(bar, shouldSelectTab: second)
+      if allowed { bar.selectedTab = second }
+      check(!allowed || slot?.parent === bar.selectedViewController, "root shows empty content")
+      var reconciled = false
+      DispatchQueue.main.async { reconciled = true }
+      let limit = Date().addingTimeInterval(5)
+      while !reconciled && Date() < limit { RunLoop.main.run(mode: .default, before: limit) }
+      check(
+        bar.selectedTab === deck && slot?.parent === group.viewController,
+        "unchanged route lost favorite")
+      snap.kids[9] = []
+      session.syncTabBarHost()
+      check(
+        bar.selectedTab === second && slot?.parent === bar.selectedViewController,
+        "lost the root page")
+    } else {
+      check(false, "missing Favorites")
+    }
     session.detachTabBarHost()
 
     for failure in failures { fputs("FAIL: \(failure)\n", stderr) }

@@ -259,7 +259,7 @@ fn dev_ios_builds_no_web_site() {
         .unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(3), "{stderr}");
-    assert!(stderr.contains("building and launching"), "{stderr}");
+    assert!(stderr.contains("(iOS): building for"), "{stderr}");
     assert!(
         !stderr.contains("serving") && !stderr.contains("(web)"),
         "{stderr}"

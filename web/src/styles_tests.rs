@@ -1443,7 +1443,11 @@ fn small_capitals_print_and_the_native_type_options_are_refused_by_name() {
     };
     let caps = check(r#"font-variant-caps="small-caps""#);
     assert!(caps.is_empty(), "{caps:?}");
-    for (name, value) in [("allows-tightening", "true"), ("symbol-variant", "fill")] {
+    for (name, value) in [
+        ("allows-tightening", "true"),
+        ("symbol-variant", "fill"),
+        ("max-text-size", "xxx-large"),
+    ] {
         let found = check(&format!("-exact-{name}=\"{value}\""));
         assert!(found.iter().any(|said| said.contains(name)), "{found:?}");
     }

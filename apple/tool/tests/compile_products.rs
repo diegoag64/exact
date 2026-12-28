@@ -1,21 +1,21 @@
 use exact_apple_tool::{build, Result};
 
 #[test]
-fn caltrain_release_names_the_missing_app_source_carrier() {
+fn a_release_names_the_app_sources_that_nothing_answers() {
     use std::{env, fs, path::PathBuf, process::Command};
 
-    let Some(out) = env::var_os("EXACT_CALTRAIN_RELEASE_GUARD").map(PathBuf::from) else {
+    let Some(out) = env::var_os("EXACT_UNANSWERED_RELEASE").map(PathBuf::from) else {
         let out = exact_apple_tool::root()
             .join("target")
-            .join(format!("caltrain-release-guard-{}", std::process::id()));
+            .join(format!("unanswered-release-{}", std::process::id()));
         assert!(!out.exists(), "staging directory already exists");
         let child = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",
                 "--nocapture",
-                "caltrain_release_names_the_missing_app_source_carrier",
+                "a_release_names_the_app_sources_that_nothing_answers",
             ])
-            .env("EXACT_CALTRAIN_RELEASE_GUARD", &out)
+            .env("EXACT_UNANSWERED_RELEASE", &out)
             .env("EXACT_HOURLY_PRODUCTS", &out)
             .env_remove("EXACT_HOURLY_SHARED_PRODUCTS")
             .output()
@@ -37,8 +37,17 @@ fn caltrain_release_names_the_missing_app_source_carrier() {
         development: false,
         reference: false,
     };
-    let compile_out = out.join("compile-only/device-caltrain-release");
-    let product_out = out.join("device-caltrain-release");
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        include_str!("scene_admission/app.json"),
+    )
+    .unwrap();
+    let source = app.join("app.contract");
+    fs::write(&source, include_str!("unanswered.contract")).unwrap();
+    let compile_out = out.join("compile-only/device-unanswered-release");
+    let product_out = out.join("device-unanswered-release");
     let release_diagnostic = |names: &str| {
         format!("iOS release cannot answer app-source calls from {names}. Supply app.ts or precompiled app.ibc beside app.contract.")
     };
@@ -51,16 +60,7 @@ fn caltrain_release_names_the_missing_app_source_carrier() {
             .ok_or_else(|| format!("unexpected release diagnostic: {refusal}"))?;
         let mut names: Vec<_> = names.split(", ").collect();
         names.sort_unstable();
-        if names
-            != [
-                "board",
-                "defaultLocation",
-                "nearest",
-                "search",
-                "station",
-                "stations",
-            ]
-        {
+        if names != ["board", "nearest"] {
             return Err(format!("wrong app sources: {names:?}"));
         }
         if compile_out.exists() || product_out.exists() {
@@ -69,27 +69,24 @@ fn caltrain_release_names_the_missing_app_source_carrier() {
         Ok(())
     };
     check(
-        &build::compile_app(options, "caltrain")
+        &build::compile_app_from(options, "unanswered", &source)
             .unwrap_err()
             .to_string(),
     )
     .unwrap();
     check(
-        &build::build_app(options, "caltrain")
+        &build::build_app_from(options, "unanswered", &source)
             .unwrap_err()
             .to_string(),
     )
     .unwrap();
     assert_eq!(
-        check(&release_diagnostic("defaultLocation")).unwrap_err(),
-        r#"wrong app sources: ["defaultLocation"]"#
+        check(&release_diagnostic("nearest")).unwrap_err(),
+        r#"wrong app sources: ["nearest"]"#
     );
     fs::create_dir_all(&product_out).unwrap();
     assert_eq!(
-        check(&release_diagnostic(
-            "board, defaultLocation, nearest, search, station, stations"
-        ))
-        .unwrap_err(),
+        check(&release_diagnostic("board, nearest")).unwrap_err(),
         "the release refusal leaves a product directory"
     );
 }
@@ -242,6 +239,20 @@ mod features {
         };
     }
 
+    feature!(pad_press, source r#"component App:
+  state grade = ""
+  action pass:
+    grade = "Good"
+  view:
+    button "Good" aria-keyshortcuts="GamepadA" press=pass
+"#);
+    feature!(pad_release, source r#"component App:
+  state last = ""
+  action release(key: string):
+    last = key
+  view:
+    button "Hint" aria-keyshortcuts="GamepadRightShoulder" keyup=release
+"#);
     feature!(text, source r#"component App:
   view:
     text "Hello"

@@ -159,7 +159,7 @@ On Linux, an app whose `app.ts` stands beside its own modules has these limits:
 - It cannot have a collection, a Contract HTTP source, remote images, kept secrets, clipboard calls or a module that uses the camera.
 - The module's operations cannot take or return `bytes`.
 
-A [session actor](#share-typescript-state-across-calls) can also await a request from `exact:http`. In ibex, other promises must settle from work the call itself does. A promise still waiting at the end of the call fails with the code `"error"`.
+A [session actor](#share-typescript-state-across-calls) can also await a request from `exact:http`, or a request and the parts of its reply from [`exact:fetch`](#read-a-reply-as-it-arrives). In ibex, other promises must settle from work the call itself does. A promise still waiting at the end of the call fails with the code `"error"`.
 
 ## Share TypeScript state across calls
 
@@ -222,7 +222,13 @@ export function session(): Promise<number> {
 }
 ```
 
-Together, the sources of an actor can have eight requests out. A ninth `fetch` throws until one of them ends. Each promise settles when its own reply comes, so a later request can finish first. Every body is in memory as a whole, and one that does not fit beside the others is rejected with a `RangeError`, so load large files one after another. Use `await fetch(url, {})` for a GET. The options also accept string headers and a text or binary body. The reply contains `status`, lowercase `headers` and the complete `body` as an `ArrayBuffer`. The client can answer other calls while it waits. Resetting navigation, closing the session or replacing the code cancels its requests. Losing one caller leaves a shared refresh running. A cancelled write may already have reached the server.
+Together, the sources of an actor can have eight requests out. A ninth `fetch` throws until one of them ends. Each promise settles when its own reply comes, so a later request can finish first.
+
+To read a reply in parts, use [`exact:fetch`](#read-a-reply-as-it-arrives). `exact:http` keeps each reply body in memory as a whole, unless it [saves the body to an app file](#save-a-reply-to-an-app-file). A body that does not fit beside the others is rejected with a `RangeError`, so load large files one after another.
+
+With `exact:http`, use `await fetch(url, {})` for a GET. The options also accept string headers and a text or binary body. The reply contains `status`, lowercase `headers` and the complete `body` as an `ArrayBuffer`.
+
+The client can answer other calls while it waits. Resetting navigation, closing the session or replacing the code cancels its requests. Losing one caller leaves a shared refresh running. A cancelled write may already have reached the server.
 
 The actor returns one answer per call. It has no sockets or timers. Save anything you need after a restart separately.
 
@@ -233,6 +239,45 @@ Every reset discards the client, even when returning home for another reason. Ca
 A reset fails outstanding actor calls. Ordinary calls still deliver their replies. Clear any private values already displayed by your app. Closing the session or replacing code on reload, update or rollback also discards the client. A thrown error fails one call. A timeout or memory limit ends the actor and fails all its pending calls.
 
 Run `exact check ios` or `exact check macos` first. For the unsigned device build, run `exact check ios --sdk device --unsigned`. Add `--release` to check release eligibility. [Test the client](testing.md#test-a-session-actor) with `exact test`, then exercise it in the built app. `exact open`, `exact verify`, shared development hosts, account and collection apps, Canvas products, web, Android, Linux, Windows and `render=build` refuse this declaration.
+
+### Read a reply as it arrives
+
+In a standalone iOS or macOS development app, a source that `dataActor` names can import `fetch` from `exact:fetch`. Its promise settles when the headers of the final response arrive, and the source then reads the body in parts. Use it for a chat reply that a server sends word by word.
+
+This example keeps the text so far in the module. Name both `ask` and `soFar` in `dataActor.sources`:
+
+```ts
+import { fetch } from "exact:fetch"
+
+export const grants = "net.fetch https://api.example.test"
+let text = ""
+
+export async function ask(question: string): Promise<string> {
+  text = ""
+  const reply = await fetch("https://api.example.test/chat", { method: "POST", body: question })
+  if (reply.status !== 200) {
+    await reply.body.cancel()
+    throw new Error(`Status ${reply.status}`)
+  }
+  const decoder = new TextDecoder()
+  for await (const chunk of reply.body) text += decoder.decode(chunk, { stream: true })
+  text += decoder.decode()
+  return text
+}
+
+export function soFar(): string {
+  return text
+}
+```
+
+Each source call still returns one answer. To show the text while it grows, refresh a resource over `soFar` from an [`every` task](contract.md#timers). Send one question at a time, because two calls to `ask` would mix their replies in `text`. For a mutation named `answer`, put `disabled=pending(answer)` on the button that sends it.
+
+- Each part is a `Uint8Array` of up to 64 KiB. `{ stream: true }` keeps a UTF-8 character that is split between two parts whole.
+- A body takes one reader. In place of `for await`, you can call `reply.body.getReader()`, then `read()` and `cancel()` on the reader.
+- A reply holds one of the actor's eight requests until its body ends, fails or is cancelled. Leaving the loop early cancels it. Call `reply.body.cancel()` on a body that you do not read.
+- The request fails when no data arrives for 60 seconds. The 35-second limit of `exact:http` does not apply.
+- `exact:fetch` refuses `exactBodyTo`. To [save a reply to an app file](#save-a-reply-to-an-app-file), use `exact:http`.
+- In `exact test`, the call fails. Try the source in the built app.
 
 ## Keep a client for one iOS session
 
@@ -406,7 +451,7 @@ For HTTP reads, use a Contract source with a `url`. In `exact dev ios`, a standa
 
 On Linux, an app that imports `exact:http` can also have a [device collection](data.md#check-which-hosts-run-it) or a [declared stream](../../@main/web/DATA.md#follow-a-declared-stream), but not both. It cannot have an account, a document store, native modules or any other Contract HTTP source. Without a collection, an app with `app.ts` cannot read `exactTime()` or `exactViewport()` on Linux. The import needs [a presenter with an HTTP client](platforms/linux.md#install-the-tools).
 
-`exact:http` and [`exact:secrets`](#keep-a-secret) are the only `exact:` imports that `app.ts` can use. The build refuses every other one, including `exact:env`, `exact:fs` and `exact:mod/*`, with `Cannot find module`.
+`app.ts` can import from `exact:http` and [`exact:secrets`](#keep-a-secret). In an app with `dataActor`, it can import from `exact:http` and [`exact:fetch`](#read-a-reply-as-it-arrives), but not from `exact:secrets`. Native builds and `exact test` refuse every other `exact:` import, including `exact:env`, `exact:fs` and `exact:mod/*`, with `Cannot find module`.
 
 | To | Use |
 | --- | --- |
@@ -418,7 +463,7 @@ On Linux, an app that imports `exact:http` can also have a [device collection](d
 
 The `fetch` URL must match a `net.fetch` grant in `app.ts`. Module initialization cannot send requests. In standalone iOS and macOS development builds, the sources that `dataActor` names can send one on any one-shot call. Any other function can send one only for a non-durable mutation that a Contract action issued with `send`. A resource read cannot, even when it calls the same function as the mutation.
 
-Use `fetch(url, method?, body?)` to send text and read the response as text. To set headers, send bytes or read the status, pass an options object. An app with `dataActor` has only the options form, and every function in its `app.ts` must `await` the result.
+With `exact:http`, use `fetch(url, method?, body?)` to send text and read the response as text. To set headers, send bytes or read the status, pass an options object. An app with `dataActor` has only the options form of `exact:http`, and every function in its `app.ts` must `await` the result.
 
 ```ts
 const response = fetch(url, {
@@ -442,7 +487,11 @@ A 301 or 302 redirect changes POST to GET. A 303 changes every method to GET, in
 
 Use HTTPS. The host accepts the certificates that the system trusts, and iOS and macOS also apply App Transport Security. Plain HTTP reaches only a granted loopback address or a [device on the local network](#talk-to-a-device-on-the-local-network). For local HTTPS on macOS, grant and use a loopback IP with a matching certificate. The worker refuses `https://localhost` there because the system can bypass the selected address.
 
-The request headers you supply and the body must fit together in the VM's remaining heap budget. The response has one limit for the status, headers and body together. The worker counts three bytes for the status code and the UTF-8 bytes of every header name and value in the response, including `Location`. Only the remaining bytes can go to the body. The worker cancels the transfer if it exceeds the available heap or the grant’s response limit. Replacing the mutation or closing the session cancels its pending request.
+The request headers you supply and the body must fit together in the VM's remaining heap budget. A response kept in memory has one limit for the status, headers and body together. The worker counts three bytes for the status code and the UTF-8 bytes of every header name and value in the response, including `Location`. Only the remaining bytes can go to the body. The worker cancels the transfer if it exceeds the available heap or the grant’s response limit.
+
+A body that is [saved to an app file](#save-a-reply-to-an-app-file) or read in parts with [`exact:fetch`](#read-a-reply-as-it-arrives) can be larger than the available heap. The grant’s response limit still applies.
+
+Replacing the mutation or closing the session cancels its pending request.
 
 Exact opens at most one upstream connection per admitted hop. Each allowed redirect starts a new hop. If the connection is lost or times out, Exact never reconnects or resends the request. The app receives the error.
 
@@ -450,7 +499,7 @@ Time spent waiting for `fetch` does not count toward the TypeScript call’s def
 
 Each hop of the request has limits of its own, which depend on the host:
 
-- On iOS and macOS, it fails if no data arrives for 30 seconds, or after 35 seconds in total. A request that [sends an app file](#send-an-app-file) drops the 35-second limit and fails when no byte has moved for 60 seconds.
+- On iOS and macOS, it fails if no data arrives for 30 seconds, or after 35 seconds in total. A request that [sends an app file](#send-an-app-file), [saves a reply](#save-a-reply-to-an-app-file) or uses [`exact:fetch`](#read-a-reply-as-it-arrives) drops the 35-second limit and fails when no byte has moved for 60 seconds.
 - On Linux and Windows, it fails if connecting takes longer than five seconds, or if no byte moves for 60 seconds.
 - On Android, it fails if connecting takes longer than 30 seconds, or if no byte moves for 60 seconds.
 
@@ -507,8 +556,9 @@ export function sendPart(url: string, path: string, start: number, end: number):
 
 - Pass a path to send the whole file, or `{ path, start, end }` to send part of it. `end` is exclusive. Leave out `start` to begin at 0 and `end` to stop at the end of the file.
 - A path starts with `app:/data/`, `app:/cache/` or `app:/tmp/`. `grants` needs an `fs.read` line that covers it, beside the `net.fetch` line for the URL.
-- To send a file that a person picked with [`input type="file"`](controls.md) on iOS, macOS or Linux, pass the `path` of its `Picked` record and grant `fs.read app:/tmp`. On Linux the path works only in the window where the person picked the file, until that window closes or the person signs out.
-- On Android, a Kotlin [native module](../../@main/modules/AUTHORING.md) puts the file where a request can read it. The [`documents` module](../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android) does it for a file that the person picks: call `importDocument`. `app:/data/` is the folder `data` in the `filesDir` of the app, and `app:/cache/` and `app:/tmp/` are the folders `cache` and `tmp` in its `cacheDir`. Android has no file input.
+- To send a file that a person picked with [`input type="file"`](controls.md) on Android, iOS, macOS or Linux, pass the `path` of its `Picked` record and grant `fs.read app:/tmp`. On Linux the path works only in the window where the person picked the file, until that window closes or the person signs out.
+- `app.ts` cannot read the bytes of the file. If the server asks for its SHA-256, a module of the app computes it from the same `path`: see [Hash a picked file](../../@main/modules/AUTHORING.md#hash-a-picked-file).
+- On Android, a Kotlin [native module](../../@main/modules/AUTHORING.md) can also put a file where a request can read it. The [`documents` module](../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android) does it for a file that the person picks: call `importDocument`. `app:/data/` is the folder `data` in the `filesDir` of the app, and `app:/cache/` and `app:/tmp/` are the folders `cache` and `tmp` in its `cacheDir`.
 - On Windows, only `app:/data/` holds files. A [native module](platforms/windows.md) saves its files in `app:/data/modules/<name>/`. On Linux, send a picked file or one in `app:/data/`, which is the app's folder below `$XDG_DATA_HOME/exact`. An app that sends requests there cannot have a native module.
 - A missing file, an ungranted path, a number that is not a whole number of bytes, or a range past the end of the file throws and sends nothing.
 - The file is opened once. Replacing it during the upload changes nothing. If the open file is cut short, the request fails.
@@ -521,7 +571,7 @@ While an ordinary function sends a file, the other functions in `app.ts` wait fo
 
 In an app with `dataActor`, the other functions keep running. While `await fetch(…)` sends a file, `uploadProgress()` from `exact:http` returns `{ loaded, total }` in bytes of the part. When several files are on their way, it adds them up. Return it from another source of the actor, and refresh that resource from an [`every` task](contract.md#timers).
 
-`exact open` and `exact test` have no app files to send. On the web, slice the `File` in a page module.
+In `exact test`, a [`pick` step](testing.md#steps) supplies the file, and `expect request` can compare the bytes that went out. `exact open` has no app files to send. On the web, slice the `File` in a page module.
 
 ### Save a reply to an app file
 
@@ -575,9 +625,23 @@ Named sources receive no `Storage` object. Native builds and the hostless runner
 
 On the web, call the clock and UUID functions directly inside a function. The grants in `app.ts` apply to its imports too. Avoid generating IDs inside a resource that may refresh.
 
-The web also refuses state outside a function, including a top-level `let` or `var`, a top-level statement, and a top-level `const` whose value can change, unless it is wrapped in `Object.freeze`. A top-level `const` can use the ones declared above it in the same file, as in `const AREA = WIDTH * HEIGHT`. Write functions that use only their arguments and constants, so they behave the same on every host.
+Write functions that use only their arguments and constants, so they behave the same on every host. The web refuses state outside a function, and more of TypeScript than the native build does:
 
-ibex gives a call two seconds to run, with a [fresh deadline after a local operation](#keep-a-client-for-one-ios-session). Waiting for `fetch` from `exact:http` does not count. Each runtime has 64 MiB of memory and 1 MiB of stack. ibex refuses `eval` and `Function`.
+| The web refuses | Write |
+| --- | --- |
+| A top-level `let` or `var`, or a statement such as a call | State in Contract, passed as an argument |
+| A top-level array or object, as in `const SIZES = [1, 2]` | `const SIZES = Object.freeze([1, 2])`, with each inner array or object in an `Object.freeze` of its own |
+| A top-level `const` made by a call, `new`, a spread or a member, as in `new Map()`, `[...A]` or `SIZES.length` | The value itself, one computed from the constants above it, as in `WIDTH * HEIGHT`, or a function |
+| Two indexes in a row, as in `rows[i][j]`, also with `!` between them | `const row = rows[i]`, then `row[j]` |
+| A call through an index, as in `steps[0]()` | `const step = steps[0]`, then `step()` |
+| An `interface` or a `type` inside a function | The same at the top of the file |
+| `enum`, `namespace`, `abstract`, `declare`, overloads, a `this` parameter, `let x!: T` | A string literal union, a function with one signature, a plain declaration |
+| `private`, `readonly` and the like in a class, also on a parameter of its constructor | `#name`, or a plain field that the constructor sets |
+| A computed name when taking an object apart, as in `const { [key]: value } = table` | A `Map`, and `table.get(key)` |
+
+Casts, `!`, `satisfies` and generic functions work on every host. The native build refuses [a text key in brackets](#check-your-code), which the web accepts. To hear of both, run `exact check web` and `exact check ios` early.
+
+ibex gives a call two seconds to run, with a [fresh deadline after a local operation](#keep-a-client-for-one-ios-session). Waiting for `fetch` from `exact:http` or `exact:fetch` does not count. Each runtime has 64 MiB of memory and 1 MiB of stack. ibex refuses `eval` and `Function`.
 
 ## Check your code
 

@@ -355,13 +355,18 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
     .unwrap();
     assert!(uses_share(&plan));
     let commands = select(&plan, false, false, false).unwrap();
-    assert!(commands.share && !commands.share_html);
+    assert!(commands.share && !commands.share_html && !commands.share_preview);
     let rich = contract::compile(
         "component App:\n  action send:\n    share(text=\"Hello\", html=\"<b>Hello</b>\")\n  view:\n    button \"Send\" press=send\n",
     )
     .unwrap();
     let commands = select(&rich, false, false, false).unwrap();
-    assert!(commands.share_html);
+    assert!(commands.share_html && !commands.share_preview);
+    let chosen = contract::compile(
+        "component App:\n  action send:\n    share(text=\"Hello\", preview=\"#chart\")\n  view:\n    button \"Send\" id=\"chart\" press=send\n",
+    )
+    .unwrap();
+    assert!(select(&chosen, false, false, false).unwrap().share_preview);
     let mut sources = Vec::new();
     let mut text = [String::new(), String::new()];
     let [header, registry] = &mut text;
@@ -375,6 +380,7 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
             "Share.swift",
             "Excerpt.swift",
             "Sheet.swift",
+            "None.swift",
         ],
     );
     let inputs = CapturedInputs::for_plan(&plan, true, false, false, false).unwrap();
@@ -413,6 +419,7 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
                 "ShareRequest.swift",
                 "Share.swift",
                 "Plain.swift",
+                "None.swift",
                 "Reveal.swift",
                 "RevealOffset.swift",
                 "OpenURL.swift",
@@ -651,7 +658,7 @@ fn only_a_callable_image_copy_needs_the_grant_and_capture() {
 }
 
 #[test]
-fn only_uikit_links_the_picker_command_and_only_on_demand() {
+fn uikit_links_the_picker_command_only_on_demand() {
     use crate::build::{
         core_product::{Own, Selected},
         BuildAction,
@@ -682,16 +689,16 @@ fn only_uikit_links_the_picker_command_and_only_on_demand() {
         };
         let plan = contract::compile(&source).unwrap();
         exact_core_link::admit_ios(&plan, false).unwrap();
-        for host in [
-            AdmissionHost::AppKit,
-            AdmissionHost::AndroidCanvas,
-            AdmissionHost::Portable,
-        ] {
+        for host in [AdmissionHost::AndroidCanvas, AdmissionHost::Portable] {
             let gaps = exact_core_link::DYNAMIC
                 .admit_on(host, &plan, |_, _| {})
                 .unwrap()
                 .missing;
-            assert!(gaps.contains_key("command.showPicker"), "{gaps:?}");
+            assert_eq!(
+                gaps.contains_key("command.showPicker"),
+                host == AdmissionHost::Portable,
+                "{gaps:?}"
+            );
         }
         let mut seed = Selected::of(&BuildAction::LinkOwn(Own::Seed));
         let error = seed
@@ -740,5 +747,36 @@ fn only_uikit_links_the_picker_command_and_only_on_demand() {
             sources.iter().any(|p| p.ends_with("ShowPicker.swift")),
             reloadable
         );
+    }
+}
+
+#[test]
+fn indicator_flash_takes_one_id_on_apple_hosts() {
+    let source = r#"component App:
+  action show:
+    flashScrollIndicators("answer")
+  view:
+    scroll id="answer" height=100:
+      button "Show" press=show
+"#;
+    let plan = contract::compile(source).unwrap();
+    let commands = select(&plan, false, false, false).unwrap();
+    assert!(commands.flash && !commands.reveal_results);
+    assert!(exact_core_link::plan_uses_host_commands(&plan));
+    for host in [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::AndroidCanvas,
+    ] {
+        let report = exact_core_link::DYNAMIC
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            report.missing.contains_key("command.flashScrollIndicators"),
+            host == AdmissionHost::AndroidCanvas
+        );
+    }
+    for args in ["", "1", r#""answer", true"#] {
+        assert!(contract::compile(&source.replace(r#"("answer")"#, &format!("({args})"))).is_err());
     }
 }

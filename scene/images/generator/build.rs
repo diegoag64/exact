@@ -408,6 +408,15 @@ fn revision(table: &Value, native: bool, rust: &mut String, swift: &mut String) 
     });
     let size = lines(&arrays, |a| format!("+ self.{}.len() * size_of::<{}>()", a.field, a.rust));
     let filled = lines(&arrays, |a| format!("{}: from.fill(Array::{}),", a.field, camel(a.field)));
+    // Local presentation policy travels with the borrowed revision, outside the wire tables.
+    let (fields, filled) = if env::var_os("CARGO_CFG_EXACT_APPLE_MOTION").is_some() {
+        (
+            format!("#[serde(skip)] pub still_transitions: bool,\n{fields}"),
+            format!("still_transitions: false,\n{filled}"),
+        )
+    } else {
+        (fields, filled)
+    };
     let (few, common): (Vec<_>, Vec<_>) =
         sides.iter().copied().partition(|t| t["sparse_extension"] == true);
     let field = |t: &&Value| format!("pub {}: Rows<{}>,", s(&t["rows"]), s(t));
@@ -578,7 +587,7 @@ fn access(table: &Value, rust: &mut String) -> String {
          struct SceneAccess {{ let element: Bool; let traits: UIAccessibilityTraits; let container: UIAccessibilityContainerType; let named: Bool; let modal: Bool; let percent: Bool }}\n\
          extension SceneRole {{\n    /// The accessibility source's presentation, or nil for a role the core applier presents.\n    var access: SceneAccess? {{\n        switch self {{\n{access}        default: return nil\n        }}\n    }}\n    \
          /// A role a person operates: its content names it and is not read apart.\n    var control: Bool {{ {control_body} }}\n}}\n\
-         /// The traits a node's state adds to its role's.\nfunc stateTraits(_ state: UInt32) -> UIAccessibilityTraits {{ state & ({selected}) != 0 ? .selected : [] }}\n"
+         /// The traits a node's state adds to its role's.\nfunc stateTraits(_ state: UInt32) -> UIAccessibilityTraits {{\n    var traits: UIAccessibilityTraits = state & ({selected}) != 0 ? .selected : []\n    if state & SceneState.ariaDisabled != 0 {{ traits.insert(.notEnabled) }}\n    return traits\n}}\n"
     );
     swift
 }
@@ -617,9 +626,15 @@ fn main() {
         "vector_images",
         "sdui",
         "text_language",
+        "inset_clip",
+        "shared_labels",
+        "box_edges",
         "scroll_clip",
         "hover_look",
         "scroll_zoom",
+        "text_size_limit",
+        "text_line_ink",
+        "image_fade",
         "tier2_text",
     ] {
         println!("cargo:rustc-check-cfg=cfg(exact_{cfg})");
@@ -693,6 +708,15 @@ fn main() {
     fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
+    if !optional::named("inset_clip") {
+        omit(&mut table, &["tables"], "inset_clip");
+    }
+    if !optional::named("shared_labels") {
+        omit(&mut table, &["tables"], "shared_labels");
+    }
+    if !optional::named("box_edges") {
+        omit(&mut table, &["tables"], "box_edges");
+    }
     native_build::select_fields(&mut table);
     codegen_layout::select_keyboard_text(&mut table);
     select_geometry(&mut table, env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some());
@@ -747,7 +771,16 @@ fn main() {
     select_standalone(&mut table, |name| !runtime.native && optional::named(name));
     runtime.filter(&mut table);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
-        for feature in ["sdui", "text_language", "scroll_clip", "hover_look", "scroll_zoom"] {
+        for feature in [
+            "sdui",
+            "text_language",
+            "scroll_clip",
+            "hover_look",
+            "scroll_zoom",
+            "text_size_limit",
+            "text_line_ink",
+            "image_fade",
+        ] {
             if !optional::named(feature) {
                 omit(&mut table, &["tables"], feature);
             }
@@ -1258,6 +1291,10 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
         if let Some(bit) = r["accent_shift"].as_u64() {
             w!(rust, "impl BorderPattern {{ pub const ACCENT_SHIFT: u32 = {bit}; }}\n");
             w!(swift, "extension ExactSceneBorderPattern {{\n    var accentMask: UInt32 {{ styles >> {bit} }}\n    var patterns: UInt32 {{ styles & ((1 << {bit}) - 1) }}\n}}\n");
+        }
+        if let Some(bit) = r["color_flags"]["alpha"].as_u64() {
+            w!(rust, "impl FormControl {{ pub const COLOR_ALPHA: u32 = 1 << {bit}; }}\n");
+            w!(swift, "extension ExactSceneFormControl {{\n    var colorAlpha: Bool {{ flags & (1 << {bit}) != 0 }}\n}}\n");
         }
         codegen_entry::order(r, &mut rust, &mut swift, &mut c);
     }

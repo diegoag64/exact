@@ -228,6 +228,14 @@ impl LegacySetting {
 }
 
 impl PackageRequirements {
+    /// The watch shares the app's grants. Only the watch build checks the
+    /// Swift provider. A watch call needs no provider on any phone or desktop host.
+    pub(crate) fn for_watch(&mut self) {
+        if let Self::Module(module) = self {
+            module.target_refusals.clear();
+        }
+    }
+
     pub(crate) fn interface(declaration: &Value) -> Result<Self, String> {
         let mut requirements = InterfaceRequirements::deserialize(declaration)
             .map_err(|error| format!("repair the interface requirements: {error}"))?;
@@ -326,6 +334,12 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
                 (package, name),
                 (local::clipboard::PACKAGE_ID, local::clipboard::CHANGES)
                     | (local::device::PACKAGE_ID, local::device::CHANGES)
+                    | (local::bluetooth::PACKAGE_ID, _)
+                    | (local::sensors::PACKAGE_ID, local::sensors::HINGE)
+                    | (
+                        local::language_model::PACKAGE_ID,
+                        local::language_model::STREAM
+                    )
                     | (
                         local::local_network::PACKAGE_ID,
                         local::local_network::NEARBY
@@ -334,6 +348,7 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
                         local::media::PACKAGE_ID,
                         local::media::LEVEL | local::media::PLAYBACK_LEVEL
                     )
+                    | (local::calls::PACKAGE_ID, "callEvents")
                     | (local::NOTIFICATIONS, local::PUSH_EVENTS)
             )
 }
@@ -737,7 +752,7 @@ impl ModuleRequirements {
         supported(&declared)
             .or_else(|| supported(MODULE_TARGETS))
             .map_or_else(String::new, |host| {
-                format!(" To keep it on other platforms, put the call or a component with it under `if page.platform == \"{host}\":` in Contract, where `page` is the resource `exactPage()`.")
+                format!(" To keep it on other platforms, put the call or a component with it under `if page.platform == \"{host}\":` in Contract, where `page` is the resource `exactPage()`. Declare a resource in such a component, because its `when` keeps the call.")
             })
     }
 
@@ -791,10 +806,28 @@ impl ModuleRequirements {
                         name,
                         package.operations.keys().copied(),
                     );
+                    let reason = crate::module_targets::refusal_for_calls(
+                        name,
+                        package.operations.keys().copied(),
+                        reason,
+                        target,
+                    );
                     let reason = reason.trim_end_matches('.');
                     format!("Remove {usage} for `{target}` or choose a supported target. {reason}.")
                 };
-                let refused = |target: &str| self.target_refusals.contains_key(target);
+                // A platform that has the package can still refuse the calls of this app.
+                let slices: Vec<_> = self
+                    .operations
+                    .iter()
+                    .filter(|op| package.operations.contains_key(op.operation.name.as_str()))
+                    .filter_map(|op| self.slices.get(&op.slice))
+                    .collect();
+                let refused = |target: &str| {
+                    self.target_refusals.contains_key(target)
+                        || slices
+                            .iter()
+                            .any(|slice| slice.target_refusals.contains_key(target))
+                };
                 remedy += &Self::on_other_platforms(manifest, refused);
                 let call = package.operations.values().find_map(|call| *call);
                 issues.diagnostics.push(PreflightDiagnostic {
@@ -887,7 +920,12 @@ impl ModuleRequirements {
                                         )
                                     }) =>
                             {
-                                check_temporary_files(issues, call, manifest, access);
+                                if access != "fs.read"
+                                    || targets != ["macos"]
+                                    || !local::permits_launch_file(manifest)
+                                {
+                                    check_temporary_files(issues, call, manifest, access);
+                                }
                             }
                             _ => check_grant(
                                 issues,
@@ -981,7 +1019,9 @@ impl ModuleRequirements {
             }
             if android {
                 for permission in &row.android_permissions {
-                    if nonempty(&manifest["permissions"][permission]).is_none() {
+                    if Manifest::requires_android_permission(manifest, name, permission)
+                        && nonempty(&manifest["permissions"][permission]).is_none()
+                    {
                         issues.named(
                             "manifest-android-permission-missing",
                             format!("/permissions/{}", segment(permission)),

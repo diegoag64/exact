@@ -92,6 +92,10 @@ fn emit_runtime_module(out: &Path) {
         "-emit-module-path",
         module_path.to_str().unwrap(),
         source.to_str().unwrap(),
+        source
+            .with_file_name("ExactAudioHold.swift")
+            .to_str()
+            .unwrap(),
     ])
     .unwrap_or_else(|e| panic!("emitting ExactModules failed:\n{e}"));
 }

@@ -40,7 +40,7 @@ fn a_fn_body_may_start_on_the_next_line() {
 }
 
 #[test]
-fn a_footer_that_chooses_its_text_is_one_text() {
+fn a_section_label_that_chooses_its_text_is_one_text() {
     let list = |footer: &str| {
         let footer: String = footer.lines().map(|l| format!("    {l}\n")).collect();
         view(&format!(
@@ -71,14 +71,29 @@ fn a_footer_that_chooses_its_text_is_one_text() {
         &list("footer\n  if busy\n    if on\n      text \"On\"\n    else\n      text \"Off\""),
         &list("footer\n  if busy\n    text (on ? \"On\" : \"Off\")"),
     );
-    // A header that comes and goes stays refused, and so does a condition around more than a text.
+    same(
+        &headed("header\n  if busy\n    if on\n      text \"On\"\n    else\n      text \"Off\""),
+        &headed("header\n  if busy\n    text (on ? \"On\" : \"Off\")"),
+    );
+    // A condition cannot leave two texts in one label.
     for refused in [
-        headed("header\n  if on\n    text \"On\""),
         list("footer\n  if on\n    text \"On\"\n    text \"Two\""),
         list("footer\n  if on\n    text \"On\" color=\"red\"\n  elif busy\n    text \"Busy\""),
     ] {
         let e = contract::compile(&refused).unwrap_err();
         assert_eq!(e.id, "lower-grouped-list", "{e}");
+    }
+    for choice in [
+        "if on\n    text \"On\"\n    text \"Two\"",
+        "match who\n    case some(n)\n      text n\n      text \"Two\"\n    case none",
+    ] {
+        let source = headed(&format!("header\n  {choice}")).replace(
+            "component App\n",
+            "component App\n  state who: option<string> = none\n",
+        );
+        let e = contract::compile(&source).unwrap_err();
+        assert_eq!(e.id, "lower-grouped-list", "{e}");
+        assert!(e.message.contains("one `text` in each case"), "{e}");
     }
     // A component's state keeps two cases from being one text.
     let source = list("footer\n  if on\n    Hint()\n  elif busy\n    text \"Busy\"")
@@ -86,6 +101,44 @@ fn a_footer_that_chooses_its_text_is_one_text() {
     let e = contract::compile(&source).unwrap_err();
     assert_eq!(e.id, "lower-grouped-list", "{e}");
     assert!(e.message.contains("have no `state`"), "{e}");
+
+    // The section cannot read a condition local to the arm to choose its margin.
+    let source = headed("header\n  if on\n    Hint()")
+        + "component Hint\n  state word = \"On\"\n  view\n    if word != \"\"\n      text word\n";
+    let e = contract::compile(&source).unwrap_err();
+    assert_eq!(e.id, "lower-grouped-list", "{e}");
+    assert!(e.message.contains("margin-top"), "{e}");
+    contract::compile(&source.replace("section\n", "section margin-top=4\n")).unwrap();
+}
+
+#[test]
+fn a_windowed_section_can_choose_its_own_opening_gap() {
+    let optional = view(
+        r#"list listStyle="grouped" virtualized=true height=400
+  for s in [1, 2] key=s
+    section
+      header
+        if on
+          text "Title"
+      row
+        text "x""#,
+    );
+    contract::compile(&optional).unwrap();
+    contract::compile(&optional.replace("grouped", "grouped compact")).unwrap();
+    let whole = optional.replace(" virtualized=true", "");
+    contract::compile(&whole).unwrap();
+    let compact = whole.replace("\"grouped\"", "\"grouped compact\"");
+    for list in [
+        &compact,
+        &compact.replace("for s in [1, 2] key=s", "if busy"),
+    ] {
+        let e = contract::compile(list).unwrap_err();
+        assert_eq!(e.id, "lower-grouped-list", "{e}");
+        assert!(
+            e.message.contains("compact") && e.message.contains("every case"),
+            "{e}"
+        );
+    }
 }
 
 /// A windowed section takes the margin below it by its footer's own conditions, which it has to
@@ -109,6 +162,30 @@ fn a_windowed_section_chooses_its_margin_by_the_conditions_of_its_footer() {
             "        if on\n          if busy\n            text \"Both\"",
         ] {
             compile(footer, "").unwrap();
+        }
+        if style != "plain" {
+            let both = view(&format!(
+                r#"list listStyle="{style}" virtualized=true height=400
+  for s in [1, 2] key=s
+    section
+      header
+        if busy
+          text "Busy"
+      row
+        text "x"
+      footer
+        if on
+          text "Hint""#
+            ));
+            let error = contract::compile(&both).unwrap_err();
+            assert!(
+                error.message.contains("`margin-top` or `margin-bottom`"),
+                "{error}"
+            );
+            for margin in ["margin-top", "margin-bottom"] {
+                contract::compile(&both.replace("section\n", &format!("section {margin}=8\n")))
+                    .unwrap();
+            }
         }
         let footer = "        if on\n          Hint()";
         compile(footer, &format!("{hint}    text word\n")).unwrap();

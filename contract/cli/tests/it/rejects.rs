@@ -441,7 +441,7 @@ fn the_compiler_diagnostic_page_is_current() {
     );
     check_message(
         "lower-resource-keep-method",
-        "without a read-only GraphQL query document",
+        "a `POST` whose source says `readonly`",
         None,
     );
     check_message("grant-missing", "answers only under one of", None);

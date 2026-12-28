@@ -3,21 +3,20 @@ import IOKit.pwr_mgt
 
 @MainActor func syncMacWakelock(_ view: SessionView) {
   guard !view.retired, view.session != nil else { return }
-  MacWakelock.attached(create: true)?.sync(view)
+  MacWakelock.attached(create: true)?.windows.sync(view)
 }
 
 @MainActor func closeMacWakelock(_ view: SessionView) {
-  MacWakelock.attached(create: false)?.close(view)
+  MacWakelock.attached(create: false)?.windows.close(view)
 }
 
 /// One display assertion belongs to the application, regardless of which window is key.
 /// Other clients' assertions remain independent (LLP 1172.008.001 D2).
 @MainActor final class MacWakelock: NSObject {
-  private struct Weak {
-    weak var view: SessionView?
-  }
-
-  private var views: [ObjectIdentifier: Weak] = [:]
+  lazy var windows = WindowVisibility(
+    update: { [weak self] view, visible, _ in self?.sample(view, visible) },
+    detach: { [weak self] id in self?.combiner.detach(id) },
+    commit: { [weak self] in self?.apply() })
   private(set) var combiner = WakeCombiner()
   private(set) var assertion: IOPMAssertionID?
 
@@ -31,48 +30,9 @@ import IOKit.pwr_mgt
     return made
   }
 
-  func sync(_ view: SessionView) {
+  private func sample(_ view: SessionView, _ visible: Bool) {
     let id = ObjectIdentifier(view)
-    if views.isEmpty {
-      for name in [
-        NSApplication.didHideNotification, NSApplication.didUnhideNotification,
-        NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-        NSWindow.didChangeOcclusionStateNotification,
-      ] {
-        NotificationCenter.default.addObserver(
-          self, selector: #selector(resample), name: name, object: nil)
-      }
-    }
-    views[id] = Weak(view: view)
-    sample(view, id)
-    apply()
-  }
-
-  func close(_ view: SessionView) {
-    let id = ObjectIdentifier(view)
-    views[id] = nil
-    combiner.detach(id)
-    apply()
-  }
-
-  /// Sample all windows before writing. A newly visible window may
-  /// already hold a newer request than the one the main queue last delivered.
-  @objc private func resample(_ note: Notification) {
-    for (id, weak) in views {
-      if let view = weak.view {
-        sample(view, id)
-      } else {
-        views[id] = nil
-        combiner.detach(id)
-      }
-    }
-    apply()
-  }
-
-  private func sample(_ view: SessionView, _ id: ObjectIdentifier) {
-    guard !NSApp.isHidden, let window = view.window, window.isVisible,
-      !window.isMiniaturized, window.occlusionState.contains(.visible),
-      !view.isHiddenOrHasHiddenAncestor, let session = view.session
+    guard visible, let session = view.session
     else {
       combiner.setForeground(id, false)
       return
@@ -88,7 +48,6 @@ import IOKit.pwr_mgt
   }
 
   private func apply() {
-    if views.isEmpty { NotificationCenter.default.removeObserver(self) }
     guard let hold = combiner.apply(current: assertion != nil) else { return }
     let result: IOReturn
     if hold {

@@ -29,6 +29,12 @@ impl DoorWork {
     pub fn capability(&self) -> &DoorCapability {
         &self.capability
     }
+    pub fn picture(&self) -> Option<&exact_core_engine::Picture> {
+        match &self.work.capability {
+            Capability::Engine(cap) => cap.picture.as_ref(),
+            Capability::Source(_) => None,
+        }
+    }
     pub fn method(&self) -> &str {
         &self.work.method
     }

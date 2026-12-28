@@ -15,6 +15,13 @@ pub fn unlinked_list_placement(plan: &Plan) -> Option<(&'static str, &'static st
     ))
 }
 
+pub fn unlinked_list_pins(plan: &Plan) -> Option<(&'static str, &'static str)> {
+    exact_core_plan::lists::uses_pins(plan).then_some((
+        "list.keep-mounted",
+        "Build a standalone UIKit app for `keep-mounted`. For a bounded collection, omit `keep-mounted` and put the keyed loop in a `scroll`.",
+    ))
+}
+
 pub fn unlinked_list_selection(plan: &Plan) -> Option<(&'static str, &'static str)> {
     exact_core_plan::lists::uses_selection(plan).then_some((
         "list.bind",
@@ -136,7 +143,7 @@ pub fn unlinked_sounds(plan: &Plan) -> Option<(&'static str, &'static str)> {
 pub fn unlinked_field_decorations(plan: &Plan) -> Option<(&'static str, &'static str)> {
     exact_core_plan::field_decorations(plan).then_some((
         "prop.decorations",
-        "Omit `decorations` or build a standalone UIKit app with field decorations linked.",
+        "Omit `decorations` or build a standalone iOS or macOS app with field decorations linked.",
     ))
 }
 

@@ -799,3 +799,41 @@ component App:
     assert!(page.activation.contains("function routeOpenWindow("));
     assert!(!page.activation.contains("browserCommands"));
 }
+
+/// A release rewrites each caller of `label`. Its threads find the calls as one thread does.
+#[test]
+fn threads_share_a_function_whose_callers_a_release_rewrites() {
+    let routes: String = (1..16)
+        .map(|n| format!("  r{n} \"/r{n}\" render=build\n"))
+        .collect();
+    let source = format!(
+        r#"fn label(name: string, n: number) -> string =
+  n > 10 ? `${{name}} has more than ten items in the list` : `${{name}} has ${{n.toFixed(2)}} items in the list`
+routes nav:
+  home "/" render=build
+{routes}component App:
+  state n = 0
+  derive size = "tiny"
+  action more:
+    n = n + 1
+  view:
+    main:
+      button "More" press=more
+      text label("north", n) + size
+      text label("south", n + 1) + size
+      text label("east", n * 2) + size
+"#
+    );
+    let (_temp, mut request) = super::regressions_tests::fixture(&source);
+    request.development = false;
+    let page = |threads| {
+        let mut census = census::Census::default();
+        let work = std::rc::Rc::get_mut(&mut census.publication_work).unwrap();
+        work.available_threads = Some(threads);
+        let mut site = prepare_recorded(&request, &mut census).unwrap();
+        String::from_utf8(site.files.remove("index.html").unwrap().to_vec()).unwrap()
+    };
+    let one = page(1);
+    assert_eq!(one.matches("more than ten").count(), 1, "{one}");
+    assert_eq!(page(4), one);
+}

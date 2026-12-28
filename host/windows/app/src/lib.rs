@@ -103,6 +103,17 @@ pub type Notify = fn(&str);
 
 #[cfg(feature = "standard")]
 impl Standard {
+    /// Downloads and pictures must resolve an app address in the same folder.
+    #[cfg(feature = "script")]
+    pub fn script_files(&mut self, folder: Result<PathBuf, String>) {
+        if let Some(script) = &self.script {
+            if let Some(artwork) = &mut self.artwork {
+                std::sync::Arc::make_mut(artwork).folder = folder.as_ref().ok().cloned();
+            }
+            exact_windows::Requests::keep(&script.files, folder);
+        }
+    }
+
     /// Keep the app's values, rows and unfinished writes in `folder`.
     pub fn keep(&mut self, folder: saved::Folder, notify: Notify) -> Result<(), String> {
         let failed = move |e: String| notify(&format!("A setting could not be saved. {e}"));
@@ -292,11 +303,7 @@ pub fn check_linked(
         place: None,
         #[cfg(feature = "script")]
         script: match exact_core_plan::has_app_sources(&plan) {
-            true => {
-                let script = exact_windows::Script::sending(&plan, app.module.clone())?;
-                exact_windows::Requests::keep(&script.files, folder(&app));
-                Some(script)
-            }
+            true => Some(exact_windows::Script::sending(&plan, app.module.clone())?),
             false => None,
         },
         #[cfg(feature = "modules")]
@@ -304,6 +311,10 @@ pub fn check_linked(
         #[cfg(feature = "web")]
         web: Some(web(&app, _art.documents)?),
     };
+    #[cfg(feature = "script")]
+    if page.script.is_some() {
+        page.script_files(folder(&app));
+    }
     link(&app, &plan, &mut page)?;
     match runner {
         Runner::Plain => Program::admit(plan.clone(), &app.start)?,

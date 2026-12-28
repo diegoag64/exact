@@ -330,7 +330,10 @@ private suspend fun ExactModuleContext.choose(request: Intent, startIn: String?)
     val data = answer.data
     if (answer.resultCode != Activity.RESULT_OK || data == null) return emptyList()
     val several = data.clipData
-    val uris = if (several == null) listOfNotNull(data.data) else List(several.itemCount) { several.getItemAt(it).uri }
+    val uris = if (several == null) listOfNotNull(data.data) else List(several.itemCount) {
+        // An item can hold text or an intent instead.
+        checkNotNull(several.getItemAt(it).uri) { "The picker returned an item that is not a document" }
+    }
     return work("chosen") {
         uris.map { uri ->
             val document = if (DocumentsContract.isTreeUri(uri)) {

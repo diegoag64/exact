@@ -8,34 +8,17 @@ final class ButtonTextSizes {
 
   @MainActor
   init?(faces: [ButtonFace: [String]], traits: UITraitCollection, symbols: [String: UIImage]) {
-    var traits = traits
-    if traits.preferredContentSizeCategory == .unspecified {
-      // UIKit orders an unspecified category below extra small but draws at the system size.
-      let system = UIScreen.main.traitCollection.preferredContentSizeCategory
-      traits = UITraitCollection(traitsFrom: [
-        traits,
-        UITraitCollection(preferredContentSizeCategory: system == .unspecified ? .large : system),
-      ])
-    }
+    let traits = textSizeTraits(traits)
     guard let reader = ButtonSnapshot(faces: faces, traits: traits, symbols: symbols) else {
       return nil
     }
-    // Indices in textStyleBodies. Zero follows the reader.
-    let categories: [UIContentSizeCategory] = [
-      .unspecified, .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge,
-      .extraExtraExtraLarge, .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge,
-      .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
-    ]
     var limited: [UInt32: ButtonSnapshot] = [:]
     for index in admittedButtonLimits {
-      guard index > 0, index < categories.count else { return nil }
-      let category = categories[Int(index)]
-      if category >= traits.preferredContentSizeCategory {
+      guard let category = textSizeCategory(index) else { return nil }
+      let local = textSizeTraits(traits, upTo: category)
+      if local === traits {
         limited[index] = reader
       } else {
-        let local = UITraitCollection(traitsFrom: [
-          traits, UITraitCollection(preferredContentSizeCategory: category),
-        ])
         guard let snapshot = ButtonSnapshot(faces: faces, traits: local, symbols: symbols) else {
           return nil
         }

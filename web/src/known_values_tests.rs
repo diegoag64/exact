@@ -5,8 +5,20 @@ use exact_core_eval::run;
 
 fn settled(source: &str) -> (Plan, Plan) {
     let plan = contract::compile(source).unwrap_or_else(|error| panic!("{error:?}\n{source}"));
-    let (after, _) = settle(plan.clone(), &Default::default()).unwrap();
+    let after = settle(plan.clone(), &Default::default()).unwrap().plan;
     (plan, after)
+}
+
+/// As a publication settles `source`, with the notes of its calls.
+fn noted(source: &str) -> (Plan, Plan, contract_lower::Expansions) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.contract");
+    std::fs::write(&path, source).unwrap();
+    let mut census = crate::census::Census::default();
+    let (compiled, _) = crate::compile_publication_warned(&path, &mut census, None).unwrap();
+    let (plan, map) = compiled;
+    let after = settle(plan.clone(), map.expansions()).unwrap();
+    (plan, after.plan, after.notes)
 }
 
 /// A use decides what its known arguments decide, wherever the component reads them.
@@ -140,7 +152,7 @@ fn each_settled_expression_gives_the_value_of_the_one_it_replaces() {
         let Ok(plan) = contract::compile_path(path) else {
             continue;
         };
-        let (after, _) = settle(plan.clone(), &Default::default()).unwrap();
+        let after = settle(plan.clone(), &Default::default()).unwrap().plan;
         changed += compare(&plan, &after, &path.display().to_string());
     }
     let source = r#"fn pick(a: string, b: string, n: number) -> string =
@@ -244,13 +256,7 @@ component App:
     column:
 {uses}"#
     );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("app.contract");
-    std::fs::write(&path, &source).unwrap();
-    let mut census = crate::census::Census::default();
-    let (compiled, _) = crate::compile_publication_warned(&path, &mut census, None).unwrap();
-    let (plan, map) = compiled;
-    let (after, notes) = settle(plan.clone(), map.expansions()).unwrap();
+    let (plan, after, notes) = noted(&source);
     assert!(compare(&plan, &after, &source) > 20);
     let mut count = 0;
     for code in expressions(&after) {
@@ -432,5 +438,175 @@ fn a_plan_that_keeps_every_side_is_not_checked_twice() {
         .unwrap();
         assert_eq!(decides(&plan), checked, "{text}");
         assert!(settle(plan.clone(), &Default::default()).is_ok());
+    }
+}
+
+/// An app whose rows compile once, with `variants` as their fixed argument.
+fn rows(variants: [&str; 3], test: &str) -> String {
+    let uses: String = (variants.iter().enumerate())
+        .map(|(i, variant)| format!("      Row(label=\"{i}\", variant={variant})\n"))
+        .collect();
+    format!(
+        r#"component App:
+  state kind = "loud"
+  action calm:
+    kind = "calm"
+  view:
+    column:
+      button "Calm" press=calm
+{uses}component Row(label: string, variant: string):
+  state n = 1
+  action more:
+    if {test}:
+      n = n + 10
+    else:
+      n = n * 3
+  view:
+    column:
+      button "More" press=more
+      text `${{label}} ${{{test} ? "loud" : "calm"}} ${{n}}`
+"#
+    )
+}
+
+/// The three rows' texts at the start and after each of two presses of every button.
+fn presses(html: &str) -> String {
+    use crate::component_factories::component_dom::{extract_scripts, run};
+    let printed = run(
+        &extract_scripts(html),
+        r#"
+const shown = () => walk(root).filter(text => !['More', 'Calm'].includes(text)).join();
+const seen = [shown()];
+const press = name => buttons(root).filter(b => walk(b)[0] === name).forEach(b => b.onclick(ev()));
+for (let turn = 0; turn < 2; turn++) {
+  press('More');
+  press('Calm');
+  seen.push(shown());
+}
+console.log(seen.join('/'));"#,
+    );
+    printed.lines().next().unwrap().to_owned()
+}
+
+/// A component compiled once decides, in its view and its actions, what the arguments of all its
+/// uses decide alike. It keeps what they decide differently or what its state decides.
+#[test]
+fn a_component_compiled_once_decides_what_all_its_uses_decide() {
+    const LOUD: &str = "\"loud\"";
+    const MID: &str = "\"mid\"";
+    const LOW: &str = "\"low\"";
+    let loud =
+        "0 loud 1,1 loud 1,2 loud 1/0 loud 11,1 loud 11,2 loud 11/0 loud 21,1 loud 21,2 loud 21";
+    let calm = "0 calm 1,1 calm 1,2 calm 1/0 calm 3,1 calm 3,2 calm 3/0 calm 9,1 calm 9,2 calm 9";
+    let mixed =
+        "0 loud 1,1 calm 1,2 calm 1/0 loud 11,1 calm 3,2 calm 3/0 loud 21,1 calm 9,2 calm 9";
+    let state =
+        "0 loud 1,1 loud 1,2 loud 1/0 loud 11,1 loud 11,2 calm 11/0 loud 21,1 loud 21,2 calm 33";
+    let live =
+        "0 calm 1,1 calm 1,2 calm 1/0 loud 3,1 loud 3,2 loud 3/0 loud 13,1 loud 13,2 loud 13";
+    for (variants, test, compares, expected) in [
+        ([LOUD; 3], "variant == \"loud\"", false, loud),
+        ([LOW, MID, LOW], "variant == \"loud\"", false, calm),
+        ([LOUD, MID, LOW], "variant == \"loud\"", true, mixed),
+        ([LOUD, LOUD, "kind"], "variant == \"loud\"", true, state),
+        ([LOUD; 3], "(variant == \"loud\" && n > 2)", false, live),
+    ] {
+        let html = build(&rows(variants, test)).unwrap();
+        assert!(html.contains("function _c0("), "{html}");
+        let script = html.split_once("<script").unwrap().1;
+        let compared = script.contains("===\"loud\"") || script.contains("equal(");
+        assert_eq!(compared, compares, "{variants:?} {test}: {script}");
+        assert_eq!(presses(&html), expected, "{variants:?} {test}");
+    }
+}
+
+/// A call that ends one side of a live choice, or the body of a callback, becomes its value.
+#[test]
+fn a_known_call_at_the_end_of_a_live_side_becomes_its_value() {
+    let source = r#"fn tone(name: string) -> string = `${name} by it`
+fn share(n: number) -> string = `${1 / n} of it`
+fn each(s: string, name: string) -> string =
+  (name == "loud" ? "!" : "?") + [s, "z"].map(x => tone(name)).join(",")
+fn wrap(s: string, name: string) -> string =
+  (name == "loud" ? "!" : "?") + (s == "x" ? s : tone(name))
+component App:
+  state s = "x"
+  view:
+    column:
+      text (s == "x" ? tone("quiet") : s)
+      text (s == "x" ? s : tone("loud"))
+      text (s == "x" ? "a" : s == "y" ? "b" : tone("quiet"))
+      text each(s, "loud")
+      text wrap(s, "quiet") + wrap(s, "loud")
+      text (s == "x" ? s : share(0))
+"#;
+    let (plan, after, _) = noted(source);
+    assert_eq!(compare(&plan, &after, source), 5);
+    let code: Vec<_> = (after.bindings.iter())
+        .flat_map(|row| instructions(after.code(row.expr)).map(Result::unwrap))
+        .collect();
+    let count = |op| code.iter().filter(|i| i.op == op).count();
+    let left = [Opcode::Eq, Opcode::Concat, Opcode::Div].map(count);
+    // `tone` has left its `Concat`s in none of the calls. The one that would refuse stays.
+    assert_eq!(left, [7, 5, 1]);
+}
+
+/// A decided choice can end a live side where the call around both ends. That call stays noted.
+#[test]
+fn a_call_stays_noted_when_a_decided_choice_ends_with_it() {
+    for body in [
+        r#"s == "x" ? s : (flag ? "a" : "b")"#,
+        r#"[s, "z"].map(x => flag ? "a" : "b").join(s)"#,
+        r#"s + [s].map(x => x == "x" ? x : (flag ? "a" : "b")).join("")"#,
+    ] {
+        let source = format!(
+            r#"fn wrap(s: string, flag: bool) -> string = {body}
+component App:
+  state s = "x"
+  view:
+    column:
+      text wrap(s, false)
+"#
+        );
+        let (plan, after, notes) = noted(&source);
+        assert_eq!(compare(&plan, &after, &source), 1);
+        let code = expressions(&after).into_iter().map(|code| after.code(code));
+        let kept: usize = code.filter_map(|code| notes.get(code)).map(Vec::len).sum();
+        assert_eq!(kept, 1, "{body}");
+    }
+}
+
+/// A refusal and the values of a state are found in the source by the place of a statement.
+#[test]
+fn each_statement_of_a_rewritten_action_keeps_its_first_place() {
+    let plan = contract::compile(
+        r#"component App:
+  state n = 0
+  state s = ""
+  derive size = "tiny"
+  action more(by: number):
+    n = size == "tiny" ? by : by * 2
+    if size == "base":
+      s = "never"
+    else:
+      s = `${size} ${by}`
+    openURL(`https://a.example/${size}`)
+  view:
+    button `${n} ${s}` press=more(1)
+"#,
+    )
+    .unwrap();
+    let Settled {
+        plan: after, moved, ..
+    } = settle(plan.clone(), &Default::default()).unwrap();
+    let at = |plan: &Plan, id: ActionsId, pc| {
+        let body = plan.code(plan.action(id).body);
+        let i = instructions(body).map(Result::unwrap).find(|i| i.pc == pc);
+        i.map(|i| (i.op, i.args[0]))
+    };
+    assert_eq!(moved.len(), 3);
+    for (&(id, to), &from) in &moved {
+        assert!(to < from, "{to} {from}");
+        assert_eq!(at(&after, id, to), at(&plan, id, from));
     }
 }

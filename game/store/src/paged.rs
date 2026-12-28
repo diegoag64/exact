@@ -1,7 +1,7 @@
 //! Persistent directories over the column allocator's pooled pages (LLP 1183 D4).
-use crate::page::{Kind, Table};
+use crate::page::{Kind, Message, Table};
 use crate::{Count, Work};
-use exact_game_data::{Data, DecodeError, Hasher, Reader, SavedField, Shape, Writer};
+use exact_game_data::{Data, DecodeError, Reader, SavedField, Shape, Writer};
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
@@ -70,19 +70,15 @@ impl Node {
         let mut sum = 0u64;
         if let Some(table) = &self.table {
             work.add(Count::PagedHashes, 1);
-            // SAFETY: this table owns its page, and hashing borrows the vector immutably.
-            for row in unsafe { table.kind.present(table.slot(0).ptr) } {
-                w.clear();
-                if indexed {
-                    w.u32(base + row as u32);
-                }
-                // SAFETY: presence names initialized rows of the table's kind.
-                unsafe { table.kind.encode_row(table.slot(0).ptr, row, w) };
-                let mut hash = Hasher::new();
-                hash.bytes(w.as_bytes());
-                work.add(Count::BytesHashed, w.as_bytes().len() as u64);
-                sum = sum.wrapping_add(hash.finish());
-            }
+            let message = Message::Sized(indexed.then_some(base));
+            // SAFETY: this table owns its page, hashing borrows the vector immutably,
+            // and presence names initialized rows of the table's kind.
+            let (value, bytes) = unsafe {
+                let ptr = table.slot(0).ptr;
+                table.kind.hash_rows(ptr, w, message, |_, _| None)
+            };
+            work.add(Count::BytesHashed, bytes);
+            sum = value;
         } else {
             for (i, child) in self.children.iter().enumerate() {
                 work.add(Count::PagedSpine, 1);

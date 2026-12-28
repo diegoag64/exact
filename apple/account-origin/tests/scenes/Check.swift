@@ -94,6 +94,7 @@ typealias Bytes = UnsafePointer<UInt8>
 }
 
 struct AccountOriginEntries {
+  var showPictures: ((AnyObject) -> Void)?
   var begin: (Void, String) -> Raw
   var pump: (Raw) -> Bool
 }
@@ -112,6 +113,7 @@ final class AccountOriginHost {
 /// The page, which a full-screen page took out of its window. Its session is the number of its
 /// mount.
 @MainActor final class SessionView: NSObject {
+  var picturesReady = false
   var session: Raw?
   let window: UIWindow? = nil
   init(_ session: Raw) { self.session = session }
@@ -155,13 +157,18 @@ struct View { let safeAreaLayoutGuide = Guide() }
     _: CGRect, _ adapt: (inout AccountOriginEntries) -> Void
   ) -> AccountOriginHost {
     var entries = AccountOriginEntries(begin: { _, _ in Raw(bitPattern: 9)! }, pump: { _ in true })
+    entries.showPictures = { ($0 as! SessionView).picturesReady = true }
     adapt(&entries)
     return AccountOriginHost(entries)
   }
-  func mount(_ session: Raw?, at url: String = "/") {
+  func mount(_ session: Raw?, at url: String = "/", pictures: ((AnyObject) -> Void)? = nil) {
     mounted?.session = nil
     mounted = session.map { SessionView($0) }
-    if let session { double.shown[session] = url }
+    if let session {
+      if let mounted { pictures?(mounted) }
+      if mounted?.picturesReady != true { exit(16) }
+      double.shown[session] = url
+    }
   }
   func show(_: String) {}
   func end() { ended = true }

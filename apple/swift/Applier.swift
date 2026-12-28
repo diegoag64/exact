@@ -178,6 +178,7 @@ final class SessionView: UIView {
       sceneHit(self, point, event)
     }
   #else
+    private var needsAppearanceRefresh: Bool { false }
     var objectIDs: Set<UInt32> { Set(views.keys) }
   #endif
   #if COLOUR_SCOPES
@@ -655,7 +656,7 @@ final class SessionView: UIView {
       }
     #endif
     #if NAV_CHROME
-      refreshChromeBadges(self, nil, nil)
+      if !needsAppearanceRefresh { refreshChromeBadges(self, nil, nil) }
       if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
         refreshChromeTitles(nil)
       }
@@ -674,8 +675,8 @@ final class SessionView: UIView {
     flushHatchAppearanceRefresh(self)
     moveIntersections(self, nil)
     _ = resize(frame)
-    #if CANONICAL
-      CanonicalPages.of(self)?.show()
+    #if UNIFORM
+      UniformPages.of(self)?.show()
     #endif
   }
   func resize(_ frame: CGRect) -> Bool {
@@ -798,26 +799,28 @@ final class SessionView: UIView {
     if let refusal { refuse(refusal) }
   }
   func refuse(_ message: String) {
-    selectPicks = initialSelectPicks(SessionView.self)
     settleBarSelection(self, false)
     NSLog("Exact refused: %@", message)
     let refusal = Refusal(message)
     failure = refusal
     guard Self.showDiagnostics || snapshot?.header.revision == 0 else { return }
-    let label = UILabel(frame: bounds)
+    // A sheet covers this view, but not the window.
+    let page: UIView = Self.showDiagnostics ? window ?? self : self
+    let label = UILabel(frame: page.bounds)
     label.text = Self.showDiagnostics ? message : "Please try opening the app again."
     label.textColor = .label
+    label.backgroundColor = .systemBackground.withAlphaComponent(0.9)
     label.font = .preferredFont(forTextStyle: .body)
     label.numberOfLines = 0
     label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    addSubview(label)
+    page.addSubview(label)
     refusal.label = label
   }
   func dispose() {
     guard beginHatchDispose(self) else { return }
     disposeSuggestions(self)
-    #if CANONICAL
-      CanonicalPages.close(self)
+    #if UNIFORM
+      UniformPages.close(self)
     #endif
     closeActivities(self)
     closeIntersections(self)
@@ -826,6 +829,7 @@ final class SessionView: UIView {
     (acknowledgement, snapshot) = (nil, nil)
     publication.unapplied = false
     publication.failure = nil
+    failure?.label?.removeFromSuperview()
     setViewportAck(self, nil)
     selectPicks = initialSelectPicks(SessionView.self)
     settleBarSelection(self, false)
@@ -870,6 +874,7 @@ final class SessionView: UIView {
     finishHatchDispose(self) { $0.disposeTail() }
   }
   private func disposeTail() {
+    disposeStatusBarPorts(self)
     closeLinkedHosts(self)
     #if FIELD
       endLeavingField()
@@ -927,11 +932,26 @@ final class SessionView: UIView {
     }
     return node.kind == SceneKind.box.rawValue || node.kind == SceneKind.scroll.rawValue
   }
-  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
+  /// A scroller that lists its own content. VoiceOver moves past the edge of the screen only inside
+  /// a list that a scroll view gives. UI tests read one flat list.
+  func scroller(_ id: UInt32) -> UIScrollView? {
+    guard #available(iOS 17.0, *), isStructure(id) else { return nil }
+    return views[id] as? UIScrollView
+  }
+  func listScroller(_ view: UIScrollView, _ id: UInt32) {
+    guard #available(iOS 17.0, *) else { return }
+    containerAccess.insert(ObjectIdentifier(view))
+    // Rows come and go while VoiceOver stays inside, so UIKit asks each time.
+    view.accessibilityElementsBlock = { [weak self] in self?.accessibleContent(id, inside: true) }
+  }
+  /// The elements in `root`, or only those below it when it is a scroller that gives its own list.
+  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false, inside: Bool = false)
+    -> [Any]
+  {
     #if ACCESSIBILITY
-      return accessibleTree(root, forAutomation: forAutomation)
+      return accessibleTree(root, forAutomation: forAutomation, inside: inside)
     #else
-      return baseAccessibility(root, forAutomation: forAutomation)
+      return baseAccessibility(root, forAutomation: forAutomation, inside: inside)
     #endif
   }
   func platformFont(_ id: UInt32) -> UIFont {
@@ -940,8 +960,8 @@ final class SessionView: UIView {
     }
     let body = bodyFont ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
     bodyFont = body
-    let size = snapshot?.font(id) ?? Float(body.pointSize)
-    let base = bodyTextFont(self, body, size)
+    let limited = limitedBody(self, id, body)
+    let base = bodyTextFont(self, limited, snapshot?.font(id) ?? Float(limited.pointSize))
     return resolveFontFamilyHook(self, id, styledFont(id, base))
   }
   func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
@@ -1144,4 +1164,5 @@ private func resolveFontFamilyHook(_: some UIView, _: UInt32, _ f: UIFont) -> UI
 @MainActor private func closeActivities(_: some UIView) {}
 private func moveIntersections(_: some UIView, _: UInt32?) {}
 
+@inline(__always) private func disposeStatusBarPorts(_: some UIView) {}
 @inline(__always) private func disposeSuggestions<T>(_: T) {}

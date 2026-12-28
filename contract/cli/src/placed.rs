@@ -34,11 +34,15 @@ pub(crate) fn name_kinds(file: &mut File) -> Result<(), Vec<CompileError>> {
     }
 }
 
+/// Why an iOS app that links another session cannot read its placed widgets.
+pub const PLACED_ON_IOS: &str = "a standalone iOS app without a collection or canvas drawers";
+
 /// The kinds that the app reads. Each has a `configuration`, and the resource its parameters.
+/// `needs` names the app that this one would have to be, if it cannot read any.
 pub fn placed_widgets(
     manifest: &Manifest,
     plan: &Plan,
-    supported: bool,
+    needs: Option<&str>,
 ) -> Result<Vec<String>, Vec<CompileError>> {
     let rows = plan.resources.iter();
     let mut rows = rows
@@ -48,8 +52,10 @@ pub fn placed_widgets(
         return Ok(Vec::new());
     }
     let refuse = |message: String| vec![refusal(message, Span::default())];
-    if !supported {
-        return Err(refuse("`placedWidgets` needs a standalone iOS app without a collection or canvas drawers. Remove the resource from this build.".into()));
+    if let Some(needs) = needs {
+        return Err(refuse(format!(
+            "`placedWidgets` needs {needs}. Remove the resource from this build."
+        )));
     }
     let widgets = manifest.widgets().map_err(refuse)?;
     let mut kinds = std::collections::BTreeSet::new();
@@ -152,7 +158,7 @@ mod tests {
             ..Default::default()
         };
         let plan = crate::compile(&source).map_err(|error| error.to_string())?;
-        placed_widgets(&manifest, &plan, true).map_err(|errors| errors[0].to_string())
+        placed_widgets(&manifest, &plan, None).map_err(|errors| errors[0].to_string())
     }
 
     #[test]

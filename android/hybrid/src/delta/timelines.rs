@@ -35,23 +35,15 @@ pub(super) fn followers(snapshot: &Snapshot) -> BTreeMap<u32, String> {
     let scopes = |node, name| {
         timeline(node).is_some_and(|t| t.scope.first() == Some(&0) || t.scope.contains(&name))
     };
-    let up = |node| std::iter::successors(Some(node), |&at| snapshot.parent(at));
-    // The nearest scope of a name keeps it from those further out.
-    let mut exported = BTreeMap::<(u32, u32), Vec<u32>>::new();
-    for (&node, (_, t)) in rows.iter().filter(|(_, (_, t))| t.source != 0) {
-        if let Some(scope) = up(node).skip(1).find(|&at| scopes(at, t.source)) {
-            exported.entry((scope, t.source)).or_default().push(node);
-        }
-    }
     let source = |node, name| {
-        let at = up(node).find(|&at| sets(at, name) || scopes(at, name))?;
-        if sets(at, name) {
-            return Some(at);
-        }
-        match exported.get(&(at, name))?.as_slice() {
-            &[only] => Some(only),
-            _ => None,
-        }
+        exact_motion::named_drag(
+            node,
+            |at| snapshot.parent(at),
+            |at| sets(at, name),
+            |at| scopes(at, name),
+            rows.keys().copied().filter(|&at| sets(at, name)),
+        )
+        .ok()
     };
     (rows.iter())
         .filter(|(_, (enter, t))| t.consumer != 0 && !enter.is_empty())

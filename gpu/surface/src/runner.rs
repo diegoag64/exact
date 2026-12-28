@@ -113,7 +113,7 @@ impl<S: Surface> Runner<S> {
                 }
             }
             Input::Wheel(_) | Input::Pinch(_) => return,
-            Input::Pointer(_) | Input::Message(_) => {}
+            Input::Pointer(_) | Input::Message(_) | Input::Edit(_) => {}
             Input::Key(Key { code, down: true }) => {
                 if !self.keys.iter().any(|held| held == code) {
                     self.keys.push(code.into());

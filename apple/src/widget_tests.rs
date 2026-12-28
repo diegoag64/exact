@@ -73,23 +73,24 @@ fn saved_props_replace_the_preview_and_others_do_not() {
 
 #[test]
 fn a_choice_that_the_app_does_not_offer_leaves_the_default() {
-    let source = r#"type Choices = { rows: enum<"two", "one">, unit: enum<"°C", "°F"> }
+    // An enum's default can be any member, and a `string` field takes what the menu offers.
+    let source = r#"type Choices = { rows: enum<"one", "two">, unit: string }
 component App:
   state snapshot_configuration = Choices(rows="two", unit="°C")
   view:
     text `${snapshot_configuration.rows} ${snapshot_configuration.unit}`
 "#;
     let plan = contract::compile(source).unwrap().encode();
-    let mut session =
-        Session::boot::<false>(&plan, 907, 390., 700., 17., Box::new(Measured)).unwrap();
-    assert!(session.open("/"), "{}", session.error);
-    let raw = std::ptr::from_mut(&mut session).cast();
     for (choices, shown) in [
         ("unit\0°F\0rows\0one", ["one", "°F"]),
         ("rows\0three\0unit\0°F", ["two", "°F"]),
         ("rows\0one", ["one", "°C"]),
         ("gone\0one\0rows", ["two", "°C"]),
     ] {
+        let mut session =
+            Session::boot::<false>(&plan, 907, 390., 700., 17., Box::new(Measured)).unwrap();
+        assert!(session.open("/"), "{}", session.error);
+        let raw = std::ptr::from_mut(&mut session).cast();
         assert!(unsafe { exact_widget_choose(raw, choices.as_ptr(), choices.len()) });
         let engine = &session.engine().unwrap().engine;
         let value = engine.slot_by_name("snapshot_configuration").unwrap();

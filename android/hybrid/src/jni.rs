@@ -63,6 +63,8 @@ macro_rules! launch_jni {
     };
 }
 
+#[cfg(exact_activities)]
+mod activities;
 #[cfg(exact_app_http)]
 mod app_http;
 #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
@@ -71,16 +73,22 @@ mod clipboard;
 mod dynamic_colours;
 #[cfg(exact_exit_motion)]
 mod exit;
+#[cfg(exact_frame_counts)]
+mod frame_counts;
 #[cfg(not(exact_no_gestures))]
 mod gestures;
 #[cfg(exact_app_secrets)]
 mod kept_secrets;
 #[cfg(exact_layout_motion)]
 mod layout;
+#[cfg(all(exact_native, exact_markdown_field))]
+mod markdown;
 #[cfg(exact_orientationlock)]
 mod orientation;
 #[cfg(exact_page)]
 mod page;
+#[cfg(exact_page_keyframes)]
+mod page_keyframes;
 #[cfg(exact_video_picture)]
 mod picture;
 #[cfg(all(exact_native, exact_android_placement))]
@@ -88,6 +96,8 @@ mod placement;
 #[cfg(all(exact_native, exact_audio_reports))]
 mod player;
 mod raw;
+#[cfg(all(exact_android_delivery, exact_update_refusals))]
+mod refusal;
 #[cfg(exact_event_streams)]
 mod streams;
 #[cfg(test)]
@@ -98,6 +108,10 @@ mod surfaces;
 mod wake;
 #[cfg(exact_wall_clock)]
 mod wall_clock;
+#[cfg(exact_widget_values)]
+mod widget_values;
+#[cfg(exact_window_requests)]
+mod window_requests;
 use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
@@ -111,11 +125,15 @@ pub mod source_jni {
     pub use super::window::Java_exact_android_Native_createInApp;
     pub use super::{
         JBoolean, JByteArray, JClass, JDouble, JFloat, JLong, JNIEnv, JObject, JString,
-        JWindowFont, Java_exact_android_RustSources_createStandalone,
+        JWindowFont, JWindowPreferences, Java_exact_android_RustSources_createStandalone,
     };
 }
 
 pub type JBoolean = u8;
+#[cfg(exact_screen_turn)]
+pub type JWindowPreferences = JInt;
+#[cfg(not(exact_screen_turn))]
+pub type JWindowPreferences = JBoolean;
 type JByte = i8;
 type JInt = i32;
 pub type JLong = i64;
@@ -377,200 +395,8 @@ impl Drop for ScopedEnv {
     }
 }
 
-struct JniMeasure {
-    vm: JavaVM,
-    measurer: JObject,
-    method: JMethodId,
-    out_arr: JFloatArray,
-}
-
-impl JniMeasure {
-    /// Hold the measurer and a reused result array as global references.
-    unsafe fn new(env: JNIEnv, measurer: JObject) -> Option<Self> {
-        let mut vm: JavaVM = ptr::null();
-        let get_vm: extern "C" fn(JNIEnv, *mut JavaVM) -> JInt =
-            std::mem::transmute(env_fn(env, FN_GET_JAVA_VM));
-        if get_vm(env, &mut vm) != JNI_OK || vm.is_null() || measurer.is_null() {
-            return None;
-        }
-        let cls = get_object_class(env, measurer);
-        let (name, signature): (&[u8], &[u8]) = if cfg!(feature = "inline-text") {
-            (b"measureRuns\0", b"(Ljava/lang/String;FIIZFFZFI[F[B)V\0")
-        } else {
-            (b"measure\0", b"(Ljava/lang/String;FIIZFFZFI[F)V\0")
-        };
-        let method = get_method_id(env, cls, name, signature);
-        delete_local_ref(env, cls);
-        if method.is_null() {
-            return None;
-        }
-        let mk_float: extern "C" fn(JNIEnv, JSize) -> JFloatArray =
-            std::mem::transmute(env_fn(env, FN_NEW_FLOAT_ARRAY));
-        let local_arr = mk_float(env, 3);
-        if local_arr.is_null() {
-            return None;
-        }
-        let global_measurer = new_global_ref(env, measurer);
-        let global_arr = new_global_ref(env, local_arr);
-        delete_local_ref(env, local_arr);
-        Some(Self {
-            vm,
-            measurer: global_measurer,
-            method,
-            out_arr: global_arr,
-        })
-    }
-}
-
-impl AndroidMeasure for JniMeasure {
-    fn measure(
-        &self,
-        text: &str,
-        font_size: f32,
-        font_weight: u16,
-        line_height: f32,
-        tabular_nums: bool,
-        max_width: f32,
-    ) -> Metrics {
-        self.measure_lines(
-            text,
-            ResolvedStyle {
-                font_size,
-                font_weight,
-                line_height: Some(line_height),
-                font_variant_numeric: u8::from(tabular_nums),
-                ..ResolvedStyle::initial()
-            },
-            &[],
-            max_width,
-            0,
-        )
-    }
-
-    fn measure_lines(
-        &self,
-        text: &str,
-        style: ResolvedStyle,
-        runs: &[u8],
-        max_width: f32,
-        max_lines: u32,
-    ) -> Metrics {
-        struct LiveJniMeasureOps<'a> {
-            env: JNIEnv,
-            owner: &'a JniMeasure,
-            #[cfg(feature = "inline-text")]
-            runs: JByteArray,
-        }
-        impl crate::jni_measure::MeasureOps for LiveJniMeasureOps<'_> {
-            type JString = JString;
-            fn new_string(&mut self, text: &str) -> Option<JString> {
-                let s = unsafe { new_jstring(self.env, text) };
-                (!s.is_null()).then_some(s)
-            }
-            fn invoke_measure(
-                &mut self,
-                jtext: &JString,
-                style: ResolvedStyle,
-                max_width: f32,
-                max_lines: u32,
-            ) {
-                let args = [
-                    JValue { l: *jtext },
-                    JValue { f: style.font_size },
-                    JValue {
-                        i: i32::from(style.font_weight),
-                    },
-                    JValue {
-                        i: i32::from(style.font_family),
-                    },
-                    JValue {
-                        z: u8::from(style.font_style as u8 != 0),
-                    },
-                    JValue {
-                        f: style.line_height.unwrap_or(0.0),
-                    },
-                    JValue {
-                        f: style.letter_spacing,
-                    },
-                    JValue {
-                        z: u8::from(style.font_variant_numeric & 1 != 0),
-                    },
-                    JValue { f: max_width },
-                    JValue {
-                        i: max_lines as i32,
-                    },
-                    JValue {
-                        l: self.owner.out_arr,
-                    },
-                    #[cfg(feature = "inline-text")]
-                    JValue { l: self.runs },
-                ];
-                unsafe {
-                    call_void_method_a(
-                        self.env,
-                        self.owner.measurer,
-                        self.owner.method,
-                        args.as_ptr(),
-                    );
-                }
-            }
-            fn delete_local_ref(&mut self, jtext: JString) {
-                unsafe { delete_local_ref(self.env, jtext) };
-            }
-            fn exception_pending(&mut self) -> bool {
-                unsafe { raw::exception_pending(self.env) }
-            }
-            fn clear_exception(&mut self) {
-                unsafe { clear_exception(self.env) };
-            }
-            fn read_out_array(&mut self, out: &mut [f32; 3]) {
-                unsafe {
-                    let read: extern "C" fn(JNIEnv, JFloatArray, JSize, JSize, *mut JFloat) =
-                        std::mem::transmute(env_fn(self.env, FN_GET_FLOAT_ARRAY_REGION));
-                    read(self.env, self.owner.out_arr, 0, 3, out.as_mut_ptr());
-                }
-            }
-        }
-        unsafe {
-            let Some(guard) = ScopedEnv::attach(self.vm) else {
-                return crate::jni_measure::fallback_metrics(style.font_size);
-            };
-            let env = guard.raw();
-            let runs = if !cfg!(feature = "inline-text") || runs.is_empty() {
-                ptr::null_mut()
-            } else {
-                let array = new_byte_array(env, runs);
-                if raw::exception_pending(env) {
-                    clear_exception(env);
-                    delete_local_ref(env, array);
-                    return crate::jni_measure::fallback_metrics(style.font_size);
-                }
-                array
-            };
-            let mut ops = LiveJniMeasureOps {
-                env,
-                owner: self,
-                #[cfg(feature = "inline-text")]
-                runs,
-            };
-            let metrics =
-                crate::jni_measure::guarded_measure(&mut ops, text, style, max_width, max_lines);
-            delete_local_ref(env, runs);
-            metrics
-        }
-    }
-}
-
-impl Drop for JniMeasure {
-    fn drop(&mut self) {
-        unsafe {
-            if let Some(guard) = ScopedEnv::attach(self.vm) {
-                delete_global_ref(guard.raw(), self.measurer);
-                delete_global_ref(guard.raw(), self.out_arr);
-            }
-        }
-    }
-}
+mod jni_measure;
+use jni_measure::JniMeasure;
 
 #[cfg(exact_material_type)]
 unsafe fn window_font(env: JNIEnv, words: JWindowFont) -> Option<exact_core::style_ir::BodyFont> {
@@ -656,7 +482,7 @@ macro_rules! create_jni {
             inset_right: JFloat,
             inset_bottom: JFloat,
             inset_left: JFloat,
-            dark: JBoolean,
+            preferences: JWindowPreferences,
             measurer: JObject,
             $($wake: JObject,)?
         ) with sources {
@@ -672,7 +498,7 @@ macro_rules! create_jni {
                     height,
                     font,
                     insets: safe_area(inset_top, inset_right, inset_bottom, inset_left),
-                    dark,
+                    preferences,
                     measurer,
                     #[cfg(exact_rust_sources)]
                     sources,
@@ -716,7 +542,7 @@ struct WindowArgs {
     height: JFloat,
     font: JWindowFont,
     insets: SafeAreaInsets,
-    dark: JBoolean,
+    preferences: JWindowPreferences,
     measurer: JObject,
     #[cfg(exact_rust_sources)]
     sources: crate::SourceRegistration,
@@ -741,7 +567,12 @@ impl WindowArgs {
         #[cfg(not(exact_material_type))]
         let font = self.font;
         let inputs = crate::BootInputs {
-            dark: self.dark != 0,
+            #[cfg(not(exact_screen_turn))]
+            dark: self.preferences != 0,
+            #[cfg(exact_screen_turn)]
+            dark: self.preferences & 1 != 0,
+            #[cfg(exact_screen_turn)]
+            screen_turn: self.preferences as u32 >> 1,
             #[cfg(exact_wall_clock)]
             wall_clock: self.wall_clock,
             kept: (!kept.is_empty()).then_some(kept),
@@ -1220,6 +1051,23 @@ session_jni!(Java_exact_android_CornerNative_set(
 ) -> (), fallback(()) {
     let radius = Some(radius).filter(|radius| !radius.is_nan());
     session.set_display_corner(radius, now_ms.max(0) as u64);
+});
+
+#[cfg(exact_screen_turn)]
+session_jni!(Java_exact_android_ScreenTurnNative_set(
+    _env, session: &mut Session,
+    turn: JInt,
+) -> (), fallback(()) {
+    session.set_screen_turn(turn as u32);
+});
+
+#[cfg(exact_pointers)]
+session_jni!(Java_exact_android_PointersNative_set(
+    _env, session: &mut Session,
+    kinds: JInt,
+    now_ms: JLong,
+) -> JBoolean, fallback(0) {
+    u8::from(session.set_pointers(kinds as u32, now_ms.max(0) as u64))
 });
 
 #[cfg(exact_reduced_motion)]

@@ -15,7 +15,12 @@ mod wheel_history;
 fn only_bound_lists_link_selection_and_mouse_modifiers() {
     use exact_macos::build::{emit_links, preview_recipe_args};
     let config = exact_macos::MacosAppConfig::defaults_for("List");
-    for bind in ["", " bind=selected", " bind=selected delete=ask"] {
+    for bind in [
+        "",
+        " keep-mounted=[1]",
+        " bind=selected",
+        " bind=selected delete=ask",
+    ] {
         let plan = contract::compile(&format!(
             r#"component App:
   state selected: number[] = []
@@ -29,7 +34,11 @@ fn only_bound_lists_link_selection_and_mouse_modifiers() {
         ))
         .unwrap();
         let (selected, args) = preview_recipe_args(&plan, &config, true).unwrap();
-        let bound = !bind.is_empty();
+        let bound = bind.contains("bind=");
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_list_pins")),
+            bind.contains("keep-mounted")
+        );
         assert_eq!(
             args.iter().any(|a| a.contains("exact_list_selection")),
             bound
@@ -40,6 +49,30 @@ fn only_bound_lists_link_selection_and_mouse_modifiers() {
         assert_eq!(swift.contains("let macChoiceMask"), bound);
         let deletes = bind.contains("delete");
         assert_eq!(swift.contains(r#"macMenuTitle("Delete")"#), deletes);
+    }
+}
+
+#[test]
+fn a_release_reads_the_back_control_that_a_page_names() {
+    use exact_macos::build::{emit_links, preview_recipe_args};
+    let config = exact_macos::MacosAppConfig::defaults_for("Back");
+    for (back, read) in [(r#" navigationBack="back""#, true), ("", false)] {
+        let plan = contract::compile(&format!(
+            r#"routes nav:
+  list "/":
+    note "/note"
+component App:
+  action back:
+    nav = back(nav)
+  view:
+    main navigationKey=`${{top(nav).id}}`{back}:
+      button "Back" id="back" press=back
+"#
+        ))
+        .unwrap();
+        let (selected, _) = preview_recipe_args(&plan, &config, true).unwrap();
+        let (header, _) = emit_links(&selected);
+        assert_eq!(header.contains("_back_guards("), read);
     }
 }
 
@@ -137,5 +170,21 @@ fn pointer_samples_only_grow_for_an_action_that_reads_movement() {
         assert!(swift.contains("let macPointerTarget: Bool = false"));
         assert!(swift.contains("let macKeyTarget: Bool = false"));
         assert!(swift.contains("let macPointerCaps: Bool = false"));
+    }
+}
+
+#[test]
+fn palette_code_requires_grouped_radio_choices() {
+    use exact_macos::build::{emit_links, preview_recipe_args};
+    let config = exact_macos::MacosAppConfig::defaults_for("Menu");
+    let source = include_str!("../menus/status.contract");
+    for (role, expected) in [("menuitemradio", true), ("menuitemcheckbox", false)] {
+        let plan = contract::compile(&source.replace("menuitemradio", role)).unwrap();
+        let (selected, _) = preview_recipe_args(&plan, &config, true).unwrap();
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(
+            swift.contains("palette.presentationStyle = .palette"),
+            expected
+        );
     }
 }

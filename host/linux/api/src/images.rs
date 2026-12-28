@@ -303,20 +303,23 @@ impl Images {
         let inline = exact_core_plan::run_images(plan);
         for (index, node) in plan.nodes.iter().enumerate() {
             for item in node.bindings.iter().map(|id| plan.binding(id)) {
-                if item.kind != BindingKind::Prop || item.id != PropId::ImageSource as u16 {
+                let stand_in = item.id == PropId::ImagePlaceholder as u16;
+                if item.kind != BindingKind::Prop
+                    || !(stand_in || item.id == PropId::ImageSource as u16)
+                {
                     continue;
                 }
                 if let Some(id) = direct(plan.code(item.expr), Opcode::Str) {
                     let path = plan.str(exact_plan::StrId(id));
                     let resolved = icons::resolve_source(plan, path);
                     let path = resolved.as_deref().unwrap_or(path);
-                    if saves && own_file(path) {
+                    if saves && own_file(path) || stand_in && path.is_empty() {
                         continue;
                     }
                     // Inline images have no icon widget. Both presenters draw their vector path.
                     images.require(path, true, inline.contains(&index))?;
                     if let Some(slots) = first.as_deref_mut() {
-                        if node.arm.is_none() && images.files.contains_key(path) {
+                        if !stand_in && node.arm.is_none() && images.files.contains_key(path) {
                             slots.entry(path.into()).or_default();
                         }
                     }
@@ -337,7 +340,7 @@ impl Images {
                     }
                 }
                 for value in packaged_sources(plan, domain) {
-                    if !(saves && own_file(&value)) {
+                    if !(saves && own_file(&value) || stand_in && value.is_empty()) {
                         images.require(&value, false, false)?;
                     }
                 }
@@ -367,6 +370,11 @@ impl Images {
         } else if direct && read_url(value) {
             self.urls.insert(value.to_owned());
         } else {
+            if value.starts_with("symbol:") {
+                return Err(format!(
+                    "unsupported Linux Image source {value:?}. Use a portable symbol or text."
+                ));
+            }
             return Err(format!("unsupported Linux Image source {value:?}"));
         }
         Ok(())

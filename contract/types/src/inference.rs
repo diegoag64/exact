@@ -465,13 +465,20 @@ pub(crate) fn arms(
 
 /// Two arm types where one was needed.
 pub(crate) fn disagree(e: &Expr, ta: &Ty, tb: &Ty) -> TypeError {
-    let what = match e {
-        Expr::Match { .. } => "`match` arms disagree",
-        _ => "branches disagree",
+    let (what, fix) = match e {
+        Expr::Match { var, .. } if var.starts_with(Expr::OPT_BINDER) => (
+            "the two sides of `??` disagree",
+            match tb {
+                Ty::Option(_) => ". End the chain with a value that is not an option, as in `a ?? b ?? c`. For an option, write `match a { case some(x) => some(x), case none => b }`",
+                _ => "",
+            },
+        ),
+        Expr::Match { .. } => ("`match` arms disagree", ""),
+        _ => ("branches disagree", ""),
     };
     TypeError::new(
         "type-branches",
-        format!("{what}: `{ta}` and `{tb}`"),
+        format!("{what}: `{ta}` and `{tb}`{fix}"),
         e.span(),
     )
 }

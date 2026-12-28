@@ -12,11 +12,18 @@ component App:
   view:
     column width=1000 height=800 padding=16 gap=8 align-items="flex-start":
       row gap=8:
+        button "Known" press=grade testId="known" disabled=off width=96 height=32 buttonStyle="bordered" -exact-corner-style=(step == 0 ? "capsule" : step == 1 ? "medium" : "dynamic")
+        button "Delete" testId="delete" press=grade destructive=true disabled=off buttonStyle="bordered"
+        button "Opacity" testId="opacity" press=grade disabled=off opacity=0.8 buttonStyle="bordered" -exact-corner-style="capsule"
+        button "Muted" testId="muted" press=grade disabled=off color=(off ? "#999999" : "#222222") buttonStyle="bordered" -exact-corner-style="medium"
+        button "Radius" testId="radius" press=grade appearance="auto" border-radius=8
+        button "Zero" testId="zero" press=grade appearance="auto" border-radius=0 -exact-corner-style="capsule"
+      row gap=8:
         button "Grade" testId="grade" press=grade
         button "Recolour" testId="recolour" press=recolour
         button "Lock" testId="lock" press=lock
       row gap=8:
-        button "App" testId="app" press=grade disabled=off buttonStyle="bordered-prominent"
+        button "Delete" destructive=(step == 0) testId="app" press=grade disabled=off buttonStyle="bordered-prominent"
         column accent-color=(step == 0 ? "light-dark(#fde047, #7a1fa2)" : step == 1 ? "light-dark(#7a1fa2, #fde047)" : "auto"):
           row gap=8:
             button "Prominent" testId="prominent" press=grade disabled=off buttonStyle="bordered-prominent"

@@ -26,6 +26,10 @@ extension LocalLinkTransfer {
     let bytes = UnsafeBufferPointer(start: start, count: count)
     let end = Int(row.type_end)
     guard end <= count else { return false }
+    if bytes[..<end].elementsEqual("x-exact/*".utf8) {
+      guard let origin else { return false }
+      return origin == (scene.header.session, scene.header.generation) && type.hasPrefix("x-exact/")
+    }
     guard type.utf8.elementsEqual(bytes[..<end]) else { return false }
     if end == count { return true }
     let allowed = CharacterSet(

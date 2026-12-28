@@ -11,6 +11,8 @@ public class SpannableStringBuilder implements Spannable {
     private final StringBuilder text = new StringBuilder();
     private final List<Piece> pieces = new ArrayList<>();
 
+    public static SpannableStringBuilder valueOf(CharSequence source) { return new SpannableStringBuilder().append(source); }
+
     public SpannableStringBuilder append(CharSequence piece) {
         int start = text.length();
         text.append(piece);

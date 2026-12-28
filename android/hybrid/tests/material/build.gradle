@@ -15,7 +15,7 @@ def host = tasks.register('hostSources', Sync) {
         exclude '**/*Stub.kt', '**/delivery/**', '**/RustSources.kt', '**/FrameTabs.kt'
         // The tests take the markdown text with inline atoms.
         exclude '**/atoms/MarkdownLabels.kt'
-        exclude '**/world/ExactSurfaceHost.kt', '**/world/SurfaceNative.kt'
+        exclude '**/world/SurfaceKeyboard.kt', '**/world/ExactSurfaceHost.kt', '**/world/SurfaceNative.kt'
         if (plain) exclude '**/FieldLength.kt', '**/WindowScheme.kt', '**/AppScheme.kt', '**/settings/**'
     }
     from("$repo/android/hybrid/app/src/main/java") {
@@ -27,6 +27,8 @@ def host = tasks.register('hostSources', Sync) {
     from("$repo/android/hybrid/tests/jvm/capture/CaptureGrants.kt")
     // The build writes these constants from the app's configuration.
     from("$repo/android/hybrid/tests/jvm/SoundSession.kt")
+    from("$repo/android/hybrid/tests/jvm/DeclaredWidgets.kt")
+    from("$repo/android/hybrid/tests/jvm/live_updates/Declared.kt")
     from("$repo/modules/packages/clipboard/android/ClipboardText.kt")
     into layout.buildDirectory.dir('host')
 }
@@ -43,8 +45,19 @@ android {
         java.srcDirs = ["$repo/android/shell/java"]
         kotlin.srcDirs = [layout.buildDirectory.dir('host').get().asFile]
     }
+    // WidgetPaintTest draws with the layouts that the build gives a widget.
+    sourceSets.debug {
+        res.srcDirs = ['widget/res']
+        assets.srcDirs = ['widget/assets']
+    }
     // DocumentsTest declares the types that a build generates for the provider.
-    sourceSets.test.kotlin.srcDirs = [projectDir, "$repo/modules/schema/src/local/install/documents"]
+    sourceSets.test.kotlin.srcDirs = [
+        projectDir,
+        "$repo/modules/schema/src/local/install/documents",
+        "$repo/modules/schema/src/local/install/camera",
+    ]
+    // CameraReviewTest supplies a lens that has a frame ready at once.
+    sourceSets.test.kotlin.exclude '**/Capture.kt'
     // It sets a `maxlength`.
     if (plain) sourceSets.test.kotlin.exclude '**/VerticalInputTest.kt'
     testOptions.unitTests {

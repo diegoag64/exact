@@ -159,7 +159,7 @@ case "$1" in
     esac
     if [ "$compiler" = swiftc ]; then touch "$(dirname "$2")/../link.map"; fi ;;
   strip) test ! -d "$2.dSYM" ;;
-  nm|swiftc) ;;
+  nm|swiftc|swift-stdlib-tool) ;;
   *) exit 1 ;;
 esac
 "#,

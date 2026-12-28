@@ -159,7 +159,12 @@ pub(crate) fn observe(client: &mut Client, ctx: &Context<'_>) -> Result<key::Obs
     };
     let url = client.url();
     let writes = client.turns(0).into_iter().flat_map(|t| t.writes);
+    // The walk's key counts what waits for HTTP, not the calls left to native code.
+    let native = |w: &exact_engine_api::Work<_>| {
+        w.method == "call" && ctx.plan.module_named(&w.url).is_some()
+    };
     let work: Work = (client.outstanding().into_iter())
+        .filter(|w| !native(w))
         .map(|w| (w.capability.ticket, (w.method, w.url, w.target, w.body)))
         .collect();
     let revision = match client.take_revision() {

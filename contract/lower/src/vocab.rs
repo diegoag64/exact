@@ -17,6 +17,7 @@ pub fn accepts(prop: PropId) -> Option<&'static str> {
     match prop {
         PropId::DeferredGestureEdges => Some(r#""none" or a space-separated list of distinct physical edges (top, left, bottom, right)"#),
         PropId::AudiovisualBackgroundPlaybackPolicy => Some(r#""automatic", "pauses" or "continuesIfPossible""#),
+        PropId::Screenbrightness => Some("a number from 0 (the dimmest) to 1 (the brightest)"),
         PropId::LiftInset => Some("inset(<px>) with an optional round <px> radius"),
         PropId::LiftBackground => Some("auto, transparent, or an Exact background or grouped background role"),
         PropId::DropAccept => Some("one literal x-exact/<name> with a drop action, or a list of file types on iOS, macOS and the web"),
@@ -35,6 +36,9 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         "-exact-defer-system-gestures" => Some(
             "iOS only. The active controller asks the system to defer gestures on these edges. Use `none` to cancel an ancestor's request.",
         ),
+        "navigationFullSizeContent" => Some(
+            "Android only. Write `navigationFullSizeContent=\"true\"` beside `navigationKey` on the page of a sheet whose route line has `modal` and `detents`. At a stop as tall as the window, such as `large`, the sheet starts at the top of the screen, and the page starts below the status bar. iOS, macOS and the web accept it without effect.",
+        ),
         "-exact-type-select" => Some(
             "On a macOS workspace table's selection button, `-exact-type-select=w.reading` supplies the string AppKit matches when typing. The cell text and accessible name stay unchanged. An empty or omitted reading uses column text.",
         ),
@@ -48,7 +52,7 @@ pub fn host_note(name: &str) -> Option<&'static str> {
             r#"`text-overflow="-exact-middle"` puts the ellipsis in the middle of a line that is too long, so the end of a file name or an address stays in view. iOS, macOS, Android and Linux support it on a `text` that has a literal `white-space="nowrap"`, `overflow="hidden"` and no elements inside it. Screen readers and copied text have the whole line. On the web, on Windows and in the terminal, give the ending a `text` of its own or write `ellipsis`."#,
         ),
         "line-height" => Some(
-            r#"`line-height="-exact-gap(4px)"` puts 4 px between one line and the next, and every line keeps the height that its text style or font gives. One line is as high as without it, and three lines are 8 px higher, at every text size. iOS, macOS and Android support it. On the other targets write a height for every line, such as `line-height=1.5`."#,
+            r#"`line-height="-exact-gap(4px)"` puts 4 px between one line and the next, and every line keeps the height that its text style or font gives. One line is as high as without it, and three lines are 8 px higher, at every text size. iOS, macOS, Android and Windows support it. The literal `line-height="calc(1lh + 4px)"` gives the same spacing. On the other targets write a height for every line, such as `line-height=1.5`."#,
         ),
         "border-radius" => Some(
             r#"`border-radius="-exact-concentric"` gives a corner the radius of the box around it less the distance between the two edges, so both arcs have one centre. The nearest box with a round corner counts, also the card of a grouped list. `border-radius="max(6px, -exact-concentric)"` sets a least radius. iOS, macOS, Android, Linux and Windows support it. On the web and in the terminal, write the difference, such as `border-radius=16` in a card with `border-radius=24 padding=8`. `env(-exact-display-corner-radius, 0px)` is the corner radius of the display on Android 12 and later, alone or in `calc()` and `max()`. iOS refuses it, and elsewhere the fallback applies."#,
@@ -61,6 +65,9 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         ),
         "-exact-accessibility-value" => Some(
             "The current value of a button for screen readers on iOS, macOS and Android. Use `button value aria-label=\"Edit reading for 生\" -exact-accessibility-value=value press=edit`. An empty string clears the value.",
+        ),
+        "-exact-accessibility-action" => Some(
+            "Designate one visible button with a press action. Use `magic-tap` on iOS or `escape` on iOS and macOS.",
         ),
         "-exact-input-labels" => Some(
             "The names that Voice Control takes for a button on iOS and macOS, in order: `-exact-input-labels=[\"Play pronunciation\", \"Listen\"]`. The first one is shown. VoiceOver keeps the button's own name, and an empty list gives that name back to Voice Control.",
@@ -77,6 +84,12 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         "list" => Some(
             "The id of a `datalist` in the same component, whose `option`s are suggestions for an `input`. On an `input type=\"range\"`, the web, Linux and Windows mark each suggestion along the track. A mark changes no value: `min`, `max` and `step` decide what the slider can hold. A suggestion with `disabled`, outside `min` and `max` or between two steps has no mark. Linux and Windows show no marks while two would be closer than 8 px, and the browser decides for itself. On the web, iOS and macOS, text and search fields offer suggestions while a person types and accept other text too. On iOS and macOS, each row shows the option text with its `title` beneath it. Choosing a row enters its `value`. On iOS a date picker marks each suggested day with a dot. See `-exact-list-only` to limit selection to those days. The browser's picker of a date, time, `datetime-local` or colour field offers them as well. The other targets refuse `list`.",
         ),
+        "accept" => Some(
+            "The web and Linux also take an expression, as in `accept=kinds`, and read it each time the picker opens. iOS and macOS take only a list that is known when the app compiles.",
+        ),
+        "webkitdirectory" => Some(
+            r#"On the web and Linux, `input type="file" webkitdirectory=true change=picked` lets a person choose a folder. The action receives every file in it that `accept` takes, and `relativePath` in each `Picked` is its path from that folder. On iOS and macOS, use `multiple` to choose the files."#,
+        ),
         "-exact-list-only" => Some(
             r#"On iOS, `input type="date" list="days" -exact-list-only=true` lets a person choose only marked days. Each enabled option in the datalist supplies a local `YYYY-MM-DD` within the field's bounds. The default is false."#,
         ),
@@ -90,16 +103,28 @@ pub fn host_note(name: &str) -> Option<&'static str> {
             r#"On a route, how it opens: `"modal"`, `"fullscreen"` or `"popover"`; without it the route is pushed. On a `select`, `navigationPresentation="push"` opens the options on iOS as a page of the navigation stack the `select` is in, with the chosen one checked. Back closes the list without a `change`. The list is no route: it has no URL. Outside a stack and on the other targets the `select` is the usual pop-up menu."#,
         ),
         "-exact-scroll-clip-margin" => Some(
-            r#"How many pixels, from 0 to 64, a `scroll` shows past its edges, for the shadows of its cards. `scroll overflow-x="scroll" overflow-y="hidden" -exact-scroll-clip-margin=8` shows 8 above and 8 below. Its size, its snap positions and the area that takes touches stay the same, and a box around it that clips still does. The web and Android support it. On the web the cards are the scroll's own children, in `display="flex" flex-direction="row"` with `scrollbar-width="none"`. On the other targets leave room inside the scroll, such as `padding-top=8 padding-bottom=8`."#,
+            r#"How many pixels, from 0 to 64, a `scroll` shows past its edges, for the shadows of its cards. `scroll overflow-x="scroll" overflow-y="hidden" -exact-scroll-clip-margin=8` shows 8 above and 8 below. Its size, its snap positions and the area that takes touches stay the same, and a box around it that clips still does. iOS, macOS, Android and the web support it. On the web the cards are the scroll's own children, in `display="flex" flex-direction="row"` with `scrollbar-width="none"`. On the other targets leave room inside the scroll, such as `padding-top=8 padding-bottom=8`."#,
         ),
+        "navigationBackDisplay" => Some(
+            r#"On iOS, "text" on a route or the navigation root shows the title of the control that `navigationBack` names, such as Cancel, in place of the Back chevron. The press stays, and the edge swipe works as it does with the chevron. A route's own value wins over the root's, and "automatic" restores the chevron. A control without a visible title keeps it too."#,
+        ),
+        "tabPlacement" => Some(
+            r#""separate" on the tab with `rel="search"`, on iOS: the tab stands apart from the others, also when its screen has no search field, and a press opens no keyboard. iOS 26 does this by itself and iOS 27 does with this word. Earlier versions have no such look. It holds for as long as the tab bar exists."#,
+        ),
+        "-exact-bar-axis" => Some(r#"On iOS 27.1 or later, give a header or bottom toolbar button `-exact-bar-axis="horizontal-only"` to hide it when no horizontal bar is available, or `"vertical-preferred"` to favor the side bar. `"automatic"` restores the default."#),
         "-exact-button-role" => Some(
-            r#""close", "cancel" or "confirm" on a button directly in a route's `header`, on iOS and macOS. A button with no title gets the system's: iOS draws its own symbol, macOS shows the word, and both speak it in the app's language. A title replaces what the button shows. An `aria-label` replaces the word and leaves the symbol. "confirm" is prominent on iOS. For Return on a Mac add `-exact-return-presses="default"`. The button's `press` or command still decides what happens. The web, Android, Linux and Windows show an ordinary button with its title, or with its `-exact-fallback-title`, and refuse a role without either."#,
+            r#"On a button directly in a `dialog role="alertdialog"`, "cancel" keeps a closing button with `press` as Cancel. Escape and Back run the same action. Leave `cancel` off the dialog.
+
+On a button directly in a route's `header`, "close", "cancel" or "confirm" on iOS and macOS. A button with no title gets the system's: iOS draws its own symbol, macOS shows the word, and both speak it in the app's language. A title replaces what the button shows. An `aria-label` replaces the word and leaves the symbol. "confirm" is prominent on iOS. For Return on a Mac add `-exact-return-presses="default"`. The button's `press` or command still decides what happens. The web, Android, Linux and Windows show an ordinary button with its title, or with its `-exact-fallback-title`, and refuse a role without either."#,
         ),
         "-exact-fallback-title" => Some(
             r#"The title of a button with an `-exact-button-role` on the web, Android, Linux and Windows and in `exact test`, which have no system toolbar buttons. iOS and macOS leave it out and show the system's symbol or word."#,
         ),
         "-exact-severity" => Some(
             r#""critical" on a `dialog role="alertdialog"`. macOS then shows the caution symbol with the app's icon. Keep it for an unexpected loss of data, such as quitting after a save that failed. Deleting what the person chose to delete is no such case. iOS shows the alert as usual."#,
+        ),
+        "-exact-accepts-first-click" => Some(
+            "On macOS, set this to false on a button in the window's content to let the first click activate the window without pressing the button. The default is true. A click in the active window still presses the button.",
         ),
         "app-region" => Some(
             r#""drag" on a box lets a person move the macOS window by the empty space in it, as by the title bar. Controls, selectable text, scroll bars and boxes with a pointer handler inside it keep their own drag. "no-drag" on a box inside takes that box out. In a browser the CSS property works in an installed app that covers its title bar, and has no effect in a tab. iOS ignores it. Android, Linux and Windows refuse it."#,
@@ -112,6 +137,12 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         ),
         "wakelock" => Some(
             r#""screen" requests an awake display while the element is mounted and displayed on a visible route. An ancestor with `display: none`, a closed `dialog` or a route a stack keeps under its top hides it; a sheet over its route does not. "none" withdraws the request. Standalone UIKit apps and Android keep the display awake while a foreground window's session holds a request. In standalone AppKit apps, a visible window counts even when another app has focus. Hiding, fully covering or miniaturizing the window withdraws its contribution. Tests read the session request with `expect wakelock held` or `expect wakelock released`. The web refuses this property at target admission (LLP 1172.008.001)."#,
+        ),
+        "screencapture" => Some(
+            r#""none" keeps the window out of screenshots, recordings, casts and the list of recent apps while the element is mounted and displayed on a visible route. `display: none` on the element or an ancestor, a closed `dialog` and a page above it withdraw the request; a sheet over its route does not. To ask only in some state, put the element in an `if`; an empty `column` is enough. Only Android has it so far. The web, iOS, macOS, Linux and Windows refuse it at target admission (LLP 1172.008.001)."#,
+        ),
+        "screenbrightness" => Some(
+            r#"The brightness of the screen while the element is mounted and displayed on a visible route, for a barcode, a ticket or a reading lamp. 0 is the dimmest and 1 the brightest. The brightest displayed request wins. The person's own setting stays as it is, and the screen returns to it when the last such element leaves or the person leaves the app. To ask only in some state, put the element in an `if`; an empty `column` is enough. Only Android has it so far. The web, iOS, macOS, Linux and Windows refuse it at target admission (LLP 1172.008.001)."#,
         ),
         "orientationlock" => Some(
             r#"A request can narrow the manifest's `orientation`. Contract accepts "portrait", "landscape", their "-primary" and "-secondary" forms, "natural", "any", "current" and "none". A literal outside the manifest's allowed orientations or a lock written inside a dialog or popover fails the bake. Standalone UIKit apps and Android turn the window while a displayed element on a visible route holds a request. A web page asks the browser while it is in full screen, and the browser can decline. AppKit, Linux and Windows refuse this property at target admission (LLP 1172.008.001)."#,
@@ -165,8 +196,8 @@ pub const COMPILE_ATTRS: &[CompileAttr] = &[
     CompileAttr {
         name: crate::dataset::FRAME_SIZING,
         accepts: r#"a literal "auto" or "content-height""#,
-        only: "an `iframe` on web, Android, macOS and standalone iOS",
-        note: "With content-height, the frame is as tall as its document. Leave height unset and use max-height to set a limit. The default is auto. On iOS and macOS, auto also fits a local document when height is unset. On web the document must permit the embedding origin.",
+        only: "an `iframe` on web, Android, macOS, Linux, Windows and standalone iOS",
+        note: "With content-height, the frame is as tall as its document. Leave height unset and use max-height to set a limit. The default is auto. Except on web and Android, auto also fits a local document when height is unset, and only a local document can set the height. On web the document must permit the embedding origin.",
     },
     CompileAttr {
         name: "class",
@@ -213,7 +244,7 @@ pub const COMPILE_ATTRS: &[CompileAttr] = &[
     CompileAttr {
         name: "selected",
         accepts: "true or false",
-        only: "an `option` of `select multiple`, on web",
+        only: "an `option` of `select multiple` on the web or in iOS search",
         note: "Whether the option is chosen. The select's `change` hands its action the values of all chosen options as a `string[]`, in the order they are written, and the state it sets decides what stays chosen.",
     },
 ];
@@ -246,6 +277,7 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
         "`list virtualized=true` with one direct `for`",
     ),
     ("reachend", "`list virtualized=true` with one direct `for`"),
+    ("-exact-detent-change", "the keyed root of a sheet route"),
     ("truncationchange", "`text` or `p`"),
     ("scrollsnapchange", "a `scroll` or `list` with `scroll-snap-type`"),
     ("text-transform", "any tag but `input` and `textarea`"),
@@ -263,14 +295,15 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
         "a `button` with an `-exact-button-role`",
     ),
     ("-exact-max-zoom", "a `scroll` with one child"),
+    ("fadeDuration", "`image`"),
     ("-exact-lift-shape", "a draggable link"),
     ("-exact-lift-background", "a draggable link"),
     ("draggable", "`link` with `href` and `dataTransfer`"),
-    ("dataTransfer", "`link` with `href` and `draggable`"),
+    ("dataTransfer", "`link` with `href` and `draggable`, or a macOS `reorderFor` grip"),
     ("dragstart", "a draggable `link` with `dataTransfer`"),
     ("dragend", "a draggable `link` with `dataTransfer`"),
     (crate::media::VIDEO_POLICY, "`video`"),
-    ("alpha", "a `source` in a `video`"),
+    ("alpha", "a color input on iOS or macOS, or a `source` in a `video`"),
     (crate::media::START, "`video` without `controls` or standalone iOS `audio` without `controls`"),
     (crate::media::END, "`video` without `controls` or standalone iOS `audio` without `controls`"),
     // @ref LLP 1098 D1, D2 — the media session's, `media::check_session`.
@@ -343,7 +376,7 @@ pub const TAG_NOTES: &[(&str, &str)] = &[
     ("time", "HTML time: `datetime` is an instant in epoch milliseconds from a source's numeric field, e.g. `datetime=event.at`. Parse date strings in the data module. For the current instant, use `datetime=(wall.epochAtZero + performanceNow())`, where `wall` is an `exactTime()` resource (see `contract vocab date`). `format` is a literal named presentation: relative, timer, countdown, date-short, date-medium (default), date-long, date-full, time-short or time-medium. The platform formats it in the viewer locale and time zone. Relative time advances on minute boundaries; timer and countdown advance each second on the runner clock, with no app task. Under an hour, iOS and macOS show `countdown` as `1:15` and `timer` as `01:15`. A timer counts away from either side of its instant; countdown stops at zero. On snapshots, timer uses `Text(date, style: .timer)`, countdown uses `Text(timerInterval: entryDate...instant, countsDown: true)` to stop at zero, and calendar formats draw the kernel’s formatted string without ticking. Children are fallback content when the host cannot format the instant. A standalone live time reserves its box at its font: two localized units for relative time, one extra hour digit for timer, and the first displayed shape for countdown. An inline time among other runs in a text reflows as on the web. Ticking formats use tabular digits by default."),
     ("head", "The document's metadata; it draws nothing. `title` is the whole document title (the app's name is not added to it), `description` the description meta, `image` the share image (og:image), `canonical` the canonical URL, `robots` the robots meta. A rendered page writes them as HTML with the OpenGraph and Twitter tags, `canonical` and `image` absolute against the manifest's `app.origin`. `status` is a literal 404, 410 or 503: a rendered page's HTTP status (a location the router sends to its notfound route is 404 unless its head says 410). `edited=true` says the document has unsaved changes. Put a head anywhere in a route's view, under an `if`, its fields bound or templates (head title=`${p.name} | Pokédex`): the innermost head of the shown route wins, field by field, and a covered route's head does not count."),
     ("scroll", "A box whose content scrolls inside its bound: give it one (a `height`, or `flex=1 min-height=0` in a flex column that has one). In a route it is the navigation bar's scroller (`navigationScroll` on the route names another by its `id`). `scroll document` (or `document=(expr)`) makes it the web page's own scroll: the page scrolls, not the box, so the mobile browser's toolbar collapses and `#id` anchors, printing and scroll restoration work. A website's pages each use one; in a stack that keeps its routes mounted (`for e in stack(nav)`), each route keeps its own place in the page's scroll. Natively it scrolls as without `document`. docs/patterns/site/app.contract"),
-    ("section", "In a `list`, a group of rows. In a grouped list (`listStyle=\"inset-grouped\"`) a `header` child holding one `text` is the section's title, drawn in the list's header style (one `strong` in its place is a more prominent heading, except on iOS and macOS), and a `footer` child holding one `text` the note under its rows: `section` / `header` / `text \"Results\"`, then its `row`s, then `footer` / `text \"Tap an option to vote.\"`. With its `text` under an `if`, a `footer` and its space are there only while the condition holds, and the rows stay as they are. A `header` in a section is never the navigation bar. Its `box-shadow` belongs to the card around its rows, with the platform's corners, excluding its header and footer; a section without a card takes no shadow. Outside a list it is HTML's section. contract/reference/docs/recipes/grouped-form.md"),
+    ("section", "In a `list`, a group of rows. In a grouped list (`listStyle=\"inset-grouped\"`) a `header` child holding one `text` is the section's title, drawn in the list's header style (one `strong` in its place asks for a prominent heading where the list style has one), and a `footer` child holding one `text` the note under its rows: `section` / `header` / `text \"Results\"`, then its `row`s, then `footer` / `text \"Tap an option to vote.\"`. Put the `text` of a `header` or `footer` under an `if` to show it and its space only while the condition holds. The rows stay mounted. A `header` needs a `text` for every case in a `virtualized` list unless its style is `plain`, or in a `compact` list that starts with a loop or condition. A `header` in a section is never the navigation bar. Its `box-shadow` belongs to the card around its rows, with the platform's corners, excluding its header and footer; a section without a card takes no shadow. Outside a list it is HTML's section. See `contract vocab grouped-form`."),
     ("progress", r#"A `value` and optional `max` (default 1) make a bar. With neither, `progress` shows the platform activity indicator. On iOS, macOS and Android, `progress start=… end=…` fills from 0 to 1 over an interval in Unix milliseconds. Add `format="countdown"` to show the fraction left, from 1 to 0. Both stop at the end and run no app task. Give both endpoints, with `end` after `start`, and omit `value` and `max`. Name the control with `aria-label`. It takes no children."#),
     // @ref LLP 1153 D7
     ("table", "HTML table: a `table` holds an optional `caption`, then `thead`, `tbody` and `tfoot` row groups or `tr`s directly (each run of which is a `tbody` of its own, as HTML's parser makes it); a `tr` holds `th` (a header cell, bold and centred; `scope=\"col\"` or `\"row\"`, and `aria-sort` on a sortable column's) and `td` cells, each with `colspan` and `rowspan` (`rowspan=0` is the rest of its row group). Rows and cells may come from a `for`. On the web these are the elements themselves, laid out by the browser's table algorithm. On iOS, macOS, Linux and Android the kernel places the cells as HTML's table algorithm does and shares width among its columns and height among its rows as the browser does (LLP 1186.000 S12): from the cells' contents, `width`, `min-width`, `max-width` and `height`. As in the browser, `min-height` and `max-height` do nothing on a cell, row or row group. macOS, Android, Linux and Windows expose the table, its rows and its cells by their roles, and Android also gives their number and places; iOS announces the table as a data table, its rows and cells with no role of their own."),
@@ -352,7 +385,7 @@ pub const TAG_NOTES: &[(&str, &str)] = &[
         "header",
         // @ref LLP 1116.003 D2.2, LLP 1115.000 D5.2, D5.3 —
         // `HeaderShape` in kernel/schema/src/bars.rs.
-        "on iOS a route's `header` is its navigation bar when it is the route's first child after any `head` metadata, is shown, and holds exactly one heading (`text role=\"heading\"`), whatever the stack's other routes have. The heading is the title, large at `aria-level=1`, else inline; buttons that press, open a popover, show a dialog (`commandfor` with `command=\"show-modal\"`, pressing nothing else) or say `disabled=true` (dimmed, as UIKit's), and `link`s (dimmed when `disabled=true` or `href` is empty), are the bar's items, leading before the heading and trailing after it (on iOS 26 and later neighbours share one glass capsule; `buttonStyle=\"glass\"` gives an item its own); the first text after the heading is the subtitle; a readout (`role=\"status\"`, which nothing presses: a dot and a monospaced \"Clock\" beside the title) is an item placed as a button is, its custom view drawn as written (its fonts, colours and dot) and read by VoiceOver as static text; one `input type=\"search\"` is the bar's search field and one `role=\"tablist\"` its segmented title; the root's `navigationBack` control is the system Back button. The rest of the header is hidden (warning `lower-header-unplaced`). A header with no heading is the bar with no title when the bar places all of it (buttons, links, readouts, a search field, a tablist, and plain boxes around or between them): its buttons and links trail, and the root's `navigationBack` control leads. A header with no heading that holds anything else (a text, a picture), or with two headings, is no bar and is drawn in the page as written (warning `lower-header-no-bar`), and so is one a box down from the route, such as a screen component's root `column` holding it inside the route column that uses it: put `navigationKey` on that root (warning `lower-header-nested`). A heading header at the head of an app with no navigation route (a keyed screen inside a keyed navigation root) stays in the page on iOS: add a navigation root holding a separately keyed screen whose first child is the header, or give the header `appearance=\"none\"` to keep it drawn as written (warning `lower-header-routeless`). A pushed route with no bar of its own (no header, or one that is no bar) still gets a bar holding the system Back button alone, with no title; a stack's first route with none has no bar. A route that draws its own chrome says `navigationBar=\"none\"`: no bar, and the edge swipe still goes back. A route whose scroller starts with a full-bleed picture says `navigationBar=\"transparent\"`: the bar as before, drawn clear at the top of the scroller, whose content starts under it as under a fixed transparent header on the web, with the bar's material coming as the content scrolls; without either, a `navigationBack` control drawn in a pushed route's page is a second Back under the bar's (warning `lower-back-twice`). On the Mac the same header is the window's title bar and toolbar (LLP 1115.002 D2): the window's title is the page's `head title`, or the app's name without one, and only a sheet and the Settings window show the heading there; there is no large title; the first plain text after the heading is the window's subtitle; the buttons and links are toolbar items, one whose popover is a menu a menu item; a `role=\"tablist\"` of text tabs is the centred segments; the search input is the toolbar's search field. The rest of that header is hidden there too. Android, Linux and the web draw the header in the page as an ordinary box and add no Back button: `display=\"flex\" align-items=\"center\"` on it and `flex=1` on the heading, or on a `column` around the heading and its subtitle, put its parts in one row. The web keeps one that stands before a `scroll document` at the top of the window. A header that says `appearance=\"none\"` is drawn as written on every host, which is how to write a site's header. contract/reference/docs/recipes/navigation-stack.md",
+        "on iOS a route's `header` is its navigation bar when it is the route's first child after any `head` metadata, is shown, and holds exactly one heading (`text role=\"heading\"`), whatever the stack's other routes have. The heading is the title, large at `aria-level=1`, else inline; buttons that press, open a popover, show a dialog (`commandfor` with `command=\"show-modal\"`, pressing nothing else) or say `disabled=true` (dimmed, as UIKit's), and `link`s (dimmed when `disabled=true` or `href` is empty), are the bar's items, leading before the heading and trailing after it (on iOS 26 and later neighbours share one glass capsule; `buttonStyle=\"glass\"` gives an item its own); the first text after the heading is the subtitle; a readout (`role=\"status\"`, which nothing presses: a dot and a monospaced \"Clock\" beside the title) is an item placed as a button is, its custom view drawn as written (its fonts, colours and dot) and read by VoiceOver as static text; one `input type=\"search\"` is the bar's search field and one `role=\"tablist\"` its segmented title; the root's `navigationBack` control is the system Back button. The rest of the header is hidden (warning `lower-header-unplaced`). A header with no heading is the bar with no title when the bar places all of it (buttons, links, readouts, a search field, a tablist, and plain boxes around or between them): its buttons and links trail, and the root's `navigationBack` control leads. A header with no heading that holds anything else (a text, a picture), or with two headings, is no bar and is drawn in the page as written (warning `lower-header-no-bar`), and so is one a box down from the route, such as a screen component's root `column` holding it inside the route column that uses it: put `navigationKey` on that root (warning `lower-header-nested`). A heading at the top of an app stays in the page on iOS unless the app declares `routes` and has a navigation root holding a separately keyed screen whose first child is the header. To keep the page layout, set `appearance=\"none\"` on the header (warning `lower-header-routeless`). A pushed route with no bar of its own (no header, or one that is no bar) still gets a bar holding the system Back button alone, with no title; a stack's first route with none has no bar. A route that draws its own chrome says `navigationBar=\"none\"`: no bar, and the edge swipe still goes back. A route whose scroller starts with a full-bleed picture says `navigationBar=\"transparent\"`: the bar as before, drawn clear at the top of the scroller, whose content starts under it as under a fixed transparent header on the web, with the bar's material coming as the content scrolls; without either, a `navigationBack` control drawn in a pushed route's page is a second Back under the bar's (warning `lower-back-twice`). On the Mac the same header is the window's title bar and toolbar (LLP 1115.002 D2): the window's title is the page's `head title`, or the app's name without one, and only a sheet and the Settings window show the heading there; there is no large title; the first plain text after the heading is the window's subtitle; the buttons and links are toolbar items, one whose popover is a menu a menu item; a `role=\"tablist\"` of text tabs is the centred segments; the search input is the toolbar's search field. The rest of that header is hidden there too. Android, Linux and the web draw the header in the page as an ordinary box and add no Back button: `display=\"flex\" align-items=\"center\"` on it and `flex=1` on the heading, or on a `column` around the heading and its subtitle, put its parts in one row. The web keeps one that stands before a `scroll document` at the top of the window. A header that says `appearance=\"none\"` is drawn as written on every host, which is how to write a site's header. See `contract vocab navigation-stack`.",
     ),
     (
         "button",
@@ -465,7 +498,8 @@ pub fn attributes<'a>(
                 "press" | "longpress" => matches!(tag, "button" | "link"),
                 "disabled" => field || matches!(tag, "button" | "link" | "select"),
                 "href" | "target" | "rel" => tag == "link",
-                "alt" => tag == "image",
+                "alt" | "fadeDuration" => tag == "image",
+                "placeholder" if tag == "image" => true,
                 "rows" => tag == "textarea",
                 "type" => tag == "input",
                 "value" if tag == "progress" => true,

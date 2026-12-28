@@ -178,7 +178,7 @@ final class Snapshot {
 @MainActor func openKeyboardMinY(in host: UIView) -> CGFloat? { nil }
 
 @MainActor
-final class SessionView: UIView {
+final class SessionView: UIView, UINavigationControllerDelegate {
   var snapshot: Snapshot?
   enum Input { case contextmenu }
   var aimed: UInt32?
@@ -603,10 +603,18 @@ enum Main {
 
     let homeVC = UIViewController()
     let detailVC = UIViewController()
-    let nav = UINavigationController(rootViewController: homeVC)
+    let nav = UINavigationController(
+      navigationBarClass: backIdentifierBar(SessionView.self), toolbarClass: nil)
+    nav.delegate = session
+    nav.setViewControllers([homeVC], animated: false)
     nav.pushViewController(detailVC, animated: false)
     var backActionHits = 0
-    detailVC.navigationItem.backAction = UIAction { _ in backActionHits += 1 }
+    let change = UIButton(type: .system)
+    detailVC.navigationItem.backAction = UIAction { _ in
+      backActionHits += 1
+      change.accessibilityValue = String(backActionHits)
+    }
+    let guardAction = detailVC.navigationItem.backAction
     session.navigation[1] = nav
     session.controllers[100] = homeVC
     session.controllers[200] = detailVC
@@ -643,7 +651,6 @@ enum Main {
       window.rootViewController = nav
       window.overrideUserInterfaceStyle = .light
       detailVC.view.backgroundColor = .white
-      let change = UIButton(type: .system)
       change.frame = CGRect(x: 40, y: 200, width: 160, height: 44)
       change.setTitle("Change", for: .normal)
       change.addAction(
@@ -672,6 +679,23 @@ enum Main {
     session.updateTestIdentifier(41)
     nav.view.layoutIfNeeded()
 
+    func checkSystemBack() {
+      let item = detailVC.navigationItem
+      check(!item.hidesBackButton && item.leftBarButtonItems == nil, "testId replaced UIKit Back")
+      check(item.backAction === guardAction, "testId replaced the Back guard")
+      check(backBtn.accessibilityIdentifier == nil, "body button duplicated the Back identifier")
+    }
+    checkSystemBack()
+    session.testIdentifiers.names[30] = (slot: 1, value: "renamed-back")
+    session.updateTestIdentifier(30)
+    checkSystemBack()
+    session.testIdentifiers.names[30] = nil
+    session.updateTestIdentifier(30)
+    checkSystemBack()
+
+    snap.labels[30] = "Return"
+    session.testIdentifiers.names[30] = (slot: 1, value: "authored-back")
+    session.updateTestIdentifier(30)
     check(
       detailVC.navigationItem.hidesBackButton,
       "bound native Back must hide the stock Back button"
@@ -685,12 +709,7 @@ enum Main {
       initialBackItem?.accessibilityIdentifier == "authored-back",
       "native Back item must bind authored-back; got \(String(describing: initialBackItem?.accessibilityIdentifier))"
     )
-    check(
-      initialBackItem?.accessibilityLabel
-        == Bundle(for: UINavigationBar.self)
-        .localizedString(forKey: "Back", value: nil, table: nil),
-      "native Back lost its localized name"
-    )
+    check(initialBackItem?.accessibilityLabel == "Return", "Back missed the authored label")
     check(initialBackItem?.image != nil, "guarded Back must show its chevron")
     check(
       detailVC.navigationItem.backAction == nil,
@@ -727,6 +746,28 @@ enum Main {
       "leave hidden controls and the separately published page out of the strip")
     strip.removeFromSuperview()
     hiddenStrip.removeFromSuperview()
+    if #available(iOS 18.0, *), let bar = initialTabBar {
+      let row = UILabel(frame: session.bounds)
+      session.insertSubview(row, at: 0)
+      session.accessibilityElements = [row] + session.tabBarAccessibleViews()
+      // UIKit's own hit test finds nothing in a process without accessibility. Where it runs, the
+      // first published element at the point takes the touch.
+      let selector = #selector(UIView.accessibilityHitTest(_:event:))
+      let method = class_getInstanceMethod(UIView.self, selector)!
+      let first: @convention(block) (UIView, CGPoint, UIEvent?) -> Any? = { view, point, _ in
+        let elements = view.accessibilityElements as? [UIView] ?? [view]
+        return elements.first { $0.point(inside: $0.convert(point, from: view), with: nil) }
+      }
+      let original = method_setImplementation(method, imp_implementationWithBlock(first))
+      let tab = session.convert(CGPoint(x: bar.bounds.midX - 38, y: 30), from: bar)
+      let found = session.accessibilityHitTest(tab, event: nil) as? UIView
+      check(found != nil && found !== row, "a row under the tab bar took its touch")
+      let page = session.accessibilityHitTest(CGPoint(x: 60, y: 200), event: nil) as? UIView
+      check(page === row, "the tab bar took a touch on the page")
+      method_setImplementation(method, original)
+      session.accessibilityElements = nil
+      row.removeFromSuperview()
+    }
     if #available(iOS 18.0, *) {
       check(
         initialTbc!.tabs[0].accessibilityIdentifier == "home-tab",
@@ -786,6 +827,7 @@ enum Main {
       )
     }
 
+    snap.labels[30] = nil
     session.testIdentifiers.names[30] = nil
     session.updateTestIdentifier(30)
     session.testIdentifiers.names[41] = nil
@@ -794,10 +836,10 @@ enum Main {
 
     check(
       !detailVC.navigationItem.hidesBackButton && detailVC.navigationItem.leftBarButtonItems == nil,
-      "clearing Back testId must restore the stock untagged Back button"
+      "clearing the label must restore the stock Back button"
     )
     check(
-      detailVC.navigationItem.backAction != nil, "clearing the identifier must restore the guard")
+      detailVC.navigationItem.backAction != nil, "clearing the label must restore the guard")
     for name in ["Return to Library", "Return home", " \t\n", "Return home", ""] {
       snap.labels[30] = name
       session.applyNavigationChrome(changed: false, coverage: [], touched: [30])
@@ -818,6 +860,12 @@ enum Main {
     session.applyNavigationChrome(changed: false, coverage: [], gates: [30])
     check(session.stackReads == 0, "a flag change must use the retained Back binding")
     let disabledItem = detailVC.navigationItem.leftBarButtonItem
+    check(
+      disabledItem?.accessibilityLabel
+        == Bundle(for: UINavigationBar.self)
+        .localizedString(forKey: "Back", value: nil, table: nil),
+      "native Back lost its localized name"
+    )
     check(disabledItem?.image != nil, "disabled Back must show its chevron")
     check(disabledItem?.isEnabled == false, "a disabled Back control must disable the bar item")
     check(detailVC.navigationItem.backAction == nil, "disabled Back must have no second action")
@@ -830,6 +878,39 @@ enum Main {
       "reenabling untagged Back must use the platform item")
     detailVC.navigationItem.backAction?.performWithSender(nil, target: nil)
     check(backActionHits == 2, "restoring platform Back must preserve its guard")
+    snap.chromeItems[30] = ExactSceneChromeItem(
+      node: 30, route: 20, header: 0, ordinal: 0, flags: 1 << 20)
+    for title in ["Cancel", "Discard"] {
+      snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 30] =
+        "\(title.count):\(title)0:0:"
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+      let item = detailVC.navigationItem
+      let titled = item.leftBarButtonItem
+      check(titled?.title == title, "Back must show \(title); got \(titled?.title ?? "nil")")
+      check(titled?.image == nil, "a titled Back must drop its chevron")
+      check(titled?.accessibilityLabel == title, "a titled Back must be named by its title")
+      check(
+        item.leftBarButtonItems?.count == 1 && item.hidesBackButton && item.backAction == nil,
+        "a titled Back must be the only Back control")
+    }
+    detailVC.navigationItem.leftBarButtonItem?.primaryAction?.performWithSender(nil, target: nil)
+    check(backActionHits == 3, "a titled Back must run the guard once")
+    snap.labels[30] = "Discard draft"
+    session.applyNavigationChrome(changed: false, coverage: [], touched: [30])
+    check(
+      detailVC.navigationItem.leftBarButtonItem?.title == "Discard"
+        && detailVC.navigationItem.leftBarButtonItem?.accessibilityLabel == "Discard draft",
+      "a label must name a titled Back and leave its title")
+    snap.labels[30] = nil
+    snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 30] = "0:0:0:"
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    check(detailVC.navigationItem.leftBarButtonItem == nil, "an empty title must keep UIKit Back")
+    snap.chromeItems[30] = nil
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    check(
+      detailVC.navigationItem.leftBarButtonItem == nil
+        && detailVC.navigationItem.backAction != nil,
+      "a Back without a title must return to the platform item")
     let clearedTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(clearedTbc != nil, "UITabBarController must remain attached after live clear")
     if #available(iOS 18.0, *) {
@@ -1094,6 +1175,35 @@ enum Main {
     session.applyNavigationChrome(changed: false, coverage: [], nodesRemoved: true)
     check(
       !session.chromeOwnsBackTestIdentifier(30), "removed controls must release their Back binding")
+
+    if #available(iOS 27.0, *) {
+      print("UIKit can set a tab apart")
+      snap.tabBarItems[41]?.flags = 1 | 1 << 2
+      snap.tabBarItems[42]?.flags = 1 << 2 | 1 << 5
+      session.syncTabBarHost()
+      let bar = rootVC.children.compactMap { $0 as? UITabBarController }.first!
+      check(
+        bar.tabs.first is UISearchTab && !(bar.tabs.last is UISearchTab), "duplicate search tab")
+      check(bar.prominentTabIdentifier == nil, "tab flags on a second search tab moved the first")
+      snap.tabBarItems[41]?.flags = 1
+      // The two flags mark a search tab, and one that stands apart.
+      for (flags, apart) in [(1 << 2, false), (1 << 2 | 1 << 5, true), (1 << 2, true)]
+        as [(UInt32, Bool)]
+      {
+        // The host reads the placement when it makes the tabs.
+        for next in [0, flags] {
+          snap.tabBarItems[42]?.flags = next
+          session.syncTabBarHost()
+        }
+        let tabs = rootVC.children.compactMap { $0 as? UITabBarController }.first!
+        guard let search = tabs.tabs.last as? UISearchTab else { fail("missing search tab") }
+        check(
+          tabs.prominentTabIdentifier == (apart ? search.identifier : nil),
+          "tab flags \(flags) set \(tabs.prominentTabIdentifier ?? "no tab") apart")
+        check(!search.automaticallyActivatesSearch, "a separate tab must not open its field")
+      }
+      snap.tabBarItems[42]?.flags = 0
+    }
 
     if #available(iOS 18.0, *) {
       session.testIdentifiers.names[45] = (slot: 3, value: "overflow")

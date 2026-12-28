@@ -63,8 +63,11 @@ pub(crate) fn share_url(shells: usize, documents: usize, routes: usize) -> bool 
 
 // The continuation uses the existing route session unchanged. Owned visits,
 // stored values and asynchronous sources retain their existing lowering.
+// A listed route can send an app with guards to the data split instead.
 pub(crate) fn eligible(plan: &Plan) -> bool {
-    supports_deferred_regions(plan) && request_render(plan)
+    supports_deferred_regions(plan)
+        && request_render(plan)
+        && !(guards_need_data_split(plan) && data_eligible(plan))
 }
 
 fn request_render(plan: &Plan) -> bool {
@@ -77,6 +80,7 @@ fn request_render(plan: &Plan) -> bool {
 /// large local apps can also share activation across documents (LLP 1191 D2.3).
 /// A read whose request uses only local state gives the split no route work.
 /// Request-rendered reads keep inline activation (LLP 1177.022 §4.4).
+/// A listed route in an app with guards can waive both rules (`guards_need_data_split`).
 /// A replayed press cannot recover synchronous browser activation, window mode
 /// changes or the original height drag. A client shell shows only the root page's markup
 /// before its script, so it splits all the same and refuses a held press that comes too
@@ -107,6 +111,7 @@ pub(crate) fn data_blockers(plan: &Plan) -> Vec<&'static str> {
         && !has_request_render
         && (authored_routes >= 8 || crate::static_pages::has_static_pages(plan));
     let worthwhile = !plan.mutations.is_empty()
+        || guards_need_data_split(plan)
         || route_addressed(plan, has_request_render)
         || local_state_share;
     let unshared = if has_request_render {
@@ -274,6 +279,24 @@ pub(super) fn refusable(plan: &Plan, name: &str) -> bool {
     !plan.route_guards.is_empty()
         && (rows.position(|row| plan.str(row.name) == name))
             .is_some_and(|page| opening_guards(plan, page).next().is_some())
+}
+
+/// Whether guards leave the data split as the only one that can keep the routes that
+/// `web_routes.separate` names out of other pages (LLP 1177.022.000 D4). The transactional split
+/// takes no guards. The continuation needs a request-rendered route and links alone to move
+/// between the routes, and it keeps a page whole when a guard can refuse it.
+pub(crate) fn guards_need_data_split(plan: &Plan) -> bool {
+    let listed = &plan.facts.route_options.separate;
+    if listed.is_empty() || plan.route_guards.is_empty() {
+        return false;
+    }
+    let carries = |(page, row): (usize, &exact_plan::RoutesRow)| {
+        let opens = super::data_split::chain(plan, page);
+        refusable(plan, plan.str(row.name))
+            && listed.iter().any(|name| !opens.contains(&name.as_str()))
+    };
+    !(supports_deferred_regions(plan) && request_render(plan) && can_defer(plan))
+        || plan.routes.iter().enumerate().any(carries)
 }
 
 /// The guards that `routeGuardEnforce` asks when a page opens: its own, those of the pages below

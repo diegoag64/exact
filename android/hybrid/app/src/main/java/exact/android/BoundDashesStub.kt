@@ -45,4 +45,4 @@ internal fun DashCuts.dash(
     @Suppress("UNUSED_PARAMETER") dashes: LiveDashes,
     @Suppress("UNUSED_PARAMETER") outline: Path,
     @Suppress("UNUSED_PARAMETER") now: BoundDashes?,
-): Boolean = true
+) = Unit

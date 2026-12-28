@@ -1,9 +1,11 @@
 //! Play `transition` and `animation` on the window's frame clock. A step moves the widget
 //! that layout has placed, so it draws again and takes the pointer there without a layout.
 use super::*;
+use exact_core_engine::{MotionStyle, TerminalCompanion, TimelineStyle};
 use exact_motion::transform::{invert, Affine, TransformList, IDENTITY};
 use exact_motion::{
-    engine::TransformTrack, Animations, Change, Engine, Property as Slot, Transitions, Value,
+    engine::TransformTrack, named_drag, Animations, Change, Engine, NamedTimeline,
+    Property as Slot, Transitions, Value,
 };
 use gtk4::graphene::Point;
 use std::fmt::Write;
@@ -22,6 +24,75 @@ pub(super) struct Motion {
     transitions: Transitions,
     animations: Animations,
     exit: Animations,
+    follows: Option<Follow>,
+    /// The element around one with an exit, also one without a widget. The exit does not
+    /// outlive it.
+    around: Option<Element>,
+}
+
+/// The drag that an animation follows instead of the clock.
+#[derive(Clone, Copy, PartialEq)]
+struct Follow {
+    timeline: NamedTimeline,
+    horizontal: bool,
+    range: [f64; 2],
+    /// Where the dragged element stands without the drag.
+    rest: [f64; 2],
+}
+
+impl Follow {
+    fn read(
+        scene: &exact_scene::Snapshot,
+        companion: &TerminalCompanion,
+        node: u32,
+        style: &TimelineStyle,
+    ) -> Option<Self> {
+        let name = Some(style.consumer).filter(|&name| name != 0)?;
+        let names = |id| companion.nodes.get(&id)?.motion.as_ref()?.timeline.as_ref();
+        let sets = |id| names(id).is_some_and(|t| t.source == name);
+        let found = named_drag(
+            node,
+            |id| scene.parent(id),
+            sets,
+            |id| names(id).is_some_and(|t| t.scopes(name)),
+            companion.nodes.keys().copied().filter(|&id| sets(id)),
+        );
+        let source = found.ok().and_then(|id| Some((id, scene.item(id)?)));
+        let moved = source.and_then(|(id, _)| companion.nodes.get(&id)?.translation);
+        Some(Self {
+            timeline: match (found, source) {
+                (Err(without), _) => without,
+                (_, Some((id, item))) => NamedTimeline::Source(numbered(item.node.generation, id)),
+                _ => NamedTimeline::Inactive,
+            },
+            horizontal: found.is_ok_and(|id| names(id).is_some_and(|t| t.horizontal)),
+            range: style.range.map(f64::from),
+            rest: moved.unwrap_or_default().map(f64::from),
+        })
+    }
+}
+
+/// A node of the scene and its generation.
+pub(super) type Element = (u32, u32);
+
+/// The element around `node` that its exit needs. A list has an item of its own around each
+/// row, and it goes with the row.
+fn around(
+    scene: &exact_scene::Snapshot,
+    companion: &exact_core_engine::TerminalCompanion,
+    node: u32,
+) -> Option<Element> {
+    let id = scene.parent(node)?;
+    let mut around = scene.item(id)?;
+    let style = companion.nodes.get(&id).and_then(|m| m.motion.as_ref());
+    let exit = style.and_then(|m| m.exit.as_deref());
+    if scene.role(id) == Some(exact_scene::Role::Listitem)
+        && around.children == [node]
+        && exit.is_none_or(|list| list == "none")
+    {
+        around = scene.item(scene.parent(id)?)?;
+    }
+    Some((around.node.node, around.node.generation))
 }
 
 impl Motion {
@@ -29,14 +100,41 @@ impl Motion {
         [self.scale.x, self.scale.y]
     }
 
+    /// Note what is around the element, if it has an exit.
+    pub fn place(
+        mut self: Box<Self>,
+        scene: &exact_scene::Snapshot,
+        companion: &exact_core_engine::TerminalCompanion,
+        node: u32,
+    ) -> Box<Self> {
+        if !self.exit.0.is_empty() {
+            self.around = around(scene, companion, node);
+        }
+        self
+    }
+
+    pub fn around(&self) -> Option<Element> {
+        self.around
+    }
+
     pub fn transitions(&self) -> &Transitions {
         &self.transitions
     }
 
+    #[cfg(test)]
+    pub fn timeline(&self) -> Option<NamedTimeline> {
+        self.follows.map(|f| f.timeline)
+    }
+
     pub fn read(
-        style: exact_core_engine::MotionStyle,
+        style: MotionStyle,
         plan: &exact_plan::Plan,
+        scene: &exact_scene::Snapshot,
+        companion: &TerminalCompanion,
+        node: u32,
     ) -> Result<Box<Self>, String> {
+        let timeline = style.timeline.as_deref();
+        let follows = timeline.and_then(|t| Follow::read(scene, companion, node, t));
         let [x, y, across, down] = style.translate.map(f64::from);
         let [wide, high] = style.scale.map(f64::from);
         let transitions = style.transition.map(|text| Transitions::parse(&text));
@@ -65,7 +163,9 @@ impl Motion {
                 .map_err(|e| e.to_string())?
                 .unwrap_or(Transitions::NONE),
             animations,
+            around: None,
             exit,
+            follows,
         }))
     }
 }
@@ -76,6 +176,8 @@ pub(super) trait Play {
     fn place(&self, c: &Control, widget: &Widget);
     /// Take the dialog's new opacity, and draw its card on the way there.
     fn fade(&self, dialog: &worker::Modal, card: &Widget);
+    /// These elements are gone, and every exit inside them with them.
+    fn lose(&self, gone: &[Element]);
     /// Whether the box plays an exit now that its element is gone.
     fn exits(&self, target: Target) -> bool;
     /// Play it. `root` is the box, or what a list has around it. It takes no input and stays over
@@ -83,14 +185,21 @@ pub(super) trait Play {
     fn leave(&self, target: Target, root: Widget, parts: Vec<Native>);
     /// Every box of the frame is placed.
     fn commit(&self);
+    /// What a gesture calls with the translation it gives its element, also when it ends.
+    fn dragged(&self) -> Dragged;
 }
+
+pub(super) type Dragged = Rc<dyn Fn(Target, [f64; 2])>;
 
 struct Moved {
     widget: Widget,
     size: (i32, i32),
     animations: Animations,
+    follows: Option<Follow>,
     paint: exact_scene::Paint,
-    shown: [Value; 5],
+    shown: [Value; 6],
+    /// The color at rest of the text that the widget shows.
+    ink: Option<Value>,
     list: Option<TransformTrack>,
     /// The matrix of the list that is drawn.
     matrix: Affine,
@@ -103,6 +212,7 @@ struct Moved {
     posed: Cell<bool>,
     kept: bool,
     exit: Animations,
+    around: Option<Element>,
     leaving: Option<Leaving>,
 }
 
@@ -119,6 +229,8 @@ struct Look {
     size: (i32, i32),
     paint: exact_scene::Paint,
     opacity: Value,
+    /// The color of a text.
+    ink: Option<Value>,
     styled: [Option<Value>; 2],
     dark: bool,
 }
@@ -130,16 +242,37 @@ impl Look {
 }
 
 fn key(target: Target) -> u64 {
-    u64::from(target.generation) << 32 | u64::from(target.node)
+    numbered(target.generation, target.node)
 }
 
-const SLOTS: [Slot; 5] = [
+fn numbered(generation: u32, node: u32) -> u64 {
+    u64::from(generation) << 32 | u64::from(node)
+}
+
+const SLOTS: [Slot; 6] = [
     Slot::Opacity,
     Slot::Translate,
     Slot::Scale,
     Slot::Rotate,
     Slot::BackgroundColor,
+    Slot::Color,
 ];
+
+fn colour(rgba: u32) -> Value {
+    let [r, g, b, a] = rgba.to_be_bytes();
+    Value::rgba8(r, g, b, a)
+}
+
+/// The color that a text without one of its own takes from the box around it.
+#[allow(deprecated)]
+fn inherited(c: &Control, widget: &Widget) -> u32 {
+    let Some(around) = widget.parent() else {
+        return c.palette.canvas_text();
+    };
+    let ink = around.style_context().color();
+    let parts = [ink.red(), ink.green(), ink.blue(), ink.alpha()];
+    u32::from_be_bytes(parts.map(|part| (part * 255.).round() as u8))
+}
 
 impl Moved {
     fn within(&self, boxes: &[Widget]) -> bool {
@@ -160,7 +293,7 @@ impl Moved {
                 self.widget.set_opacity(shown.clamp(0., 1.));
                 self.recover();
             }
-            Slot::BackgroundColor => self.recover(),
+            Slot::BackgroundColor | Slot::Color => self.recover(),
             Slot::Scale => {
                 self.reveal();
                 self.recover();
@@ -192,13 +325,20 @@ impl Moved {
 
     /// Draw over the widget's style sheet what is on the way to it.
     fn recover(&mut self) {
-        let [opacity, _, scale, _, colour] = self.shown;
+        let [opacity, _, scale, _, colour, ink] = self.shown;
         let fill = u32::from_be_bytes(colour.to_rgba8());
         let mut cover = String::new();
         if fill != self.paint.background_light {
             write!(cover, "background: #{fill:08x};").unwrap();
             // A box at rest without a fill has no corners of its own.
             native::push_radii(&mut cover, &self.paint);
+        }
+        if self
+            .ink
+            .is_some_and(|rest| rest.to_rgba8() != ink.to_rgba8())
+        {
+            let ink = u32::from_be_bytes(ink.to_rgba8());
+            write!(cover, "color: #{ink:08x};").unwrap();
         }
         let [faded, scaled] = self.styled;
         if faded.is_some_and(|rest| rest != opacity) {
@@ -240,7 +380,7 @@ impl Moved {
         let Some(parent) = w.parent().and_downcast::<Fixed>() else {
             return;
         };
-        let [_, by, _, turn, _] = self.shown;
+        let [_, by, _, turn, ..] = self.shown;
         let scale = self.scale();
         let (wide, high) = (self.size.0 as f32, self.size.1 as f32);
         let part =
@@ -285,17 +425,53 @@ impl Moved {
 struct State {
     engine: Engine,
     boxes: HashMap<u64, Moved>,
+    /// The dragged elements that an animation follows.
+    sources: std::collections::HashSet<u64>,
     still: bool,
 }
 
 impl State {
+    /// With animations off, a list that ends is over at once, and an endless one never starts. A
+    /// list that follows a drag still does: the finger moves it, not the clock.
     fn animate(&mut self, key: u64) {
-        let mut list = self.boxes[&key].animations.clone();
-        if self.still {
+        let moved = &self.boxes[&key];
+        let (mut list, follows) = (moved.animations.clone(), moved.follows);
+        if self.still && follows.is_none() {
             crate::end_at_once(&mut list);
         }
         // `exact check` admits only the lists that the engine reads.
         let _ = self.engine.set_animations(key, &list);
+        let bound = follows.map(|f| (f.timeline, f.range));
+        self.engine.set_animation_timeline(key, bound);
+    }
+
+    fn drag(&mut self, source: u64, [x, y]: [f64; 2]) {
+        let (property, value) = (Slot::Translate, Value::new(x, y));
+        let _ = self.engine.observe(Change {
+            node: source,
+            property,
+            value,
+            velocity: None,
+        });
+        let _ = self.engine.snap(source, property, value);
+    }
+
+    /// Draw what changed, and return whether a box is away from its layout.
+    fn draw(&mut self) -> bool {
+        let mut moved = false;
+        for value in self.engine.frame() {
+            if let Some(shown) = self.boxes.get_mut(&value.node) {
+                shown.show(value.property, value.value);
+                moved |= shown.posed.get() || !shown.rests();
+            }
+        }
+        for (key, shown) in &mut self.boxes {
+            if let Some(track) = &mut shown.list {
+                track.present(&self.engine);
+                moved |= shown.turn(&self.engine, *key);
+            }
+        }
+        moved
     }
 
     fn show(&mut self, key: u64) {
@@ -374,6 +550,7 @@ pub(super) fn player(window: &Window) -> Rc<Player> {
         state: RefCell::new(State {
             engine,
             boxes: HashMap::new(),
+            sources: Default::default(),
             still,
         }),
         tick: Cell::default(),
@@ -430,20 +607,7 @@ impl Player {
         let now = now.max(state.engine.now());
         state.engine.present_frame(now).ok()?;
         state.engine.advance(now).ok()?;
-        let mut moved = false;
-        for value in state.engine.frame() {
-            if let Some(shown) = state.boxes.get_mut(&value.node) {
-                shown.show(value.property, value.value);
-                moved |= shown.posed.get() || !shown.rests();
-            }
-        }
-        for (key, shown) in &mut state.boxes {
-            if let Some(track) = &mut shown.list {
-                track.present(&state.engine);
-                moved |= shown.turn(&state.engine, *key);
-            }
-        }
-        if moved {
+        if state.draw() {
             self.request_pose();
         }
         let end = |engine: &Engine, key, m: &Moved| engine.exit_end(key, m.exit.0.len());
@@ -459,6 +623,19 @@ impl Player {
         drop(borrowed);
         discard(gone);
         next
+    }
+
+    /// The animations that follow this element go where its drag is, without the clock.
+    pub(super) fn drag(&self, source: Target, translation: [f64; 2]) {
+        let source = key(source);
+        let mut state = self.state.borrow_mut();
+        if !state.sources.contains(&source) {
+            return;
+        }
+        state.drag(source, translation);
+        if state.draw() {
+            self.request_pose();
+        }
     }
 
     #[cfg(test)]
@@ -579,6 +756,7 @@ impl Player {
             size,
             paint,
             opacity,
+            ink,
             styled,
             dark,
         } = look;
@@ -594,9 +772,12 @@ impl Player {
                 size,
                 animations: motion.animations.clone(),
                 exit: motion.exit.clone(),
+                follows: motion.follows,
+                around: motion.around,
                 leaving: None,
                 paint,
                 styled,
+                ink,
                 posed: Cell::new(before.as_ref().is_some_and(|m| m.posed.get())),
                 list: track,
                 matrix: IDENTITY,
@@ -608,6 +789,7 @@ impl Player {
                     Value::new(1., 1.),
                     Value::ZERO,
                     Value::ZERO,
+                    Value::ZERO,
                 ],
                 kept: true,
             },
@@ -617,13 +799,13 @@ impl Player {
             .set_transitions(key, motion.transitions.clone());
         let sides = (f64::from(size.0), f64::from(size.1));
         state.engine.set_translate_box(key, Some(sides));
-        let [r, g, b, a] = paint.background_light.to_be_bytes();
         for (property, value) in SLOTS.into_iter().zip([
             opacity,
             motion.translate,
             motion.scale,
             motion.rotate,
-            Value::rgba8(r, g, b, a),
+            colour(paint.background_light),
+            ink.unwrap_or(Value::ZERO),
         ]) {
             let _ = state.engine.observe(Change {
                 node: key,
@@ -641,6 +823,18 @@ impl Player {
         }
         // An animation takes its `light-dark()` colors when it starts.
         state.engine.set_node_dark(key, Some(dark), false);
+        if let Some(Follow {
+            timeline: NamedTimeline::Source(source),
+            horizontal,
+            rest,
+            ..
+        }) = motion.follows
+        {
+            state.sources.insert(source);
+            state.engine.set_drag_timeline(source, Some(horizontal));
+            // A frame ends the drag. A change of the setting does not.
+            state.drag(source, rest);
+        }
         state.animate(key);
         state.show(key);
     }
@@ -654,6 +848,8 @@ impl Play for Rc<Player> {
             size: (c.rect.w, c.rect.h),
             paint: c.background.unwrap_or_default(),
             opacity,
+            ink: (c.kind == Kind::Text)
+                .then(|| colour(c.ink.unwrap_or_else(|| inherited(c, widget)))),
             styled: c.hover.as_ref().map_or([None; 2], |h| {
                 [
                     h.fades().then_some(opacity),
@@ -671,10 +867,22 @@ impl Play for Rc<Player> {
             size: (0, 0),
             paint: Default::default(),
             opacity: Look::opacity(dialog.opacity),
+            ink: None,
             styled: [None; 2],
             dark: dialog.dark,
         };
         self.take(dialog.target, motion, card, look);
+    }
+
+    fn lose(&self, gone: &[Element]) {
+        let mut state = self.state.borrow_mut();
+        let inside = |m: &Moved| m.around.is_some_and(|around| gone.contains(&around));
+        for moved in state.boxes.values_mut().filter(|m| inside(m)) {
+            moved.exit = Animations::NONE;
+        }
+        let over = state.release(|_, _, m| inside(m));
+        drop(state);
+        discard(over);
     }
 
     fn exits(&self, target: Target) -> bool {
@@ -705,7 +913,12 @@ impl Play for Rc<Player> {
 
     fn commit(&self) {
         let mut state = self.state.borrow_mut();
-        let State { engine, boxes, .. } = &mut *state;
+        let State {
+            engine,
+            boxes,
+            sources,
+            ..
+        } = &mut *state;
         let leaving = boxes.values().filter_map(|m| m.leaving.as_ref());
         let leaving: Vec<_> = leaving.map(|l| l.root.clone()).collect();
         let gone = boxes.extract_if(|key, moved| {
@@ -723,11 +936,29 @@ impl Play for Rc<Player> {
             !kept
         });
         let gone: Vec<_> = gone.collect();
+        sources.retain(|source| {
+            let timeline = NamedTimeline::Source(*source);
+            let mut follows = boxes.values().filter_map(|m| m.follows);
+            let followed = follows.any(|f| f.timeline == timeline);
+            if !followed {
+                engine.remove(*source);
+            }
+            followed
+        });
         // `place` has drawn these values.
         engine.frame();
         drop(state);
         drop(gone);
         self.commit_poses();
+    }
+
+    fn dragged(&self) -> Dragged {
+        let player = Rc::downgrade(self);
+        Rc::new(move |source, translation| {
+            if let Some(player) = player.upgrade() {
+                player.drag(source, translation);
+            }
+        })
     }
 }
 

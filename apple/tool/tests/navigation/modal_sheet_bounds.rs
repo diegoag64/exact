@@ -32,6 +32,7 @@ fn repo_root() -> PathBuf {
 }
 
 const MODAL_BOUNDS_HARNESS: &str = concat!(
+    include_str!("../../../swift/SheetMaterial.swift"),
     include_str!("../../../swift/FitSheet.swift"),
     "\n",
     include_str!("../../../swift/AutomationList.swift"),
@@ -45,6 +46,8 @@ const MODAL_BOUNDS_HARNESS: &str = concat!(
     include_str!("InspectorTransfer.swift"),
     "\n",
     include_str!("ModalStack.swift"),
+    include_str!("ModalBoundsScene.swift"),
+    "\n",
     include_str!("ModalBoundsHarness.swift"),
     "\n",
     include_str!("ModalBoundsAnimator.swift"),
@@ -1086,4 +1089,44 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     let deleted = device.delete();
     outcome?;
     deleted
+}
+
+#[test]
+#[ignore = "moves a UIKit sheet between the stops that its page leaves available"]
+fn a_sheet_follows_the_stops_that_are_left() -> exact_apple_tool::Result<()> {
+    let source =
+        fs::read_to_string(repo_root().join("apple/sheet-stops/SheetStops.swift")).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut device = ModalBoundsSim::acquire(&format!("sheet-stops-{}", std::process::id()))?;
+    let mut run = |tag: &str, from: &str, to: &str| {
+        assert_eq!(source.matches(from).count(), 1, "{tag}");
+        let file = tmp.path().join(format!("{tag}.swift"));
+        let probe = concat!(
+            include_str!("SheetStopsProbe.swift"),
+            include_str!("../../../swift/LoadedRoutes.swift")
+        );
+        fs::write(&file, probe.to_owned() + &source.replace(from, to)).unwrap();
+        let product = build_probe_app(tmp.path(), tag, &[&file])?;
+        run_probe(&mut device, &product, &[])
+    };
+    let outcome = (|| -> exact_apple_tool::Result<()> {
+        assert_eq!(run("control", "Offers", "Offers")?, Vec::<String>::new());
+        let selection = run(
+            "selection",
+            "  sheet.selectedDetentIdentifier =\n",
+            "  _ =\n",
+        )?;
+        let left = "the sheet left its stop when another came back";
+        assert!(selection.iter().any(|f| f == left), "{selection:?}");
+        let limit = run(
+            "limit",
+            "sheet.largestUndimmedDetentIdentifier = nil",
+            "_ = limit",
+        )?;
+        let stays = "a removed stop stays the undimmed limit";
+        assert!(limit.iter().any(|f| f == stays), "{limit:?}");
+        Ok(())
+    })();
+    device.delete()?;
+    outcome
 }

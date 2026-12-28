@@ -51,7 +51,11 @@ const MODAL_RACES_HARNESS: &str = concat!(
     include_str!("navigation/ModalStack.swift"),
     include_str!("navigation/ModalRacesHarness.swift")
 );
-const DIALOG_RACES_HARNESS: &str = include_str!("alerts/DialogRacesHarness.swift");
+const DIALOG_RACES_HARNESS: &str = concat!(
+    include_str!("alerts/DialogScene.swift"),
+    "\n",
+    include_str!("alerts/DialogRacesHarness.swift")
+);
 const CROSS_PRESENTER_HARNESS: &str = include_str!("navigation/CrossPresenterHarness.swift");
 
 fn build_probe_app(

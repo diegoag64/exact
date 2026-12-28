@@ -1,6 +1,6 @@
 //! Hello's session with the links and settings of its release, run on the build computer.
 //! `hourly_refuses_another_plan_in_hellos_session` stages the plans and starts this test.
-#![cfg(all(exact_core_product, exact_text_root))]
+#![cfg(any(exact_text_root, exact_text_root_admission))]
 
 use exact_android_session::*;
 use exact_core_engine::{edits, routes};
@@ -37,8 +37,14 @@ fn boot(plan: &str) -> Result<String, String> {
 #[test]
 fn shows_its_own_text_and_refuses_another_plan() {
     assert_eq!(boot("hello.plan").unwrap(), "Hello world");
+    assert_eq!(boot("replacement.plan").unwrap(), "Replacement");
+    let state = if cfg!(exact_text_root) {
+        "table"
+    } else {
+        "layout.text-root"
+    };
     for (plan, reason) in [
-        ("state.plan", "table"),
+        ("state.plan", state),
         ("container.plan", "layout.text-root"),
         ("styled.plan", "layout.text-root"),
     ] {

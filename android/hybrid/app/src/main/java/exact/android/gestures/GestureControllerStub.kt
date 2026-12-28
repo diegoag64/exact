@@ -43,6 +43,7 @@ class GestureController(
     fun hasGestures() = false
     fun hasActiveTransforms() = false
     fun transformFor(id: Int): TransformState? = scene.zoomed(id, scene.transforms.visual(id, null))
+    internal fun forEachMoved(visit: (Int) -> Unit) {}
     internal fun fadesFrom(id: Int) = Float.NaN
     fun isAnimating() = false
     internal fun showsClear(node: SceneNode) = false

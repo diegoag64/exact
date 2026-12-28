@@ -8,7 +8,7 @@ type Rows = &'static [(&'static str, &'static str)];
 
 /// The app's choice of the renderer that draws the same on every platform.
 pub(crate) fn chosen(manifest: Option<&serde_json::Value>) -> bool {
-    manifest.is_some_and(|m| m["renderer"] == "canonical")
+    manifest.is_some_and(|m| m["renderer"] == "uniform")
 }
 
 const BUTTON: Rows = &[

@@ -13,10 +13,35 @@ pub(crate) fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut St
 @inline(__always) func retireMacStatusItems(_ host: SessionView) {}
 "#);
     if selected.status_items {
+        swift_sources!(swift; selected.status_panels && selected.native_hints => [include_str!("../swift/StatusTracking.swift")]
+            else r#"struct MacStatusTracking {
+  @inline(__always) func sync(_ owner: MacStatusItems, _ item: NSStatusItem, _ id: UInt32, _ snapshot: Snapshot?) -> Bool { false }
+}
+"#);
         swift_sources!(swift; selected.archive_plan.images => [include_str!("../swift/StatusImages.swift")]
             else "@inline(__always) func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> NSImage? { nil }\n");
     }
     let menus = selected.native_hints && selected.has_menu_host();
+    swift_sources!(swift; selected.list_menus => [
+        &format!("let macListSelectedMask: UInt32 = {}\n", exact_scene::state::SELECTED),
+        include_str!("../swift/ListMenus.swift")
+    ] else r#"@inline(__always) func takeMacListKeys(_: SessionView, _: Snapshot, _: ExactSceneNode, shortcut: Bool) -> Bool? { nil }
+"#);
+    // `Menus.swift` is linked with each menu host.
+    swift_sources!(swift; !selected.list_menus && selected.has_menu_host() => [r#"struct MacListMenus {
+  @inline(__always) var onList: Bool {
+    get { false }
+    set {}
+  }
+}
+@inline(__always) func macListAllows(_: MacMenuHost, _: Snapshot, _: UInt32) -> Bool { true }
+@inline(__always) func macListMenuEmpty(_: Snapshot, _: UInt32?, _: UInt32) -> Bool { false }
+@inline(__always) func pressMacMenuItem(_ menus: MacMenuHost, _ id: UInt32) { _ = menus.host?.performAccessiblePress(id) }
+@inline(__always) func pressMacBarItem(_: MacMenuHost, _: UInt32) -> Bool { false }
+@inline(__always) func watchMacListMenu(_: MacMenuHost, _: NSMenu, _: UInt32) {}
+@inline(__always) func unwatchMacListMenu(_: MacMenuHost, _: NSMenu?) {}
+extension MacMenuHost { @inline(__always) func listMenuClosed(_: NSMenu) {} }
+"#]);
     swift_sources!(swift; menus && selected.ordered_keys && selected.focus_events && selected.shortcuts => [r#"final class AppMenuBar: NSMenu {
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     let delegate = NSApp.delegate as? ExactMacAppDelegate
@@ -65,13 +90,49 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
                   @inline(__always) func syncMacSearchMenu(_: SessionView, _: Snapshot, _: NSToolbarItem?) {}\n");
     }
     if menus {
-        swift_sources!(swift; selected.pad_buttons => [include_str!("../../../apple/keyboard/PadKeys.swift"), include_str!("../swift/PadButtons.swift")]
+        swift_sources!(swift; selected.menu_submenus => [include_str!("../swift/Submenus.swift")]
+            else r#"extension MacMenuHost {
+  @inline(__always) func syncSubmenus(_: Snapshot, changed: Set<UInt32>?, removed: [UInt32]) -> Bool { false }
+}
+@inline(__always) func macSubmenuKeys(_: NSMenuItem, _: (MacKeyChord, NSMenuItem) -> Void) {}
+@inline(__always) func macSubmenuDisplays(_: NSMenuItem, _: MacKeyChord) -> Bool { true }
+@inline(__always) func macSubmenuAttached(_: NSMenuItem, _: SessionView, _: Snapshot, _: NSMenu) -> Bool { false }
+"#);
+        hooks! { swift, selected.menu_groups;
+            "macMenuHeader(_ snapshot: Snapshot?, _ id: UInt32, _ previous: inout UInt32?, _ existing: NSMenuItem?) -> NSMenuItem?" => [r#"{
+  guard #available(macOS 14, *), let snapshot else { return nil }
+  var at = UInt32(exactly: snapshot.parent(id))
+  var group: UInt32?
+  while let node = at {
+    if snapshot.role(node) == .menu { break }
+    if group == nil, snapshot.role(node) == .group, !snapshot.name(node).isEmpty { group = node }
+    at = UInt32(exactly: snapshot.parent(node))
+  }
+  defer { previous = group }
+  guard at != nil, let group, previous != group else { return nil }
+  let title = snapshot.name(group)
+  let item = existing ?? NSMenuItem.sectionHeader(title: title)
+  if item.title != title { item.title = title }
+  item.tag = Int(group)
+  return item
+}"#], "nil";
+        }
+        swift_sources!(swift; selected.pad_buttons => [
+            include_str!("../../../apple/keyboard/PadInputs.swift"),
+            include_str!("../../../apple/keyboard/PadKeys.swift"),
+            include_str!("../../../apple/keyboard/PadHolds.swift"),
+            include_str!("../../../apple/keyboard/PadEvent.swift"),
+            include_str!("../swift/PadButtons.swift")
+        ]
             else r#"@inline(__always) func macPadKey(_: Substring) -> String? { nil }
 "#);
         swift_sources!(swift; selected.dock => [include_str!("../swift/Dock.swift")]
             else "@inline(__always) func activateMacDock(_ controller: MacMainMenuController, _ owner: MacMenuHost) {}\n");
     }
-    swift_sources!(swift; menus => [r#"@MainActor func activateAppWindowMenus(_ host: SessionView) {
+    swift_sources!(swift; menus => [r#"private func macMenuChord(_ chords: [MacKeyChord]) -> MacKeyChord? {
+  "#, if selected.pad_buttons { r"chords.first(where: \.showsInMenu)" } else { "chords.first" }, r#"
+}
+@MainActor func activateAppWindowMenus(_ host: SessionView) {
   guard let menuHost = host.menuHostStorage as? MacMenuHost,
     let delegate = NSApp?.delegate as? ExactMacAppDelegate
   else { return }
@@ -125,9 +186,7 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
       let label = title.isEmpty ? snapshot.name(id) : title
       item = MacProjectedMenuItem(
         menuTitle: destination.title, title: label.isEmpty ? "Command" : label, nodeId: id,
-        generation: node.generation, chord: "#,
-        if selected.pad_buttons { r"chords.first(where: \.showsInMenu)" } else { "chords.first" },
-        r#", enabled: enabled,
+        generation: node.generation, chord: macMenuChord(chords), enabled: enabled,
         checked: (menu.flags & 2) != 0, startsSection: destination.startsSection,
         toolTip: macAdvisoryTitle(snapshot, id), inDock: destination.dock, inSearch: destination.search)
     } else if (spec?.0 ?? "").isEmpty && chords.contains(.settings) {
@@ -141,6 +200,14 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
   }
   if updated { menuHost.publishCommands() }
 "#,
+        optional(selected.menu_submenus || selected.menu_groups, r#"  let all = whole || refresh || reordered || !revision.invocations.isEmpty
+  let headers = macMenuGroups && (all || !revision.labels.isEmpty || !revision.roles.isEmpty
+    || !revision.removals.isEmpty || !removed.isEmpty || updated)
+  if macMenuSubmenus || updated || headers {
+    menuHost.syncMountedProjection(changed: all ? nil : changed, removed: removed,
+      commandsChanged: updated, headersChanged: headers)
+  }
+"#),
         optional(selected.search_menu, "  if updated { syncMacSearchMenu(host, snapshot, host.window?.toolbar?.items.last) }\n"),
         optional(selected.search_menu && route_toolbars(selected), "  if updated { for sheet in host.routeSheets.windows { syncMacSearchMenu(host, snapshot, sheet.toolbar?.items.last) } }\n"),
         optional(selected.status_items, "  syncMacStatusItems(menuHost, host, snapshot, updated || whole || reordered || refresh, changed, removed)\n"),
@@ -169,6 +236,8 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
         "appDialogRowsChanged(_ revision: Revision) -> Bool" => ["{ !revision.dialogs.isEmpty }"], "false";
         "retireAppPresentations(_ host: SessionView)" => "(host.dialogHostStorage as? MacDialogHost)?.retirePresentations()";
         "appRemovesDialog(_ row: ExactSceneRemoval) -> Bool" => ["{ row.table == SceneTable.dialog.rawValue }"], "false";
+        "frontAppDialog(_ host: SessionView) -> NSView?" =>
+            ["{ (host.dialogHostStorage as? MacDialogHost)?.frontSheet }"], "nil";
         "isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool" =>
             "(host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false", "false";
         "macInputWindow(_ host: SessionView) -> NSWindow?" =>

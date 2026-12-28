@@ -128,6 +128,11 @@ func exact_snapshot_row(
   _: UnsafeMutableRawPointer?, _: UInt32, _: UInt64
 ) -> UnsafeRawPointer? { nil }
 
+func applyPointer(_: SessionView, _: Snapshot, _: UIView, _: UInt32, _: Bool) {}
+extension SessionView {
+  func pointerGates(_: SceneRevision, _: Snapshot, _: inout Set<UInt32>) {}
+}
+
 final class Snapshot {
   var raw: UnsafeMutableRawPointer? { nil }
   var header = ExactSceneHeader()
@@ -306,7 +311,7 @@ final class SessionView: UIView {
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func syncReorderScene() {}
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
   func canvasViewType(_ id: UInt32) -> UIView.Type? { nil }
   func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
@@ -385,6 +390,26 @@ struct ApplyLayoutEntriesProbeMain {
       _ = try! host.apply(makeRev(3, whole: 0, width: 600))
     }
     check(host.layoutEntriesJoins == [false], "ordinary animation joined layoutEntries")
+
+    // A box joins in the window, and takes its frame at once on a page outside it.
+    let box = UIView()
+    host.addSubview(box)
+    host.views[2] = box
+    for (width, shown) in [(500, true), (400, false)] as [(Float, Bool)] {
+      if !shown { host.removeFromSuperview() }
+      box.layer.removeAllAnimations()
+      host.snapshot!.nodes[2] = ExactSceneNode(node: 2, x: 0, y: 0, width: width, height: 100)
+      UIView.animate(withDuration: 0.3) {
+        // As in a turn, only a joined frame animates.
+        UIView.performWithoutAnimation { host.joining(true) { host.mount(2) } }
+      }
+      check(box.frame.width == CGFloat(width), "the box is \(box.frame.width) wide, not \(width)")
+      let moves = box.layer.animationKeys() != nil
+      check(moves == shown, "a box \(shown ? "in" : "outside") the window animated: \(moves)")
+    }
+    (host.views[2], host.snapshot!.nodes[2]) = (nil, nil)
+    box.removeFromSuperview()
+    window.addSubview(host)
 
     // Navigation change during publishLayout() does not join.
     host.publishingLayout = true

@@ -1,4 +1,4 @@
-//! The looks of a node's host-known states, `:hover` and `:focus-visible` (LLP 1121 D8).
+//! The looks a host tracks for `:hover`, `:focus-visible` and `:has(:active)` (LLP 1121 D8).
 
 use super::*;
 use crate::class::omitted_style_rows;
@@ -37,9 +37,11 @@ impl Lowerer<'_> {
             // (by its span, as a base row's: a rewrite moves rows across
             // `class_len`, never their spans) or the node's.
             let mut origins = Vec::new();
-            let named = match state.as_str() {
-                "hover" => "hover",
-                _ => "focus-visible",
+            let (named, kind) = match state.as_str() {
+                "hover" => ("hover", 1),
+                "focus-visible" => ("focus-visible", 2),
+                "has(:active)" => ("has(:active)", 3),
+                _ => unreachable!("host state"),
             };
             for a in attrs {
                 if capture_omissions && self.inherited_attr(a) {
@@ -82,11 +84,7 @@ impl Lowerer<'_> {
             if self.sites.is_some() {
                 look_sites.push((named, sites::style_rows(&bindings, &origins)));
             }
-            let state = match state.as_str() {
-                "hover" => 1,
-                _ => 2,
-            };
-            look_rows.push((state, bindings));
+            look_rows.push((kind, bindings));
         }
         Ok(StateLooks {
             rows: look_rows,

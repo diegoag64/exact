@@ -392,7 +392,7 @@ internal inline fun isNodeOccludedByOpaqueChild(
         val child = scene.nodeById(cid) ?: continue
         if ((NATIVE_CONTROLS && child.nativeControl) || child.isCovered || child.isDialogRoot || child.opacity < 0.999f || scene.transforms.hasTransform(child.id)) continue
         if (nativeViewsEnabled && child.kind == KIND_NATIVE_VIEW) continue
-        if (SHARED_ELEMENTS && scene.shared.hides(child)) continue
+        if (SHARED_ELEMENTS && (scene.shared.hides(child) || scene.shared.opacity(child.id) < 1f)) continue
         if (NODE_TRANSFORMS) {
             val cgt = transformFor(child.id)
             if (cgt != null && (cgt.opacity < 0.999f || cgt.hasNonIdentity() || !cgt.heightOverride.isNaN())) continue
@@ -410,25 +410,6 @@ internal inline fun isNodeOccludedByOpaqueChild(
         }
     }
     return false
-}
-
-/**
- * Fit the outer corners to the box, then subtract the adjacent border on each axis in place.
- * [radii] holds x and y in pixels for each corner, clockwise from the top left.
- */
-internal fun insetRadii(radii: FloatArray, wPx: Float, hPx: Float, bt: Float, br: Float, bb: Float, bl: Float) {
-    // Doubles, because two large radii can add up to more than a float holds.
-    fun sum(a: Int, b: Int) = radii[a].toDouble() + radii[b]
-    val scale = minOf(1.0, wPx / maxOf(sum(0, 2), sum(6, 4)), hPx / maxOf(sum(1, 7), sum(3, 5)))
-    for (i in radii.indices) {
-        val border = when (i) {
-            0, 6 -> bl
-            1, 3 -> bt
-            2, 4 -> br
-            else -> bb
-        }
-        radii[i] = (radii[i] * scale - border).toFloat().coerceAtLeast(0f)
-    }
 }
 
 private fun radiiFit(radii: FloatArray, width: Float, height: Float): Boolean {
@@ -587,9 +568,9 @@ internal interface VideoTouch {
     fun tap()
 }
 
-/** A date, a `select`, a checkbox and a switch have an action of their own, which needs no record of the press. */
+/** A date, a file input, a `select`, a checkbox and a switch have an action of their own, which needs no record of the press. */
 internal fun SceneState.recordsPress(id: Int) = !(DATE_PICKERS && isPicker(id)) &&
-    !(SELECT_MENUS && isSelect(id)) && !(TOGGLES && nodes[id]?.isToggle == true)
+    !(SELECT_MENUS && isSelect(id)) && !(FILE_INPUTS && isFileInput(id)) && !(TOGGLES && nodes[id]?.isToggle == true)
 
 internal fun shouldFirePressOnUp(
     dragging: Boolean,

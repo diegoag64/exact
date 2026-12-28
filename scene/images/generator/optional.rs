@@ -3,15 +3,21 @@ use super::*;
 pub(super) fn optional_headers(source: &Value, out: &std::path::Path) {
     let mut arms = String::new();
     let pairs = [(true, false), (false, true), (true, true)];
-    let native = (1..8).map(|bits| ((bits & 1 != 0, bits & 2 != 0, bits & 4 != 0), (false, false)));
-    let standalone = pairs.map(|pair| ((false, false, false), pair));
-    for ((audio, hatches, decorations), (shortcuts, advisory)) in native.chain(standalone) {
-        let native = audio || hatches || decorations;
+    let native =
+        (1..8).map(|bits| (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, false, false, false));
+    let standalone = pairs.map(|(keys, hints)| (false, false, false, keys, hints, false));
+    let collections = (0..4).map(|bits| (bits & 1 != 0, false, bits & 2 != 0, false, false, true));
+    for (audio, hatches, decorations, shortcuts, advisory, sets) in
+        native.chain(standalone).chain(collections)
+    {
+        let native = sets || audio || hatches || decorations;
         let mut base = source.clone();
         select_standalone(&mut base, |name| {
             (shortcuts && name == "shortcuts") || (advisory && name == "advisory")
         });
-        omit(&mut base, &["tables"], "access_sets");
+        if !sets {
+            omit(&mut base, &["tables"], "access_sets");
+        }
         if !decorations {
             omit(&mut base, &["tables", "records"], "field_decorations");
         }
@@ -43,7 +49,9 @@ pub(super) fn optional_headers(source: &Value, out: &std::path::Path) {
             } else {
                 runtime.reader_table(selected)
             };
-            let key = if native {
+            let key = if sets {
+                format!("Collections({audio},{decorations},{extra},{vectors},{images},{tier2})")
+            } else if native {
                 format!(
                     "Native({audio},{hatches},{decorations},{extra},{vectors},{images},{tier2})"
                 )
@@ -72,12 +80,26 @@ pub(super) fn keeps(row: &Value) -> bool {
     if row["name"] == "SliderLimits" {
         return named("slider_limits");
     }
+    if row["name"] == "KeyboardContext" {
+        return named("keyboard_context");
+    }
     if row["name"] == "Suggestion" {
         return named("suggestions");
     }
-    ["text_language", "scroll_clip", "hover_look", "scroll_zoom"]
-        .iter()
-        .any(|f| row["feature"] == *f && named(f))
+    [
+        "text_language",
+        "scroll_clip",
+        "hover_look",
+        "scroll_zoom",
+        "text_size_limit",
+        "text_line_ink",
+        "inset_clip",
+        "shared_labels",
+        "box_edges",
+        "image_fade",
+    ]
+    .iter()
+    .any(|f| row["feature"] == *f && named(f))
 }
 
 #[cfg(test)]
@@ -85,6 +107,11 @@ pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
     select_geometry(&mut source, cfg!(exact_geometry_observers));
     let mut selected = runtime.catalogue(&source);
     omit(&mut selected, &["tables"], "audio");
+    #[cfg(not(exact_inset_clip))]
+    omit(&mut selected, &["tables"], "inset_clip");
+    omit(&mut selected, &["tables"], "shared_labels");
+    #[cfg(not(exact_box_edges))]
+    omit(&mut selected, &["tables"], "box_edges");
     omit(&mut selected, &["tables", "records"], "field_decorations");
     #[cfg(not(exact_access_sets))]
     omit(&mut selected, &["tables"], "access_sets");
@@ -100,5 +127,11 @@ pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
     omit(&mut selected, &["tables"], "hover_look");
     #[cfg(all(target_os = "android", not(exact_scroll_zoom)))]
     omit(&mut selected, &["tables"], "scroll_zoom");
+    #[cfg(all(target_os = "android", not(exact_text_size_limit)))]
+    omit(&mut selected, &["tables"], "text_size_limit");
+    #[cfg(all(target_os = "android", not(exact_text_line_ink)))]
+    omit(&mut selected, &["tables"], "text_line_ink");
+    #[cfg(all(target_os = "android", not(exact_image_fade)))]
+    omit(&mut selected, &["tables"], "image_fade");
     runtime.reader_table(selected)
 }

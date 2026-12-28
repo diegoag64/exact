@@ -4,7 +4,7 @@
 
 Draw fog, a gradient or another moving picture behind your controls from one WGSL file, and change its speed without a jump.
 
-**Targets** Web
+**Targets** Web, Android
 
 ```contract
 use shader, ShaderState from "@exact/shader"
@@ -63,7 +63,7 @@ members when the struct has them:
 |---|---|
 | `time: f32` | Seconds the shader has run. |
 | `resolution: vec2f` | The picture's size in pixels. |
-| `devicePixelRatio: f32` | The picture's pixels for each CSS pixel. |
+| `devicePixelRatio: f32` | The picture's pixels for each pixel of the page's layout. |
 
 Pass every other member by name beside `src`. An `f32`, `i32` or `u32` takes a
 number, and a `vec2f`, `vec3f` or `vec4f` takes a list, as in
@@ -74,7 +74,7 @@ it changes.
 
 | Argument | Value | Without it |
 |---|---|---|
-| `renderScale` | Above 0 and at most 1. At `0.5` the shader draws a quarter of the pixels and the browser stretches the picture. | `1` |
+| `renderScale` | Above 0 and at most 1. At `0.5` the shader draws a quarter of the pixels and the canvas stretches the picture. | `1` |
 | `maxFps` | The most frames in a second while `time` runs, a whole number. `0` follows the display. | `0` |
 | `playbackRate` | Seconds that `time` gains in each second, 0 or more. `time` goes on from the value it has reached. | `1` |
 | `alphaMode` | `"opaque"` ignores the alpha you return. `"premultiplied"` shows the page through it. | `"opaque"` |
@@ -96,18 +96,23 @@ is known only while the app runs leaves the last good one in place, and
 A shader without `time` draws once, and again when a value or the canvas's size
 changes. A shader with `time` stops while the canvas is out of view, the page is
 hidden, or `playbackRate` is 0. It goes on from the same `time`. With reduced
-motion, `time` stands still.
+motion, or *Remove animations* on Android, `time` stands still.
 
 Give each canvas an `id` and read its state with
 `exactSurface("fog") as shape ShaderState`. `ready` is true once the canvas has
 drawn. `error` says why it cannot draw. A canvas whose state you read cannot be
 in a `for`, or in a component that you use twice. A canvas without an `id` is
-`"shader"`. In a browser without [WebGPU](https://www.w3.org/TR/webgpu/), the canvas shows
-its `background-color` and sets `error`.
+`"shader"`. In a browser without [WebGPU](https://www.w3.org/TR/webgpu/), or on an
+Android device without Vulkan 1.1, the canvas shows its `background-color` and
+sets `error`.
 
 The canvas takes no input of its own. Put buttons and text inside it to lay
 them over the picture. A shader with textures, several passes or compute needs a
 [game canvas](../../../../game/GUIDE.md).
 
-iOS, Android, macOS, Linux and Windows refuse `@exact/shader` when you check the
-app.
+On Android, a page can show four shader canvases at a time, and a further one
+sets `error`. The build refuses a shader canvas in a dialog or a sheet, beside a
+game from `worlds`, or in an app with signed updates. A build on Windows refuses
+every shader canvas.
+
+iOS, macOS, Linux and Windows apps refuse `@exact/shader` when you check the app.

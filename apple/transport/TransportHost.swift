@@ -12,6 +12,7 @@ final class TransportOwner {
 
   func install(_ host: SessionView, session: UnsafeMutableRawPointer, persistKept: Bool = false) {
     self.persistKept = persistKept
+    linkSourcePictures(host, self)
     carrier.attach(session: session, changed: { [weak host] in host?.take() })
     carrier.pumped = { [weak host, weak self] in
       self?.flushKept(sessionId: host?.identity ?? 0)
@@ -169,3 +170,5 @@ func pumpAppTransport(_ view: SessionView) {
 // Delivery builds preload the same release the app or session will open (LLP 1240.002 D1).
 @inline(__always)
 private func prepareScreenDeliveryPlan<T: UIViewController>(_: T) -> Data? { nil }
+
+private func linkSourcePictures<T>(_ view: SessionView, _ transport: T) {}

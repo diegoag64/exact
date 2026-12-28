@@ -24,15 +24,25 @@ pub fn built(app: &Path, sdk: &Path) -> Result<PathBuf, String> {
 
 /// Build the worker selected by a plan that declares Canvas 2D surfaces.
 pub fn built_drawing(app: &Path, sdk: &Path) -> Result<PathBuf, String> {
-    let root = app.join(".exact/drawing");
-    let module = drawing_module(app)?;
-    compile(module, true, &root, sdk, Supply::Checkout, false)
+    built_drawing_from(app, sdk, None, drawing_module(app)?)
 }
 
 /// Build a Canvas worker from the app's data, keeping its outputs under a private target.
 pub fn built_drawing_in(app: &Path, sdk: &Path, target: &Path) -> Result<PathBuf, String> {
-    let module = drawing_module(app)?;
-    let root = private_drawing_cache(app, &module.0, target)?;
+    built_drawing_from(app, sdk, Some(target), drawing_module(app)?)
+}
+
+/// Build the roster with the same source the host links for drawing.
+pub fn built_drawing_from(
+    app: &Path,
+    sdk: &Path,
+    target: Option<&Path>,
+    module: (PathBuf, String, String),
+) -> Result<PathBuf, String> {
+    let root = match target {
+        Some(target) => private_drawing_cache(app, &module.0, target)?,
+        None => app.join(".exact/drawing"),
+    };
     compile(module, true, &root, sdk, Supply::Checkout, false)
 }
 

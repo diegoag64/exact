@@ -16,6 +16,11 @@ pub use geometry::{geometry_record, Geometry, RangeReader};
 pub trait RootSettings: Send + Sync {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value>;
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value);
+    /// Remove the saved value, after `forget` gave the slot its `initial` value. Until the app
+    /// closes, `load` gives its other windows `initial`. A host without this refuses `forget`
+    /// when it admits a plan.
+    #[cfg(not(exact_core_product))]
+    fn forget(&self, _plan: &Plan, _id: SlotsId, _initial: &Value) {}
 }
 
 /// Visit each mounted slot in document order, including rows without a plan site.
@@ -108,6 +113,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             langs: state.layout_reads.langs || hooked,
             #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
             scrollers: state.layout_reads.scrollers || hooked,
+            #[cfg(any(exact_point_reads, not(exact_core_product)))]
+            points: state.layout_reads.points || hooked,
+        }
+    }
+
+    /// Install the boxes that an action can find under a point.
+    #[cfg(any(exact_point_reads, not(exact_core_product)))]
+    pub fn set_action_points(&mut self, points: exact_scene::points::Points) {
+        if let Some(state) = self.state.as_mut() {
+            state.action_geometry.get_or_insert_default().points = Some(points);
         }
     }
 
@@ -126,6 +141,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             state.selection_revision = state.selection_revision.max(revision);
             newer
         })
+    }
+
+    /// Give the next edit the selection that it left in its editor.
+    #[cfg(any(exact_selection_events, not(exact_core_product)))]
+    pub fn select_edit(&mut self, offsets: [usize; 2]) {
+        if let Some(state) = self.state.as_mut() {
+            state.edit_selection = offsets;
+        }
     }
 
     /// Enable account mode (`exactAccount` caching and sealed header handles) on this session.
@@ -511,11 +534,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// The value now of the declaration that wins `style` on a mounted node.
     pub fn mounted_style(&self, slot: SlotId, style: crate::vocab::StyleId) -> Option<Value> {
+        self.mounted_binding(slot, |b| b.is_style(style))
+    }
+
+    /// Whether a mounted node is the page's own scroller now, as `scroll document` declares.
+    #[cfg(any(exact_page_scroll, not(exact_core_product)))]
+    pub fn scrolls_document(&self, slot: SlotId) -> bool {
+        self.mounted_binding(slot, |b| b.is_prop(crate::vocab::PropId::ScrollDocument))
+            == Some(Value::Bool(true))
+    }
+
+    fn mounted_binding(
+        &self,
+        slot: SlotId,
+        wins: impl Fn(&exact_plan::BindingsRow) -> bool,
+    ) -> Option<Value> {
         let (id, ctx) = self.mounted_context(slot)?;
-        let binding = node_bindings(&self.plan, &self.plan.node(id))
-            .filter(|b| b.is_style(style))
-            .last()?;
-        self.evaluate_mounted(ctx, binding.expr)
+        let bindings = node_bindings(&self.plan, &self.plan.node(id));
+        self.evaluate_mounted(ctx, bindings.filter(wins).last()?.expr)
     }
 
     /// Evaluate all currently mounted `Canvas` nodes whose declared surface is in `drawers`,

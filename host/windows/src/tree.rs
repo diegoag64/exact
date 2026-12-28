@@ -347,7 +347,7 @@ fn build<C: Sources>(
 ) -> Tree {
     let mut tree = Tree::default();
     for (name, opening) in host.dialog_openings() {
-        if let Some(mut id) = host.find(name).and_then(|node| Id::of(host, node)) {
+        if let Some(mut id) = host.dialog_node(name).and_then(|node| Id::of(host, node)) {
             id.opening = opening;
             tree.dialogs.push(id);
         }

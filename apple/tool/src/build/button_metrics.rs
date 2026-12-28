@@ -30,7 +30,7 @@ fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32
     for binding in node_bindings(plan, node) {
         if exact_core_plan::button_size_binding(&binding)
             && !exact_core_plan::button_sizes(plan, &binding, |size| {
-                sizes.insert(size);
+                sizes.insert(exact_core_plan::measured_button_size(size as u8, 0));
             })
         {
             return Vec::new();
@@ -52,6 +52,24 @@ fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32
         .collect()
 }
 
+/// The text size categories that the page can limit a button to: all of them where one comes from
+/// data.
+pub(super) fn limits(plan: &Plan) -> BTreeSet<u8> {
+    use exact_schema::MaxTextSize;
+    let mut limits = BTreeSet::new();
+    let limit = exact_schema::StyleId::MaxTextSize;
+    for binding in plan.bindings.iter().filter(|b| b.is_style(limit)) {
+        let closed = exact_core_plan::closed_string_words(plan, &binding, |word| {
+            limits.extend(MaxTextSize::from_name(word).map(|size| size as u8));
+        });
+        if !closed {
+            limits.extend(MaxTextSize::ALL.map(|size| size as u8));
+        }
+    }
+    limits.remove(&0);
+    limits
+}
+
 #[derive(Default)]
 pub(super) struct Content {
     symbols: BTreeSet<(String, String)>,
@@ -67,6 +85,7 @@ pub(super) fn content(plan: &Plan) -> Content {
     let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     let eligible = mounts.button_metrics_eligible_nodes(true);
     return_if!(!eligible.contains(&true) => content);
+    content.limits = limits(plan);
     let mut by_node = vec![Vec::new(); eligible.len()];
     for index in (0..eligible.len()).filter(|&i| eligible[i]) {
         let id = NodesId(index as u32);

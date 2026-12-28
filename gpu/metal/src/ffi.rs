@@ -12,17 +12,21 @@ pub(super) fn native<T>(operation: &str, run: impl FnOnce() -> T) -> Result<T, S
     })
 }
 
+mod atlas;
 mod compute;
+pub(super) use atlas::*;
 mod encode;
 mod layer_memory;
 mod link;
 mod present;
+mod rate;
+pub(super) use rate::*;
 mod timestamps;
 pub(super) use compute::*;
 use encode::contents;
 pub(super) use encode::{
-    TextureCopy, bind, bind_buffer, copy_buffer, copy_image, copy_region, draw, pass_color,
-    pass_depth, pipeline_color, read, sizes, texture, write, write_rows, zero,
+    TextureCopy, Upload, bind, bind_buffer, copy_buffer, copy_image, copy_region, draw, pass_color,
+    pass_depth, pipeline_color, placed_texture, read, sizes, texture, zero,
 };
 pub use layer_memory::LayerMemory;
 pub(super) use link::{LinkConfig, LinkControl, LinkThread, SendDrawable};
@@ -632,3 +636,44 @@ mod tests;
 
 #[cfg(test)]
 mod presentation_tests;
+
+pub(super) fn stage_function(
+    library: &ProtocolObject<dyn MTLLibrary>,
+    name: &str,
+    constants: &PipelineConstants,
+) -> Result<Obj<dyn MTLFunction>, String> {
+    let name = shader_name(name)?;
+    let function = library
+        .newFunctionWithName(&name)
+        .ok_or("missing function in Metal library")?;
+    let declared = function.functionConstantsDictionary();
+    if declared.is_empty() {
+        return Ok(function);
+    }
+    let values = MTLFunctionConstantValues::new();
+    for (id, value) in constants.values() {
+        let ty = match value {
+            ConstantValue::Bool(_) => MTLDataType::Bool,
+            ConstantValue::U32(_) => MTLDataType::UInt,
+            ConstantValue::I32(_) => MTLDataType::Int,
+            ConstantValue::F32(_) => MTLDataType::Float,
+            ConstantValue::F16(_) => MTLDataType::Half,
+        };
+        let index = usize::from(id);
+        let Some(constant) = declared.allValues().iter().find(|c| c.index() == index) else {
+            continue;
+        };
+        if constant.r#type() != ty {
+            return Err(format!("wrong type for Metal function constant {id}"));
+        }
+        let bits = value.bits();
+        // SAFETY: The function declares this index and scalar type. Metal
+        // copies one, two or four low bytes on little-endian Apple CPUs.
+        unsafe {
+            values.setConstantValue_type_atIndex(std::ptr::NonNull::from(&bits).cast(), ty, index);
+        }
+    }
+    library
+        .newFunctionWithName_constantValues_error(&name, &values)
+        .map_err(|e| error_text(Some(&e)))
+}

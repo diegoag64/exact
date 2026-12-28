@@ -518,7 +518,10 @@ pub(super) enum A11yVisibility {
 /// `aria-hidden` expression; conditional expressions are true when the element is visible.
 pub(super) fn a11y_visibility(attrs: &[Attr]) -> A11yVisibility {
     let mut state = A11yVisibility::Visible;
-    for a in attrs {
+    for name in ["aria-hidden", "display"] {
+        let Some(a) = attrs.iter().rev().find(|a| a.name == name) else {
+            continue;
+        };
         let value = untyped(&a.value);
         let next = match a.name.as_str() {
             "aria-hidden" => match value {
@@ -731,3 +734,30 @@ pub(super) fn join_two(left: Expr, right: Expr, separator: &str, span: Span) -> 
 #[cfg(test)]
 #[path = "a11y_merge_tests.rs"]
 mod tests;
+
+#[test]
+fn last_visibility_value_wins_per_attribute() {
+    let span = Span::default();
+    let attr = |name: &str, value: &str| Attr {
+        name: name.into(),
+        value: Expr::Str(value.into(), span),
+        span,
+        written: true,
+    };
+    let hidden = attr("aria-hidden", "true");
+    let shown = attr("aria-hidden", "false");
+    let none = attr("display", "none");
+    let flex = attr("display", "flex");
+    assert!(matches!(
+        a11y_visibility(&[hidden.clone(), none.clone(), shown.clone(), flex.clone()]),
+        A11yVisibility::Visible
+    ));
+    assert!(matches!(
+        a11y_visibility(&[hidden, flex]),
+        A11yVisibility::Hidden
+    ));
+    assert!(matches!(
+        a11y_visibility(&[none, shown]),
+        A11yVisibility::Hidden
+    ));
+}

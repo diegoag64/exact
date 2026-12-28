@@ -162,7 +162,10 @@ impl ColdContext<'_> {
         budget: &mut Budget,
     ) -> Option<()> {
         // A minimum within the room does not show (CSS 2 §10.3.7).
-        let (input, room) = (child.space.intrinsic_input(info.epoch), child.room[0]);
+        let (input, room) = (
+            child.space.intrinsic_input(info.epoch, HeightKnown::First),
+            child.room[0],
+        );
         let display = info.style.display;
         let mut find = |cold: &mut Self| {
             cold.try_widths(display, input, room, &ctx.cold_child(node), used, budget)

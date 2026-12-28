@@ -9,7 +9,9 @@ pub(in crate::desktop) struct Port {
     pub leftward: bool,
     pub joins_press: bool,
     pub quiet: Option<(f64, f64)>,
-    pub rows: Option<(i32, i32)>,
+    /// Whether the window reports how far it has scrolled across, not down.
+    pub across: bool,
+    pub rows: Option<Box<scroll::MountedRows>>,
     pub program: Option<Snapshot>,
     pub snap: [scroll::Stops; 2],
 }
@@ -110,6 +112,25 @@ impl Action {
                 | Action::Menu(..)
                 | Action::Back(_)
                 | Action::Jump(_)
+        )
+    }
+}
+
+#[cfg(all(feature = "origin", feature = "providers"))]
+impl Action {
+    /// Whether the person pressed something whose action can use the clipboard.
+    pub(in crate::desktop) fn presses(&self) -> bool {
+        #[cfg(feature = "commands")]
+        if matches!(self, Action::Link(..) | Action::Choose(..)) {
+            return true;
+        }
+        #[cfg(feature = "tray")]
+        if matches!(self, Action::Status(..)) {
+            return true;
+        }
+        matches!(
+            self,
+            Action::Press(_) | Action::Click(..) | Action::Menu(..)
         )
     }
 }
@@ -244,12 +265,16 @@ use {exact_core_engine::forms::Picker, std::sync::Arc};
 // its identity even if a later frame restores exactly the same value.
 #[cfg(feature = "commands")]
 #[derive(Default)]
-pub(super) struct Pickers(HashMap<Target, Arc<Picker>>);
+pub(super) struct Pickers {
+    current: HashMap<Target, Arc<Picker>>,
+    /// The file inputs without a control that a `showPicker` has named.
+    unshown: Vec<(Target, Arc<Picker>)>,
+}
 
 #[cfg(feature = "commands")]
 impl Pickers {
     pub(super) fn stage(&mut self, mut controls: Vec<Control>, active: u64) -> Vec<Control> {
-        let previous = std::mem::take(&mut self.0);
+        let previous = std::mem::take(&mut self.current);
         for c in &mut controls {
             let Some(picker) = &mut c.picker else {
                 continue;
@@ -261,13 +286,72 @@ impl Pickers {
             if let Some(old) = previous.get(&c.target).filter(|old| *old == picker) {
                 *picker = old.clone();
             }
-            self.0.insert(c.target, picker.clone());
+            self.current.insert(c.target, picker.clone());
         }
         controls
     }
 
+    /// Follow the file inputs that have no control, after [`Self::stage`]. An `Aimed::Picker`
+    /// leaves `aim` for one of them, or because its picker cannot open.
+    pub(super) fn follow_unshown(
+        &mut self,
+        surface: &Surface<'_>,
+        active: u64,
+        aim: &mut Vec<(u32, crate::host::Aimed)>,
+        controls: &[Control],
+    ) -> Vec<forms::files::Unshown> {
+        let shows = |node| controls.iter().any(|c| c.target.node == node && !c.hidden);
+        let asks = |(node, aimed): &mut (u32, crate::host::Aimed)| {
+            matches!(aimed, crate::host::Aimed::Picker) && !shows(*node)
+        };
+        let asked: Vec<_> = aim.extract_if(.., asks).map(|(node, _)| node).collect();
+        let scene = surface.view.snapshot;
+        for &node in &asked {
+            let (Some(item), Some(field)) = (scene.item(node), surface.engine.picker(node)) else {
+                continue;
+            };
+            let target = Target {
+                visit: active,
+                node,
+                generation: item.node.generation,
+            };
+            if !self
+                .unshown
+                .iter()
+                .any(|(t, f)| *t == target && **f == field)
+            {
+                self.unshown.push((target, Arc::new(field)));
+            }
+        }
+        self.unshown.retain(|(target, field)| {
+            target.visit == active
+                && !shows(target.node)
+                && takes_files(surface, *target)
+                && !field.read_only
+                && surface.engine.picker(target.node).as_ref() == Some(field)
+        });
+        let unshown = self.unshown.iter();
+        unshown
+            .filter_map(|(target, field)| {
+                self.current.insert(*target, field.clone());
+                Some(forms::files::Unshown {
+                    target: *target,
+                    field: field.clone(),
+                    options: surface.engine.file_input(target.node)?,
+                    name: scene.name(target.node).unwrap_or_default(),
+                    opens: asked.contains(&target.node),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether the input at `target` can take files though the page does not show it.
+    pub(super) fn unshown(&self, surface: &Surface<'_>, target: Target) -> bool {
+        self.unshown.iter().any(|(t, _)| *t == target) && takes_files(surface, target)
+    }
+
     pub(super) fn current(&self, target: Target, picker: &Arc<Picker>) -> bool {
-        self.0
+        self.current
             .get(&target)
             .is_some_and(|current| Arc::ptr_eq(current, picker))
     }
@@ -282,11 +366,22 @@ impl Pickers {
         if !self.current(target, picker) {
             return false;
         }
-        self.0.remove(&target);
+        self.current.remove(&target);
         picker.value != text
             && picker.accepts(text)
             && engine.picker(target.node).as_ref() == Some(picker)
     }
+}
+
+#[cfg(feature = "commands")]
+fn takes_files(surface: &Surface<'_>, target: Target) -> bool {
+    surface.view.snapshot.item(target.node).is_some_and(|item| {
+        item.node.generation == target.generation
+            && Kind::of(item.node.kind) == Some(Kind::File)
+            && item.node.flags & exact_scene::flag::DISABLED == 0
+            && !surface.inert(target.node)
+            && !(surface.view.companion).behind_dialog(surface.view.snapshot, target.node)
+    })
 }
 
 pub(super) fn intercept_press(
@@ -310,10 +405,6 @@ pub(super) fn intercept_press(
     }
     if meta.has_press || !api::web_link(url) {
         return false;
-    }
-    #[cfg(feature = "reader")]
-    if _host.provider().documents().is_some() {
-        return true;
     }
     #[cfg(feature = "showcase")]
     if _host.provider().regions().is_some() {

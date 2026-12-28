@@ -57,6 +57,40 @@ window.ResizeObserver=class extends ResizeObserver{
 window.resize=()=>{sizes=true;late.forEach(heard=>heard());};`;
 const COUNT=`window.frames=window.devices=0;new BroadcastChannel('asked').onmessage=({data})=>window[data]++;`;
 
+// Two canvases and the boxes that name the same tokens. One pair keeps the dark scheme.
+const PAINT={
+  'app.json':'{"app":{"id":"dev.exact.paint","name":"Paint"},"surfaces":{"paint":"probe_view::Paint"}}',
+  'app.forma':`forma paint
+
+theme
+  surface.board = light-dark(#fafafa, oklch(0.3 0.04 250))
+  board.dot = light-dark(#336699, #ffcc0080)
+`,
+  'app.contract':`component PaintApp:
+  state page = ""
+  state night = ""
+  state on = false
+  action day(text: string):
+    page = \`\${page}\${text};\`
+  action dark(text: string):
+    night = \`\${night}\${text};\`
+  action darken:
+    setScheme("dark")
+  action flip:
+    on = !on
+  view:
+    column width=200:
+      canvas surface=paint(ground=color("surface.board"), on=on, dot=color("board.dot")) message=day height=40
+      column background-color="surface.board" height=40 testId="page-box"
+      column color-scheme="dark":
+        canvas surface=paint(ground=color("surface.board"), on=false, dot=color("LinkText")) message=dark height=40
+        column background-color="surface.board" height=40 testId="night-box"
+      button "Dark" press=darken testId="dark"
+      button "Flip" press=flip testId="flip"
+      text page testId="page"
+      text night testId="night"
+`};
+
 const tmp=mkdtempSync(join(tmpdir(),'exact-surface-')),sites={},policies={};
 let browser;
 setDefaultTimeout(30000);
@@ -84,6 +118,9 @@ beforeAll(async()=>{
   cpSync(new URL('./probe',import.meta.url),probe,{recursive:true});
   const manifest=join(probe,'Cargo.toml');
   writeFileSync(manifest,readFileSync(manifest,'utf8').replace('ENGINE/',ROOT));
+  const paint=join(tmp,'paint-app');
+  cpSync(probe,paint,{recursive:true});
+  for(const [file,text] of Object.entries(PAINT))writeFileSync(join(paint,file),text);
   mkdirSync(join(probe,'assets'));
   // A script in the head gives the page a policy.
   writeFileSync(join(probe,'assets/head.js'),'');
@@ -92,6 +129,7 @@ beforeAll(async()=>{
     cdpBrowser({args:SOFTWARE}),
     publish('meter',join(ROOT,'apps/surface-meter')),
     publish('probe',probe),
+    publish('paint',paint),
   ]);
 },300000);
 afterAll(async()=>{
@@ -423,6 +461,73 @@ test('an argument whose type the build does not know goes by its value',using('m
     .replaceAll('[[\\"level\\",\\"number\\"]]','[[\\"level\\",\\"\\"]]');
   expect(untyped).not.toMatch(/level[^,]*,[^,]*number/);
   return untyped;
+}));
+
+test('a color is what a box at the same place shows, and a new scheme binds and draws once',using('paint','',async page=>{
+  const screen=async()=>{
+    const {data}=await page.send('Page.captureScreenshot',{format:'png'});
+    return page.evaluate(`(async()=>{
+      const image=await createImageBitmap(await (await fetch('data:image/png;base64,${data}')).blob());
+      const c=new OffscreenCanvas(image.width,image.height).getContext('2d');
+      c.drawImage(image,0,0);
+      return [...document.querySelectorAll('canvas,[data-testid$=-box]')].map(node=>{
+        const {x,y,width,height}=node.getBoundingClientRect();
+        return c.getImageData(x+width/2,y+height/2,1,1).data.slice(0,3).join();
+      });
+    })()`);
+  };
+  const shows=async colors=>{
+    let now;
+    for(let end=Date.now()+10000;Date.now()<end;await Bun.sleep(50)){
+      now=await screen();
+      if(now.join(' ')===colors.join(' '))return;
+    }
+    expect(now).toEqual(colors);
+  };
+  const DAY='250,250,250',NIGHT='30,47,65';
+  const light='[250, 250, 250, 255] [51, 102, 153, 255];',dark='[30, 47, 65, 255] [255, 204, 0, 128];';
+  await shows([DAY,DAY,NIGHT,NIGHT]);
+  expect(await page.text('page')).toBe(light);
+  const night=await page.text('night');
+  expect(night).toStartWith('[30, 47, 65, 255] ');
+  expect(await page.evaluate('frames')).toBe(2);
+
+  await page.press('dark');
+  await shows([NIGHT,NIGHT,NIGHT,NIGHT]);
+  expect(await page.text('page')).toBe(light+dark);
+  expect(await page.evaluate('frames')).toBe(3);
+
+  // Another argument goes with the same colors.
+  await page.press('flip');
+  await shows(['255,204,0',NIGHT,NIGHT,NIGHT]);
+  expect(await page.text('page')).toBe(light+dark+dark);
+  expect(await page.evaluate('frames')).toBe(4);
+
+  // Nothing in a box without a layout tells of a change, so the canvas reads its colors when it is seen.
+  await page.evaluate(`document.head.insertAdjacentHTML('beforeend','<style id="away">canvas{display:none!important}</style>')`);
+  await Bun.sleep(200);
+  await page.evaluate(`document.documentElement.style.colorScheme='light'`);
+  await Bun.sleep(200);
+  expect(await page.text('page')).toBe(light+dark+dark);
+  await page.evaluate(`document.getElementById('away').remove()`);
+  await shows(['51,102,153',DAY,NIGHT,NIGHT]);
+  expect(await page.text('page')).toBe(light+dark+dark+light);
+  expect(await page.text('night')).toBe(night);
+
+  // A browser can write a color as rgb(). A form that nothing here reads leaves the last color.
+  let heard=light+dark+dark+light;
+  for(const [written,colors] of [
+    ['rgba(1, 2, 3, 0.5)','[1, 2, 3, 128] [1, 2, 3, 128];'],
+    ['rgb(4 5 6)','[4, 5, 6, 255] [4, 5, 6, 255];'],
+    ['lab(50% 40 59.5)','[4, 5, 6, 255] [4, 5, 6, 255];'],
+  ]){
+    await page.evaluate(`{const read=CSSStyleDeclaration.prototype.getPropertyValue;
+      CSSStyleDeclaration.prototype.getPropertyValue=function(name){return name.startsWith('--exact-surface-')?'${written}':read.call(this,name);}}`);
+    await page.press('flip');
+    heard+=colors;
+    for(let end=Date.now()+5000;Date.now()<end&&await page.text('page')!==heard;)await Bun.sleep(50);
+    expect(await page.text('page')).toBe(heard);
+  }
 }));
 
 test('exact dev web builds the crates beside the app again after each edit, also after a first build that failed',async()=>{

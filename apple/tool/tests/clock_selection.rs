@@ -22,7 +22,7 @@ fn timer_free_vector_and_image_list_link_clockless_runners() -> Result<()> {
   view
     list virtualized=true height=120 width="100%" estimated-item-height=44
       for row in range(8) key=row
-        image "symbol:star" width=16 height=16
+        image "symbol:star" alt="" width=16 height=16
 "#,
     )
     .map_err(|error| error.to_string())?;
@@ -129,7 +129,7 @@ component App:
       button "Send mutation" press=sendReply
       text label
       text (continued ? "Continued" : "Waiting for continuation")
-      image "symbol:star" width=16 height=16
+      image "symbol:star" alt="" width=16 height=16
 "#,
     )
     .map_err(|error| error.to_string())?;

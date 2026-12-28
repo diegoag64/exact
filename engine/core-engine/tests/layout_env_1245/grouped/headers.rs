@@ -12,17 +12,24 @@ routes nav:
 style Space:
   margin-top=7
 component App:
+  state titled = false
+  action toggle:
+    titled = !titled
   view:
     main viewport-fit="cover" width="100%" height="100%":
       for e in stack(nav) key=e.id:
         column navigationKey=`${{e.id}}` position="absolute" inset=0 testId="owner":
           list listStyle="{style}" height=400 testId="list":
             section testId="first" {attrs}:
+              header position="sticky" top=0 testId="label":
+                if titled:
+                  text "Mountains"
               row min-height=52:
                 text "Mount Fuji"
             section testId="second":
               row min-height=52:
                 text "Mount Everest"
+          button "Toggle" testId="toggle" press=toggle
 "#
             ));
             let mut engine =
@@ -86,6 +93,18 @@ component App:
                     );
                 }
             }
+            press_toggle(&mut engine);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(positions(&scene), (start, original.1));
+            let header = node_id(&mut engine, "label");
+            let flags = scene.item(header).unwrap().node.flags;
+            assert_ne!(flags & exact_scene::flag::STICKYTOPHEADER, 0);
+            press_toggle(&mut engine);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                positions(&scene),
+                (if attrs.is_empty() { 35. } else { start }, original.1)
+            );
             assert!(matches!(
                 engine.update_owner(owner, Some(report)),
                 Verdict::Accepted | Verdict::Idle

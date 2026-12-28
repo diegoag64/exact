@@ -341,7 +341,9 @@ fn a_route_past_the_state_limit_is_unknown_and_names_the_limit() {
         receipt(&notes, &options).claim(Fact::Reachability).to_string()
     };
     let cut = within(1);
-    let limit = "a higher `--states` limit: this walk reached its limit of 1 before `/notes/1`";
+    // The app's own tests open the other routes.
+    let limit =
+        "`--states` limit: this walk reached its limit of 1 before `/no-declared-route/x/x`";
     assert!(cut.contains("unknown") && cut.contains(limit), "{cut}");
     assert!(!cut.contains("refused"), "{cut}");
     let whole = within(3);
@@ -452,176 +454,8 @@ fn a_native_call_beside_a_state_write_is_walked_for_each_package() {
     assert!(r.claim(Fact::Requests).to_string().contains("declare a named failure view"), "{text}");
 }
 
-/// `on failed` presents a failure when something on screen reads what it wrote (LLP 1172.025 A8).
-#[test]
-fn a_failure_handler_counts_when_the_screen_shows_what_it_wrote() {
-    let handled = r#"use ask from "local/desk"
-component App:
-  state status = "Ready"
-  state busy = false
-  state log = ""
-  mutation reply as shape string
-    on failed(e):
-      busy = false
-      status = "Failed"
-  action press:
-    SENDING
-    send reply = ask()
-  view:
-    column:
-      button "Ask" press=press disabled=busy
-      text status
-"#;
-    let http = |source: &str| {
-        source.replace(
-            "use ask from \"local/desk\"",
-            "source ask() -> string:\n  method \"POST\"\n  url \"https://fixture.example/ask\"",
-        )
-    };
-    let shown = handled.replace("SENDING", "busy = true");
-    let cases = [
-        ("the text it wrote", shown.clone(), true),
-        ("a second failure over the first", handled.replace("SENDING", "log = \"asked\""), true),
-        (
-            "no handler",
-            {
-                let start = shown.find("    on failed").unwrap();
-                let end = shown.find("  action press").unwrap();
-                shown[..start].to_string() + &shown[end..]
-            },
-            false,
-        ),
-        ("the waiting flag alone", shown.replace("      status = \"Failed\"\n", ""), false),
-        ("a state no node reads", shown.replace("      status = ", "      log = "), false),
-        (
-            "a node that is not on screen",
-            shown.replace("      text status", "      if log == \"open\":\n        text status"),
-            false,
-        ),
-        (
-            "the state of the send that it left",
-            handled
-                .replace("SENDING", "status = \"Asking\"")
-                .replace("      status = \"Failed\"\n", ""),
-            false,
-        ),
-    ];
-    let dir = tempfile::tempdir().unwrap();
-    for (name, source, presented) in &cases {
-        std::fs::write(dir.path().join("app.contract"), http(source)).unwrap();
-        let fetched = receipt(dir.path(), &Options { depth: 2, ..Options::default() });
-        for (kind, r) in [("native", native(source, "ask", "\"done\"").0), ("HTTP", fetched)] {
-            let verdict = said(&r, Fact::Requests).0;
-            let expected = if *presented { "held" } else { "unknown" };
-            assert_eq!(verdict, expected, "{kind}, {name}: {r}");
-        }
-    }
-}
-
-/// The first failure stands while the second send fails, so what the handler shows does not
-/// change again. The screen still shows it. Another action that writes the same state in between
-/// takes that away.
-#[test]
-fn a_failure_handler_counts_again_over_the_failure_before_it() {
-    /// Refuses every call but the one with the second number.
-    struct Closed(u8, u8);
-    impl NativeModel for Closed {
-        fn call(
-            &mut self,
-            _: exact_session::test_driver::LocalRequest,
-        ) -> Result<Vec<u8>, exact_engine_api::CallFailure> {
-            self.0 += 1;
-            match self.0 == self.1 {
-                true => Ok(exact_plan::Value::str("done").to_bytes()),
-                false => {
-                    Err(exact_engine_api::CallFailure::new(CallFailureKind::Unavailable, "closed"))
-                }
-            }
-        }
-        fn state_key(&self) -> Vec<u8> {
-            vec![self.0]
-        }
-    }
-    let (dir, builder) = desk_app();
-    let source = r#"component App:
-  state status = "Ready"
-  state asked = 0
-  mutation reply as shape string
-    on failed(e):
-      status = "Failed"
-  action ask:
-    asked = asked + 1
-    send reply = quote()
-  view:
-    column:
-      button "Ask" press=ask
-      text status
-"#;
-    let first_only = source.replace("      status = ", "      if asked < 2:\n        status = ");
-    let other = r#"component App:
-  state status = "Ready"
-  state asked = 0
-  mutation reply as shape string
-    on failed(e):
-      if asked < 5:
-        status = "Failed"
-  mutation other as shape string
-    on failed(e):
-      status = "Other failed"
-  action ask:
-    asked = asked + 1
-    send reply = quote()
-  action mix:
-    asked = 5
-    send other = quote()
-  view:
-    column:
-      button "Ask" press=ask
-      if asked > 0:
-        button "Mix" press=mix
-      text status
-"#;
-    // The second press sends twice: the reply to the first writes the state, the second fails.
-    let answered = first_only
-        .replace("shape string\n", "shape string queue then done\n")
-        .replace(
-            "    send reply = quote()\n",
-            "    send reply = quote()\n    send reply = quote()\n",
-        )
-        .replace("  view:", "  action done:\n    status = \"Saved\"\n  view:");
-    let twice = source.replace("shape string\n", "shape string queue\n").replace(
-        "    send reply = quote()\n",
-        "    send reply = quote()\n    send reply = quote()\n",
-    );
-    let shared = first_only
-        .replace("status = \"Failed\"", "note(\"Failed\")")
-        .replace("    send", "    note(\"Asking\")\n    send")
-        .replace("  view:", "  action note(text: string):\n    status = text\n  view:");
-    let launch =
-        first_only.replace("  action ask:", "  task begin key=0:\n    change(ask)\n  action ask:");
-    let cases = [
-        ("the same handler", source.to_string(), "held"),
-        ("two failures after one press", twice, "held"),
-        ("a send at launch", launch, "held"),
-        ("a reply wrote the state last", answered, "unknown"),
-        ("the send ran the action that the handler runs too", shared, "unknown"),
-        (
-            "the send wrote the state last",
-            first_only.replace("    send", "    status = \"Asking\"\n    send"),
-            "unknown",
-        ),
-        ("another handler wrote the state last", other.to_string(), "unknown"),
-    ];
-    let opts = Options { depth: 3, build: Some(builder), ..Options::default() };
-    for (name, source, expected) in cases {
-        std::fs::write(dir.path().join("app.contract"), source).unwrap();
-        let answered = if name.starts_with("a reply") { 3 } else { 0 };
-        let model = move || Closed(0, answered);
-        let r = verify_with_native(dir.path(), &opts, exact_session::built_carrier(), model);
-        let r = r.unwrap();
-        assert_eq!(said(&r, Fact::Requests).0, expected, "{name}: {r}");
-    }
-}
+#[path = "verify/failure_handlers.rs"]
+mod failure_handlers;
 
 /// A package operation without an answer has no mutation that `failed` could name.
 #[test]
@@ -915,6 +749,42 @@ fn quote(_: TypeScriptInput) -> Result<Vec<u8>, String> {
     let names = [("quote".into(), "quote".into())];
     let bundle = BundleInput::admit(script, range.clone(), &names).unwrap();
     Ok(compile_bundle("app.ts", &bundle, Some(range)).unwrap().bytes)
+}
+
+#[test]
+fn a_native_read_stays_pending_beside_an_app_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let write = |path: &str, text: &str| std::fs::write(app.join(path), text).unwrap();
+    std::fs::create_dir_all(app.join("modules/desk")).unwrap();
+    write("app.json", r#"{"app":{"id":"test.desk","name":"Desk"},"packages":["local/desk"]}"#);
+    write("modules/desk/module.contract", "module:\n  read lookup() -> string\n");
+    write("app.ts", "export function quote(): string { return \"A\"; }");
+    write(
+        "app.contract",
+        r#"use lookup from "local/desk"
+component App:
+  resource account = lookup() as shape string else empty()
+  resource title = quote() as shape string else empty()
+  state retries = 0
+  action retry:
+    retries = retries + 1
+    refresh account
+  view:
+    column:
+      if failed(title):
+        text "No title" testId="no-title"
+      else:
+        text title
+      text `${retries}`
+      if failed(account):
+        button "Retry" press=retry testId="retry"
+"#,
+    );
+    let build = AppBuilder { typescript: quote, rust: |_, _| Ok(None), web: |_| false };
+    let r = receipt(app, &Options { depth: 2, build: Some(build), ..Options::default() });
+    assert!(r.to_string().contains("left the calls to lookup waiting"), "{r}");
+    assert!(r.exit_ok(), "{r}");
 }
 
 /// A call, a view, a surface or an import in `app.ts` puts a package in scope. Its types and an
@@ -1396,6 +1266,47 @@ fn native_replay_without_imports_confirms_a_false_property() {
             && matches!(p.outcome(), Outcome::False { .. })),
         "{receipt}"
     );
+}
+
+/// A counterexample found beside a waiting native read replays, whether or not the app also calls
+/// `app.ts`.
+#[test]
+fn a_counterexample_beside_a_native_read_replays() {
+    let alone = r#"use ask from "local/desk"
+component App:
+  resource account = ask() as shape string else empty()
+  state count = 0
+  action wait:
+    count = count + 1
+  always "never waits":
+    expect count == 0
+  view:
+    column:
+      if failed(account):
+        text "No account"
+      else:
+        button "Wait" press=wait
+"#;
+    let title = "  resource title = quote() as shape string else empty()\n  state count";
+    let shown = "    column:\n      if failed(title):\n        text \"No title\"\n      else:\n        text title\n";
+    let beside = alone.replace("  state count", title).replace("    column:\n", shown);
+    let (dir, mut builder) = desk_app();
+    builder.typescript = quote;
+    let app = dir.path();
+    let write = |path: &str, text: &str| std::fs::write(app.join(path), text).unwrap();
+    write("app.ts", "export function quote(): string { return \"A\"; }");
+    write("modules/desk/module.contract", "module:\n  read ask() -> string\n");
+    let opts = Options { depth: 1, build: Some(builder), ..Options::default() };
+    let check = |r: Receipt| {
+        assert!(r.to_string().contains("left the calls to ask waiting"), "{r}");
+        let property = r.properties().iter().find(|p| p.to_string().starts_with("never waits"));
+        assert!(matches!(property.unwrap().outcome(), Outcome::False { .. }), "{r}");
+    };
+    write("app.contract", alone);
+    check(receipt(app, &opts));
+    write("app.contract", &beside);
+    check(receipt(app, &opts));
+    check(verify_with_native(app, &opts, exact_session::built_carrier(), || Desk(0)).unwrap());
 }
 
 #[test]

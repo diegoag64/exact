@@ -93,12 +93,20 @@ fn caused(e: &CompileError, source: u32, h: &Hidden) -> bool {
         }
         "type-unknown" => {
             declared(&["shape", "type"]) && message.starts_with(&format!("unknown type `{name}`"))
+                || declared(&["routes"])
+                    && ["Router", "Entry"]
+                        .iter()
+                        .any(|ty| message.starts_with(&format!("unknown type `{ty}`")))
+        }
+        "lower-unknown-tag" => {
+            declared(&["routes"]) && message.starts_with("unknown tag `outlet`")
         }
         "syntax-unknown-component" | "type-unknown-component" | "analyze-unknown-component" => {
             declared(&["component"]) && message.starts_with(&format!("unknown component `{name}`"))
         }
         "type-unknown-function" => {
-            (callable || declared(&["shape", "type"]))
+            declared(&["routes"]) && message.starts_with("declare `routes` to use ")
+                || (callable || declared(&["shape", "type"]))
                 && message.starts_with(&format!("`{name}` is not in the stdlib roster"))
                 || callable
                     && (message == &format!("declare `routes` to use `{name}`")
@@ -117,7 +125,8 @@ fn caused(e: &CompileError, source: u32, h: &Hidden) -> bool {
             (callable || member) && message.starts_with(&format!("`{name}` is "))
         }
         "type-assign-not-state" => {
-            member && kind(&["state", "mutation"]) && message.starts_with(&format!("`{name}` is "))
+            (member && kind(&["state", "mutation"]) || declared(&["routes"]))
+                && message.starts_with(&format!("`{name}` is "))
         }
         "type-send-not-mutation" => {
             member && kind(&["mutation"]) && message.starts_with(&format!("`{name}` is "))
@@ -135,7 +144,7 @@ fn caused(e: &CompileError, source: u32, h: &Hidden) -> bool {
         // `path()` is the intrinsic unless a `fn path` is declared; an
         // action never replaces it. Every `route-unknown` is the intrinsic's,
         // some about the route table without naming `path`.
-        "route-unknown" => name == "path" && declared(&["fn"]),
+        "route-unknown" => name == "path" && declared(&["fn"]) || declared(&["routes"]),
         "type-now-renamed" => {
             callable && name == "now" && message == contract_syntax::idioms::NOW_REFUSED
         }

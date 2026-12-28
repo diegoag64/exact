@@ -380,6 +380,7 @@ fn capture(
             _ => continue,
         };
     }
+    let named = media || !setup.is_empty() || !fields.is_empty();
     let values = if fields.is_empty() {
         "[]".to_owned()
     } else {
@@ -388,19 +389,24 @@ fn capture(
     };
     format!(
         concat!(
-            "<script>{{{setup}let s=document.currentScript,r=s.parentNode,w=250,o,t,d=e=>{{",
+            "<script>{{{setup}let s=document.currentScript,{named}w,o,t,d=e=>{{",
             "if(e){{if({closed})return;",
             "e.preventDefault();e.stopPropagation();{icon}{point}d.held.push([{pressed},d.values(){event}])}}",
             "o||={open}.catch(e=>{{{refuse};console.error(e);s.isConnected&&(o=0,{retry}",
             "['online','keydown','pointerdown','input'].map(n=>addEventListener(n,go,{{once:1}})))}})}},",
             "go=e=>{{w=e?250:w;d()}};",
             "d.values=()=>{snapshot}{values}{end};",
-            "{take}{defer}d.held=[];r.addEventListener('click',d,1);d()}}",
+            "{take}{defer}d.held=[];{root}.addEventListener('click',d,1);go(1)}}",
             "</script>"
         ),
-        closed = cold
-            .inert
-            .closest("e.target", "a[href],[inert],:disabled:not(fieldset)"),
+        named = pick(named, "r=s.parentNode,"),
+        root = choose(named, "r", "s.parentNode"),
+        // Activation removes a form that is not the app's, and a press held on it. The publisher
+        // writes no `method`.
+        closed = cold.inert.closest(
+            "e.target",
+            "a[href],[inert],:disabled:not(fieldset),[method]",
+        ),
         refuse = if media {
             "d.held&&=d.held.filter(x=>x[2]?.call)"
         } else {
@@ -908,9 +914,9 @@ pub(crate) fn split(
             ..mouse
         };
         let guarded = !plan.route_guards.is_empty() && {
-            use crate::routes::requests::{GUARDED_HEAD, GUARDED_REQUEST_HEAD};
             let markup = String::from_utf8_lossy(markup);
-            markup.contains(GUARDED_HEAD) || markup.contains(GUARDED_REQUEST_HEAD)
+            let mut heads = crate::routes::requests::GUARDED_HEADS.iter();
+            heads.any(|head| markup.contains(head))
         };
         let boot = if let Some(codec) = &census.shell_codec {
             let codec = if cold.launch { LAUNCH_CODEC } else { codec };

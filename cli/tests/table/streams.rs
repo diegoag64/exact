@@ -1,4 +1,5 @@
 use super::run;
+use exact_op::Verdict;
 
 /// Every native host has one sample for each stream, and refuses such a plan at launch.
 #[test]
@@ -50,4 +51,92 @@ fn a_module_stream_read_for_each_screen_or_row_is_refused_where_it_is_declared()
         assert_eq!(check(host, &root), None, "{host}");
     }
     assert_eq!(check("web", &routed), None);
+}
+
+#[test]
+fn a_third_held_read_warns_for_a_native_app_and_passes_strict() {
+    let mut app = String::from("api desk:\n  url \"https://desk.example\"\n");
+    for name in ["chores", "notes", "people"] {
+        app += &format!("  source {name}() -> string:\n    get \"/{name}\"\n    live\n");
+    }
+    app += "component App:\n";
+    for name in ["chores", "notes", "people"] {
+        app += &format!("  resource {name} = desk.{name}()\n");
+    }
+    app += "  view:\n    column:\n      text chores\n      text notes\n      text people\n";
+    for (flags, warned) in [("ios", 1), ("ios --strict", 0), ("--strict", 0)] {
+        let (out, _) = run(
+            &format!("exact check {flags}"),
+            &[("app.contract", app.as_bytes())],
+        );
+        assert_eq!(out.verdict, Verdict::Pass, "{flags}");
+        let held = out
+            .findings
+            .iter()
+            .filter(|d| d.actual.as_deref() == Some("[lower-live-held]"));
+        assert_eq!(held.count(), warned, "{flags}");
+    }
+}
+
+#[test]
+fn seeded_stream_prompt_with_history_fails_without_disclosing_either_value() {
+    let manifest =
+        br#"{"app":{"id":"test.chat","name":"Chat"},"packages":["@exact/language-model"]}"#;
+    let app = br#"use promptStreaming, LanguageModelResponse from "@exact/language-model"
+component Chat:
+  state question = ""
+  resource answer = promptStreaming(instructions="Stay concise.", prompt=question) when question != "" as shape LanguageModelResponse else empty()
+  action ask(text: string):
+    question = text
+  view:
+    column:
+      button "Ask" press=ask("Only this sentence.") testId="ask"
+      button "Repeat" press=ask("Earlier messages. Only this sentence.") testId="repeat"
+      text answer.text testId="reply"
+"#;
+    let suite = br#"answer events "answer" with [at 0 {"state":"complete","text":"OK"}]
+test "Isolated":
+  tap "ask"
+  clock settle
+  expect text "reply" == "OK"
+  expect sent promptStreaming times == 1
+  expect sent promptStreaming.0.prompt == "Only this sentence."
+  expect sent promptStreaming.0.instructions == "Stay concise."
+test "With history":
+  tap "repeat"
+  clock settle
+  expect text "reply" == "OK"
+  expect sent promptStreaming times == 1
+  expect sent promptStreaming.0.prompt == "Only this sentence."
+  expect sent promptStreaming.0.typo == "missing"
+  expect sent promptStreaming.0 == "missing"
+  reload
+  expect sent promptStreaming times == 0
+  expect sent promptStreaming.0.prompt == "Only this sentence."
+"#;
+    let (out, _) = run(
+        "exact test --target ios --target android app.test.contract",
+        &[
+            ("app.json", manifest),
+            ("app.contract", app),
+            ("app.test.contract", suite),
+        ],
+    );
+    let rows = out.result["tests"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "{:?}", out.findings);
+    for (pair, target) in rows.chunks_exact(2).zip(["ios", "android"]) {
+        assert_eq!(pair[0]["platform"], target);
+        assert_eq!(pair[0]["failures"], serde_json::json!([]), "{pair:?}");
+        let errors = pair[1]["failures"].as_array().unwrap();
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        let error = |i: usize| errors[i].as_str().unwrap();
+        assert!(error(0).contains("promptStreaming.0.prompt") && error(0).contains("redacted"));
+        assert!(error(1).contains("unknown field"));
+        assert!(error(2).contains("select a field"));
+        assert!(error(3).contains("no subscription"));
+    }
+    let report = serde_json::to_string(&out).unwrap();
+    for private in ["Earlier messages", "Only this sentence", "Stay concise"] {
+        assert!(!report.contains(private));
+    }
 }

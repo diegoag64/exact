@@ -8,17 +8,17 @@
 # a standard library built for size.
 
 [hello.measured]
-apk = 790874
-library = 769992
+apk = 737626
+library = 713752
 dex = 892
 resources = 1231
 plan = 257
 signature = 4096
-zip_overhead = 14406
+zip_overhead = 17398
 
 [hello.ceiling]
-apk = 798720
-library = 774144
+apk = 745472
+library = 720896
 dex = 4096
 resources = 4096
 plan = 4096
@@ -50,17 +50,17 @@ zip_overhead = 4096
 # plain Hello's ceiling.
 
 [hello_delivery.measured]
-apk = 1515932
-library = 1494088
+apk = 1483164
+library = 1459184
 dex = 5672
 resources = 1231
 plan = 1440
 signature = 4096
-zip_overhead = 9405
+zip_overhead = 11541
 
 [hello_delivery.ceiling]
-apk = 1527808
-library = 1499136
+apk = 1490944
+library = 1462272
 dex = 8192
 resources = 4096
 plan = 12288

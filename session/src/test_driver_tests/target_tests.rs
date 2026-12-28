@@ -216,7 +216,7 @@ fn a_target_that_cannot_run_is_refused() {
 }
 
 #[test]
-fn the_web_takes_the_options_that_only_its_publisher_takes() {
+fn every_target_takes_the_options_that_only_the_web_publisher_reads() {
     let json = r#"{"app":{"id":"example.testplat","name":"TestPlat"},"packages":["{scope}/in-app-browser"],
         "web_routes":{"transition":"slide"},"event_streams":{"message":{"on_event":"received"}}}"#;
     let source = r#"type Message = { text: string }
@@ -236,13 +236,10 @@ test "stream":
   expect text "history" == "Hi"
 "#;
     let dir = app(tests, &[("app.json", json), ("app.contract", source)]);
-    for targets in [&["web"][..], &[]] {
+    for targets in [&["web"][..], &["macos"], &[]] {
         let out = on(&dir, None, targets);
         assert!(out.findings.is_empty(), "{:?}", out.findings);
     }
-    let macos = on(&dir, None, &["macos"]);
-    let why = &macos.findings[0].message;
-    assert!(why.contains("requires the web publisher"), "{why}");
 }
 
 #[test]
@@ -450,4 +447,75 @@ fn a_target_refuses_every_package_call_beside_a_collection() {
         assert_eq!(why.lines().count(), 1, "{why}");
     }
     assert_eq!(refused("device", "getInfo", "DeviceInfo", "web"), "");
+}
+
+#[test]
+fn fold_drives_the_hinge_stream_while_the_page_is_mounted() {
+    let dir = app(
+        include_str!("../../../modules/packages/sensors/tests/page/app.test.contract"),
+        &[
+            (
+                "app.json",
+                include_str!("../../../modules/packages/sensors/tests/page/app.json"),
+            ),
+            (
+                "app.contract",
+                include_str!("../../../modules/packages/sensors/tests/page/app.contract"),
+            ),
+        ],
+    );
+    for target in ["ios", "android"] {
+        let out = on(&dir, None, &[target]);
+        assert_eq!(
+            out.text,
+            format!("{target}: 2 tests, 0 failed"),
+            "{:?}",
+            out.findings
+        );
+    }
+    for target in ["web", "macos", "linux", "windows", "tvos"] {
+        let errors = contract::preflight(&dir.0, Some(target)).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "contract-module-target-unsupported"
+                    && e.remedy.contains("hingeChanges")
+                    && e.remedy.contains("iOS or Android")),
+            "{target}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn capture_uses_the_hosts_component_and_page_on_each_build() {
+    use exact_engine_api::{Answered, Engine, Question};
+    let dir = app("", &[]);
+    let mac = crate::core_engine_for_capture(&dir.0, &dir.0, "macos");
+    let check = |mut engine: exact_core_engine::CoreEngine, platform: &str, label: &str| {
+        engine.open("/").unwrap();
+        for (id, expected) in [("impl", label), ("page-platform", platform)] {
+            let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id: id.into() })
+            else {
+                panic!("missing {id}")
+            };
+            let Ok(Answered::Texts(parts)) = engine.sync(Question::Text { node }) else {
+                panic!("missing text {id}")
+            };
+            assert_eq!(parts.concat(), expected);
+        }
+    };
+    let file = dir.0.join("links.macos.contract");
+    std::fs::remove_file(&file).unwrap();
+    check(mac().unwrap(), "macos", "shared");
+    for label in ["native", "edited"] {
+        std::fs::write(&file, SHARED.replace("shared", label)).unwrap();
+        check(mac().unwrap(), "macos", label);
+    }
+    std::fs::remove_file(file).unwrap();
+    check(mac().unwrap(), "macos", "shared");
+    check(
+        crate::core_engine_for_capture_session(&dir.0, 1, "ios")().unwrap(),
+        "ios",
+        "shared",
+    );
 }

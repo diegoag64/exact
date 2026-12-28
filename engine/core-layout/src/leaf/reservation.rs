@@ -11,6 +11,8 @@ pub(super) struct LeafExtras {
     pub(super) authored_ratio: Option<f64>,
     #[cfg(exact_host_appkit)]
     pub(super) field_padding: [i32; 2],
+    #[cfg(exact_host_appkit)]
+    pub(super) control_fit: Option<[i32; 2]>,
     pub(super) subtitle: Option<super::subtitle::Subtitle>,
 }
 

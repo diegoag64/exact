@@ -182,7 +182,11 @@ fn foreground_audio_agrees_at_check_and_build() {
             exact_core_plan::AdmissionHost::AppKit,
         ] {
             let admission = portable.admit_on(host, &plan, |_, _| {}).unwrap();
-            assert!(admission.missing.contains_key("node.Audio"));
+            assert_eq!(
+                admission.missing.contains_key("node.Audio"),
+                host == exact_core_plan::AdmissionHost::Portable || !accepted,
+                "{props}: {:?}", admission.missing
+            );
         }
     }
     for event in [
@@ -647,7 +651,12 @@ fn background_playback_requires_a_standalone_player_and_a_playback_session() {
         for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AppKit] {
             let missing = links.admit_on(host, &plan, |_, _| {}).unwrap().missing;
             assert_eq!(missing.len(), 1, "{leaf}: {missing:?}");
-            assert!(missing.contains_key("handlers.event.waiting"));
+            let key = if host == AdmissionHost::AppKit {
+                "handlers.audio-target"
+            } else {
+                "handlers.event.waiting"
+            };
+            assert!(missing.contains_key(key));
         }
         let errors = crate::admit_ios_plan(&plan, dir.path(), true).unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");

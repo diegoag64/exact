@@ -1,7 +1,7 @@
 //! The session actor of `app.ts` (LLP 1192 D1) in a test. It keeps its module between calls, on
 //! the thread that also runs the other functions, so one of those keeps it waiting as on a
 //! device. A request belongs to the actor and outlives the call that made it.
-use super::{HttpRequest, HttpTransport, Local, Reply, Step, Transport};
+use super::{open, Faults, HttpRequest, HttpTransport, Local, Reply, Step, Transport};
 use exact_js_api::{EngineConfig, ExecutionMode};
 use exact_js_ibex::actor::http::{Fetch, FetchReply};
 use exact_js_ibex::{actor::ActorOperation, IbexActorRuntime, IbexAppCarrier, LocalRequest};
@@ -103,11 +103,15 @@ impl Exchange {
     }
 
     /// The next request to answer, or what the actor gets.
-    pub fn next(&self) -> Result<(HttpRequest, SyncSender<Reply>), Option<FetchReply>> {
+    pub fn next(
+        &self,
+        faults: Option<&Faults>,
+    ) -> Result<(HttpRequest, SyncSender<Reply>), Option<FetchReply>> {
         loop {
             match self.0.recv() {
                 Ok(Step::Requested(request, reply)) => return Ok((request, reply)),
                 Ok(Step::Fetched(reply)) => return Err(Some(reply)),
+                Ok(Step::Opens(path, reply)) => open(&path, reply, faults),
                 Ok(_) => {}
                 Err(_) => return Err(None),
             }

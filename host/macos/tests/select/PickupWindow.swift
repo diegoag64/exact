@@ -102,6 +102,7 @@ extension ExactMacAppDelegate {
       precondition(select.selectValueFromScript("other") && host.selectPicks.contains(fruit))
       host.presentRefusal("failed selection")
       guard host.selectPicks.isEmpty else { fatalError("session error left a pending pick") }
+      guard fruitButton.title == "Pear" else { fatalError("the menu shows a refused pick") }
       return
     }
     guard let pickup = scene.order.first(where: { scene.name($0) == "Pickup" }),

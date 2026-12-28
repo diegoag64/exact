@@ -10,7 +10,12 @@ const ID: &str = "analyze-arranged-panes";
 const OWN: &str = "css";
 
 /// Check literal layouts and the direct children that can be identified statically.
-pub fn check_arranged_panes(file: &File, layouts: &[&str]) -> Vec<AnalyzeError> {
+pub fn check_arranged_panes(
+    file: &File,
+    layouts: &[&str],
+    native_layout: impl Fn(&str) -> bool,
+    is_box: impl Fn(&str) -> bool,
+) -> Vec<AnalyzeError> {
     let mut out = Vec::new();
     let views = file.components.iter().flat_map(|c| Node::walk(&c.view));
     for node in views {
@@ -32,11 +37,13 @@ pub fn check_arranged_panes(file: &File, layouts: &[&str]) -> Vec<AnalyzeError> 
             literals(layout, &mut words);
         }
         for &(word, span) in &words {
-            if word == OWN || layouts.contains(&word) {
+            if word == OWN || native_layout(word) {
                 continue;
             }
             let known = layouts.iter().copied().chain([OWN]);
             let remedy = match contract_syntax::suggestion(word, known) {
+                _ if word.starts_with("overlay ") => "Use `overlay horizontal`, `overlay vertical`, or give the portrait and landscape edges as in `overlay bottom trailing`. Each edge can be `top`, `bottom`, `leading` or `trailing`.".to_owned(),
+                _ if word.starts_with("automatic ") => "Give the second pane a minimum, preferred and maximum percentage in order from 0% to 100% for width, then height, as in `automatic 25% 33% 45% / 20% 40% 50%`.".to_owned(),
                 Some(near) => format!("Did you mean `{near}`?"),
                 None => format!(
                     "Use one of {}, or `{OWN}` for the app's own layout.",
@@ -54,13 +61,30 @@ pub fn check_arranged_panes(file: &File, layouts: &[&str]) -> Vec<AnalyzeError> 
             continue;
         }
         let mut other = Vec::new();
-        let count = panes(children, file, None, 0, &mut other);
+        let count = panes(children, file, None, 0, Some(0), &mut other);
         // Panes of a condition can belong to the app's own layout.
         let own = words.iter().any(|&(word, _)| word == OWN);
-        for (tag, at, _) in other.iter().filter(|pane| !(own && pane.2)) {
+        let fitted = words
+            .iter()
+            .any(|&(word, _)| matches!(word, "vertical-fit" | "split fit"));
+        for pane in other.iter().filter(|pane| !(own && pane.conditional)) {
+            let tag = &pane.tag;
+            // A variable child count leaves the index unknown. Only warn about
+            // a fixed secondary pane when its position is certain.
+            let reason = if fitted && pane.index == Some(1) {
+                "A fitted layout measures the second pane from its scroll content. Put it in a `scroll`".to_owned()
+            } else if !is_box(tag) {
+                format!(
+                    "`arranged-panes` cannot use `{tag}` directly. Put it in a box or a `scroll`"
+                )
+            } else {
+                continue;
+            };
             out.push(finding(
-                *at,
-                format!("`arranged-panes` takes two `scroll` children, and this one is a `{tag}`, so iOS shows the app's own layout instead of the system's panes. Put it in a `scroll`, or choose the app's own layout with `data-pane-layout=\"{OWN}\"`."),
+                pane.span,
+                format!(
+                    "{reason}, or choose the app's own layout with `data-pane-layout=\"{OWN}\"`."
+                ),
             ));
         }
         if let Some((least, most)) = count.filter(|&(least, most)| least > 2 || most < 2) {
@@ -71,7 +95,7 @@ pub fn check_arranged_panes(file: &File, layouts: &[&str]) -> Vec<AnalyzeError> 
             };
             out.push(finding(
                 *span,
-                format!("`arranged-panes` takes two `scroll` children, and this box has {has}, so iOS shows the app's own layout instead of the system's panes. Give it two, or choose the app's own layout with `data-pane-layout=\"{OWN}\"`."),
+                format!("`arranged-panes` takes two children, and this box has {has}, so iOS shows the app's own layout instead of the system's panes. Give it two, or choose the app's own layout with `data-pane-layout=\"{OWN}\"`."),
             ));
         }
     }
@@ -106,6 +130,13 @@ fn literals<'a>(value: &'a Expr, out: &mut Vec<(&'a str, Span)>) {
     }
 }
 
+struct NonScroll {
+    tag: String,
+    span: Span,
+    conditional: bool,
+    index: Option<usize>,
+}
+
 /// Return the range of possible child counts and record non-scroll children in
 /// `other`, each with whether a condition decides on it. A component substitutes
 /// `fill` where its view renders `children`.
@@ -114,18 +145,24 @@ fn panes(
     file: &File,
     fill: Option<&[Node]>,
     depth: u8,
-    other: &mut Vec<(String, Span, bool)>,
+    start: Option<usize>,
+    other: &mut Vec<NonScroll>,
 ) -> Option<(usize, usize)> {
     let mut total = Some((0, 0));
     for node in nodes {
+        let index = start
+            .zip(total)
+            .and_then(|(start, (least, most))| (least == most).then_some(start + least));
         let mut either = |arms: &[&[Node]]| {
             let from = other.len();
             let counts: Vec<_> = arms
                 .iter()
-                .map(|arm| panes(arm, file, fill, depth, other))
+                .map(|arm| panes(arm, file, fill, depth, index, other))
                 .collect();
             if arms.len() > 1 {
-                other[from..].iter_mut().for_each(|pane| pane.2 = true);
+                other[from..]
+                    .iter_mut()
+                    .for_each(|pane| pane.conditional = true);
             }
             let counts: Vec<_> = counts.into_iter().collect::<Option<_>>()?;
             let least = counts.iter().map(|&(least, _)| least).min()?;
@@ -134,20 +171,32 @@ fn panes(
         let count = match node {
             Node::Element { tag, span, .. } => {
                 if tag != "scroll" {
-                    other.push((tag.clone(), *span, false));
+                    other.push(NonScroll {
+                        tag: tag.clone(),
+                        span: *span,
+                        conditional: false,
+                        index,
+                    });
                 }
                 Some((1, 1))
             }
             Node::Use { name, children, .. } => {
                 let mut named = file.components.iter().filter(|c| c.name == *name);
                 match (named.next(), named.next()) {
-                    (Some(component), None) if depth < 8 => {
-                        panes(&component.view, file, Some(children), depth + 1, other)
-                    }
+                    (Some(component), None) if depth < 8 => panes(
+                        &component.view,
+                        file,
+                        Some(children),
+                        depth + 1,
+                        index,
+                        other,
+                    ),
                     _ => None,
                 }
             }
-            Node::Children { .. } => fill.and_then(|fill| panes(fill, file, None, depth, other)),
+            Node::Children { .. } => {
+                fill.and_then(|fill| panes(fill, file, None, depth, index, other))
+            }
             Node::When {
                 then, otherwise, ..
             } => either(&[then, otherwise]),

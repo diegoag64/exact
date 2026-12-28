@@ -318,3 +318,16 @@ fn seeded_a_heading_or_control_role_keeps_the_words_in_its_stops() {
     let around = &tree.items[own.parent.unwrap() as usize];
     assert_eq!(Some(around.id.node), display.host.find("box"));
 }
+
+#[test]
+fn tab_enters_an_unchecked_radio_group_from_either_end() {
+    let mut display = page(
+        r##"      input type="radio" name="size" aria-label="Small" testId="small"
+      input type="radio" name="size" aria-label="Large" testId="large"
+      input type="radio" aria-label="One" testId="one" tabindex=1
+      input type="radio" name="" aria-label="Two" testId="two"
+"##,
+    );
+    assert_eq!(tabs(&mut display, false, 3), ["one", "small", "two"]);
+    assert_eq!(tabs(&mut display, true, 3), ["large", "one", "two"]);
+}

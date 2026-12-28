@@ -123,7 +123,7 @@ impl ButtonFonts {
             crate::ControlSize::Mini => &self.mini,
             crate::ControlSize::Small => &self.small,
             crate::ControlSize::Medium => &self.medium,
-            crate::ControlSize::Large => &self.large,
+            crate::ControlSize::Large | crate::ControlSize::ExtraLarge => &self.large,
         }
         .as_ref()
     }
@@ -387,6 +387,11 @@ pub struct Paragraph {
 }
 
 impl Paragraph {
+    /// Native hosts use ordinary line breaks for `pretty`.
+    pub fn balances_lines(&self) -> bool {
+        self.text_wrap_style == TextWrapStyle::Balance
+    }
+
     /// Initial paragraph style with `strut` as its strut.
     pub const fn initial(strut: TextStyle) -> Self {
         Self {
@@ -600,7 +605,17 @@ pub struct TextMeasureRequest<'a, Exclusions = ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Language;
+    use super::{Language, Paragraph, TextStyle, TextWrapStyle};
+
+    #[test]
+    fn native_text_wrap_pretty_uses_ordinary_breaks() {
+        let mut paragraph = Paragraph::initial(TextStyle::initial());
+        assert!(!paragraph.balances_lines());
+        paragraph.text_wrap_style = TextWrapStyle::Pretty;
+        assert!(!paragraph.balances_lines());
+        paragraph.text_wrap_style = TextWrapStyle::Balance;
+        assert!(paragraph.balances_lines());
+    }
 
     #[test]
     fn a_language_keeps_whole_subtags_and_refuses_what_is_no_tag() {
@@ -622,4 +637,16 @@ mod tests {
             assert_eq!(Language::from_bytes(language.bytes()), language);
         }
     }
+}
+
+/// Native controls whose fitting measurements are sampled before layout.
+#[derive(Clone, Copy, Debug)]
+#[repr(u32)]
+pub enum ControlSample {
+    /// A push button with a title.
+    Button,
+    /// A single-line text field.
+    Field,
+    /// A pop-up menu.
+    Select,
 }

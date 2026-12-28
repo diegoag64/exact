@@ -31,7 +31,7 @@ struct ExactSceneScrollPlacement {
   var total: Float
 }
 enum MacBoxBorder {
-  static func suppress(_ layer: CAShapeLayer) -> CAShapeLayer { layer }
+  static func suppress<T: CALayer>(_ layer: T) -> T { layer }
 }
 func macViewIsDark(_ view: NSView) -> Bool { false }
 struct PixelGrid {
@@ -288,6 +288,7 @@ enum SceneNativeEvent: UInt32 {
 }
 struct HoverEffect { var interactive: UInt32 = 1 }
 func snapshotEffectRow(_ s: Snapshot, _ id: UInt32) -> HoverEffect? { nil }
+@MainActor func hearMacReader(_ host: SessionView?) {}
 @MainActor func macScrollDocumentNode(_ v: NSView) -> UInt32? {
   (v as? FlippedDocumentView)?.scrollOwner?.nodeId
 }

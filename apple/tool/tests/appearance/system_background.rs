@@ -1,8 +1,6 @@
 #![cfg(target_os = "macos")]
 
-//! The background of a box in a system colour follows the contrast of its view, on Mac Catalyst.
-
-use super::solid_direct_corner_radius::{compile_scene, BOX_HOST};
+use super::solid_direct_corner_radius::{compile_scene_with_defines, BOX_HOST};
 use exact_apple_tool::root;
 use std::{fs, process::Command};
 
@@ -10,19 +8,56 @@ use std::{fs, process::Command};
 fn a_system_background_follows_the_contrast_and_refuses_the_seed() {
     let temp = tempfile::tempdir().unwrap();
     let harness = temp.path().join("Probe.swift");
-    let probe = include_str!("SystemBackgroundProbe.swift");
-    fs::write(&harness, [BOX_HOST, probe].concat()).unwrap();
-    let source = fs::read_to_string(root().join("apple/swift/Style.swift")).unwrap();
-    let seeded = source.replacen("    resolveSystemBackground(self, &p)\n", "", 1);
-    assert_ne!(seeded, source);
-    for (name, source, passes) in [("followed", source, true), ("seeded", seeded, false)] {
-        let style = temp.path().join("Style.swift");
-        fs::write(&style, source).unwrap();
-        let reader = root().join("apple/accent/SystemBackground.swift");
+    let wire = temp.path().join("ExglWire.swift");
+    fs::write(&wire, exact_scene::EXGL_SWIFT).unwrap();
+    let source = include_str!("../../../swift/Style.swift");
+    let glyph = include_str!("../../../swift/GlyphTextView.swift");
+    let no_box = source.replacen("    resolveSystemBackground(self, &p)\n", "", 1);
+    let no_ink = glyph.replacen(
+        "systemPair(host, ink.light, ink.dark)",
+        "(ink.light, ink.dark)",
+        1,
+    );
+    assert_ne!(no_box, source);
+    assert_ne!(no_ink, glyph);
+    for (name, style, runs) in [
+        ("followed", source, glyph),
+        ("box", &no_box, glyph),
+        ("ink", source, &no_ink),
+    ] {
+        let path = temp.path().join("Style.swift");
+        fs::write(&path, style).unwrap();
+        fs::write(
+            &harness,
+            [
+                BOX_HOST,
+                runs,
+                include_str!("../../../swift/ChromeBadge.swift"),
+                include_str!("SystemBackgroundProbe.swift"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
         let bin = temp.path().join(name);
-        compile_scene(&[&style, &reader, &harness], &bin, true, true);
+        compile_scene_with_defines(
+            &[
+                &path,
+                &wire,
+                &harness,
+                &root().join("apple/selection/GlyphInks.swift"),
+                &root().join("apple/selection/GlyphLayout.swift"),
+                &root().join("apple/accent/SystemBackground.swift"),
+            ],
+            &bin,
+            true,
+            true,
+            &["TIER2"],
+        );
         let run = Command::new(bin).output().unwrap();
         let error = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(run.status.success(), passes, "{name}: {error}");
+        assert_eq!(run.status.success(), name == "followed", "{name}: {error}");
+        if name == "ink" {
+            assert!(error.contains("stale run"), "{error}");
+        }
     }
 }

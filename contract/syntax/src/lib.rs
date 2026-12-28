@@ -90,7 +90,7 @@ pub use sequence::Sequence;
 pub use share::share_calls;
 pub use spans::VisitSpans;
 pub use test_steps::{
-    CallFailure, CallFailureKind, FetchFailure, SecretValue, StreamEvent, LAYOUT_MEASURES,
+    CallFailure, CallFailureKind, FetchFailure, SecretValue, SentFile, StreamEvent, LAYOUT_MEASURES,
 };
 pub use walk::{Binds, ChildLists, ChildListsMut, ScopedChildLists, ScopedChildListsMut, Walk};
 
@@ -291,6 +291,8 @@ pub const HOST_COMMANDS: &[&str] = &[
     "hidePopover",
     "togglePopover",
     "share",
+    // @ref LLP 1069.012 — `showFile(path, title=)`: the platform's viewer over the page.
+    "showFile",
     // @ref LLP 1069.010 D3 — export: the host copies an `app:/` file out.
     "saveFile",
     // @ref LLP 1069.010 D2 — the File System Access API's pickers.
@@ -302,6 +304,7 @@ pub const HOST_COMMANDS: &[&str] = &[
     "requestPermission",
     // @ref LLP 1070.000 — a virtualized list's row brought into view, by key.
     "scrollIntoView",
+    "flashScrollIndicators",
     // @ref LLP 1101.004 R3 — `Element.scrollBy(x, y)` by the scroller's
     // `id`, in pixels: a reader's `j` and `k`.
     "scrollBy",

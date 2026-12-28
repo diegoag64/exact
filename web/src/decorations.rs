@@ -5,16 +5,32 @@
 use crate::events::Template;
 use crate::plan::Plan;
 use crate::projection::{props, styles};
+use crate::routes::select_template;
 use exact_kernel_style::{style, PropId, StyleId, StyleTable, TextDecorationLine};
 use exact_plan_kernel_helpers::bridge;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 pub(crate) fn used(plan: &Plan) -> bool {
     crate::plan::has_prop(plan.view_bindings(), PropId::Decorations)
 }
 
-/// The highlight of each layer that a name of `table` paints, as a script reads them. The page
-/// gets the rule of each highlight.
+/// Whether a decoration of this `textarea` can change its letters. A highlight and a `textarea`
+/// cannot, so the styled editor draws the field.
+pub(crate) fn change_letters(plan: &Plan, site: usize) -> bool {
+    let fonts = [StyleId::FontStyle, StyleId::FontWeight];
+    let Some(table) = props::direct(plan, site, PropId::DecorationStyles) else {
+        return false;
+    };
+    let table: BTreeMap<String, Vec<(u32, Value)>> =
+        serde_json::from_str(table).unwrap_or_default();
+    (table.values().flatten()).any(|(id, _)| fonts.iter().any(|&font| font as u32 == *id))
+        && crate::projection::nodes::textarea(plan, &plan.node(exact_plan::NodesId(site as u32)))
+}
+
+/// The row's fields for the styles of `table`: the highlight of each layer that a name paints, and
+/// the fonts of each name. The page gets the rule of each highlight.
 pub(crate) fn paints(
     plan: &Plan,
     census: &mut crate::census::Census,
@@ -32,8 +48,10 @@ pub(crate) fn paints(
     );
     let _theme = style::theme::bind(&bridge::theme_table(plan));
     let table = StyleTable::decode(table).map_err(|e| format!("decorations: {e}"))?;
+    use styles::Printer::{Keyword, Number};
     let mut rules = plan.facts.part_rules.borrow_mut();
-    let mut out = String::from("{");
+    let mut out = String::from(",paints:{");
+    let mut fonts = String::new();
     for name in table.names() {
         let style = table.get(name).expect("a listed name");
         if style.text_shadow.shadow().is_some() {
@@ -72,11 +90,35 @@ pub(crate) fn paints(
                 layer(key, format!("text-decoration-line:{value}"));
             }
         }
-        out.push_str(&format!("{}:{{{layers}}},", crate::resource::quote(name)));
+        let name = crate::resource::quote(name);
+        out.push_str(&format!("{name}:{{{layers}}},"));
+        let mut font = String::new();
+        for (key, property, id, printer) in [
+            ('i', "font-style", StyleId::FontStyle, Keyword),
+            ('w', "font-weight", StyleId::FontWeight, Number),
+        ] {
+            if style.mask.has(id) {
+                let value = styles::value(style, id, printer, plan)?;
+                let rule = crate::resource::quote(&format!("{property}:{value};"));
+                font.push_str(&format!("{key}:{rule},"));
+            }
+        }
+        fonts.push_if(!font.is_empty(), &format!("{name}:{{{font}}},"));
     }
-    Ok(out + "}")
+    out.push('}');
+    if change_letters(plan, site) {
+        out.push_str(&format!(",fonts:{{{fonts}}}"));
+    }
+    Ok(out)
 }
 
 pub(crate) fn emit(plan: &Plan, js: &mut String) {
-    js.push_if(used(plan), include_str!("decorations.js"));
+    if used(plan) {
+        let script = select_template(
+            include_str!("decorations.js"),
+            "fonts",
+            plan.facts.replies.fonts,
+        );
+        js.push_str(&script.replace("/*layers*/", include_str!("decoration_layers.js")));
+    }
 }

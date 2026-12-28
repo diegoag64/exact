@@ -5,13 +5,14 @@ use crate::no_std_prelude::*;
 
 /// CSS Align 3 §5.1.1. The flow and its exclusions settle before a
 /// translation of the whole alignment subject. A block container's content
-/// alignment is safe whatever its overflow: content that overflows stays at
+/// alignment is safe unless it says `unsafe`: content that overflows stays at
 /// the start edge, in a scroll container as in a visible box (the WPT
 /// reference `css-align/blocks/align-content-block-overflow-000`), and the
 /// distributed values fall back to `safe center` (CSS Align 3 §4.3).
 #[derive(Clone, Default)]
 pub(super) struct Alignment {
     divisor: Option<i32>,
+    allows_overflow: bool,
     shift: U,
     child: usize,
     positioned: usize,
@@ -21,13 +22,15 @@ pub(super) struct Alignment {
 
 impl Alignment {
     pub(super) fn new(style: &BoxStyle) -> Self {
-        let divisor = match style.align_content {
+        let (align, allows_overflow) = style.align_content.split_unsafe();
+        let divisor = match align.split_safe().0 {
             AlignContent::End | AlignContent::FlexEnd => Some(1),
             AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => Some(2),
             _ => None,
         };
         Self {
             divisor,
+            allows_overflow,
             ..Default::default()
         }
     }
@@ -37,11 +40,14 @@ impl Alignment {
     }
 
     pub(super) fn begin(&mut self, free: U) -> bool {
-        self.shift = self
-            .divisor
-            .map_or(Z, |d| U::from_raw(free.max(Z).raw() / d));
+        let free = if SAFE_ALIGNMENT && self.allows_overflow {
+            free
+        } else {
+            free.max(Z)
+        };
+        self.shift = self.divisor.map_or(Z, |d| U::from_raw(free.raw() / d));
         // A growing item of a column reads from its layout whether its content fits.
-        debug_assert!(Z <= self.shift && self.shift <= free.max(Z));
+        debug_assert!(free.min(Z) <= self.shift && self.shift <= free.max(Z));
         self.shift != Z
     }
 

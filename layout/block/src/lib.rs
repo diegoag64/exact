@@ -197,7 +197,7 @@ pub(crate) enum QuestionTag {
     #[default]
     Layout,
     Measure,
-    Intrinsic,
+    Intrinsic(HeightKnown),
 }
 
 #[derive(Default)]
@@ -461,7 +461,9 @@ impl MeasuredBlockFrame {
     fn new(kind: &QuestionKind) -> Self {
         let mut frame = Self::default();
         (frame.kind, frame.space) = match kind {
-            QuestionKind::Intrinsic(i) => (QuestionTag::Intrinsic, i.constraint_space()),
+            QuestionKind::Intrinsic(i) => {
+                (QuestionTag::Intrinsic(i.height_known), i.constraint_space())
+            }
             QuestionKind::Layout(s) => (QuestionTag::Layout, *s),
             QuestionKind::Measure(s) => (QuestionTag::Measure, *s),
         };
@@ -491,7 +493,15 @@ impl MeasuredBlockFrame {
         }
     }
     fn intrinsic(&self) -> bool {
-        matches!(self.kind, QuestionTag::Intrinsic)
+        matches!(self.kind, QuestionTag::Intrinsic(_))
+    }
+    fn height_known(&self, ctx: &StepContext<'_>) -> HeightKnown {
+        match self.kind {
+            QuestionTag::Intrinsic(known) => {
+                known.inside(ctx.tree.style(ctx.node), ctx.tree.calc_table())
+            }
+            _ => HeightKnown::First,
+        }
     }
     fn origin(&self) -> LayoutPoint {
         self.space.bfc_offset.unwrap_or_default()
@@ -570,16 +580,19 @@ impl MeasuredBlockFrame {
         }
         if orthogonal {
             // CSS Writing Modes 4 §7.3.1. A definite height is the room for the lines, else the
-            // smaller of a maximum and the page's height. A maximum holds also while the block is
-            // measured without its bounds. Browsers take no percentage as a bound here.
+            // smallest of the block's own height, its maximum and the page's height. The first two
+            // hold also while its content is measured without them. Browsers take no percentage here.
             if basis[1].is_none() {
                 let mut space = self.space;
                 space.percent_basis = [None; 2];
                 let edges = self.metrics.edges[1];
+                let own = space.border_size(parent, 1, parent.size[1], edges, calc);
+                let own = own.ok().flatten();
                 let mut room = (writing.mode.is_vertical())
                     .then(|| ctx.tree.page_height(ctx.node))
                     .flatten();
                 if let Ok([min, max]) = space.border_limits(parent, 1, edges, calc) {
+                    let max = own.map_or(max, |own| own.min(max));
                     if max != U::MAX {
                         let limit = (max.max(min) - edges).max(Z);
                         room = Some(room.map_or(limit, |room| room.min(limit)));
@@ -646,12 +659,13 @@ impl MeasuredBlockFrame {
                 kind: QuestionKind::Measure(space),
             });
         }
-        Self::intrinsic_question(ctx, node, &space)
+        Self::intrinsic_question(ctx, node, &space, self.height_known(ctx))
     }
     fn intrinsic_question(
         ctx: &StepContext<'_>,
         node: NodeKey,
         space: &ConstraintSpace,
+        height_known: HeightKnown,
     ) -> FrameStep {
         FrameStep::Ask(Question {
             node,
@@ -660,7 +674,7 @@ impl MeasuredBlockFrame {
                 percent_basis: space
                     .normalize_for(ctx.tree.deps(node), ctx.tree.hints(node))
                     .percent_basis,
-                ..space.intrinsic_input(ctx.tree.epoch(node))
+                ..space.intrinsic_input(ctx.tree.epoch(node), height_known)
             }),
         })
     }
@@ -897,7 +911,7 @@ impl MeasuredBlockFrame {
                     || has_kw
                     || deferred_edges
                     || space.stretch_fit[0].is_some(),
-                ..space.intrinsic_input(ctx.tree.epoch(node))
+                ..space.intrinsic_input(ctx.tree.epoch(node), HeightKnown::First)
             }),
         })
     }

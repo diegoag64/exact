@@ -447,6 +447,13 @@ fn check_expr_reason_inner(
     None
 }
 
+/// Whether a page can open with another value of `gate` than the published one, because `gate` reads
+/// a resource, a stored state or a part of the address that the markup lacks.
+pub(crate) fn opens_otherwise(plan: &Plan, gate: exact_plan::Code) -> bool {
+    expr_may_change_post_boot(plan, gate, &persist_tainted_slots(plan), &BTreeSet::new())
+        || crate::url_inputs::opens_with(plan, gate)
+}
+
 /// Whether `gate` reads a `pending` flag. A page shows a read as pending until the app settles
 /// its gate, so the page cannot tell whether such a gate is closed.
 fn reads_pending(plan: &Plan, gate: exact_plan::Code) -> bool {

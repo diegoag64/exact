@@ -8,7 +8,7 @@ Start with one screen of your iOS or Android app. Describe its views, state and 
 
 - **Hosts.** Run `exact check ios` and `exact check android` on each screen as you write it. A control can pass on one and be refused on the other. See [Which control each host draws](controls.md#which-control-each-host-draws).
 - **Device features.** Look up each camera, notification or sign-in call in [Where packages run](../../@main/modules/PACKAGES.md#where-packages-run). Several standard packages declare operations that no native host runs yet.
-- **Stored records.** Android has no local collections, and iOS keeps them only for a signed-in account. See [Keep data on the device](data.md).
+- **Stored records.** Android and standalone iOS apps keep local collections. An iOS app can also keep separate rows for each account. See [Keep data on the device](data.md).
 
 After the list works, open a detail screen from a row and save one edit. That exercises navigation and writes before you move the rest of the app.
 

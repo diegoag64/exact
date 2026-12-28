@@ -204,6 +204,9 @@ pub struct Renderer {
     /// Reused by synchronization and frame sorts after their largest call.
     pub(crate) sort: exact_game_core::data::SortScratch,
     breaks: Vec<u32>,
+    /// The storage of the last frame a host gave back ([`Renderer::reuse`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) spare: exact_gpu_device::Frame,
     /// Advances at each sync that changed what every view shows, and at a rebuild.
     pub(crate) epoch: u64,
     pub(crate) state: PoseMap,
@@ -296,6 +299,8 @@ impl Renderer {
             last_sync: 0,
             sort: exact_game_core::data::SortScratch::new(),
             breaks: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            spare: exact_gpu_device::Frame::default(),
             epoch: 0,
             state: PoseMap::default(),
             moved_entities: Vec::new(),

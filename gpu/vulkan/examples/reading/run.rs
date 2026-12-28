@@ -583,14 +583,14 @@ fn counts(
             (n, n, n)
         );
         blocks::drain(d, serial);
-        let before = w.upload_encoders();
+        let before = w.upload_submissions();
         if frames > 0 {
             blocks::block(w, &work, frames, serial);
         }
-        let uploads = w.upload_encoders() - before;
+        let uploads = w.upload_submissions() - before;
         blocks::drain(w, serial);
         println!(
-            "{name} Vulkan {} buffers, wgpu {frames} commits and {uploads} upload encoders",
+            "{name} Vulkan {} buffers, wgpu {frames} commits and {uploads} submissions with uploads",
             c.command_buffers
         );
     }

@@ -88,23 +88,29 @@ impl Run {
         if d == 0 || self.done(end, mode, ahead) {
             return self;
         }
-        let end = end as u128;
-        let x0 = if ahead {
-            self.pos as u128
-        } else {
-            end - self.pos as u128
-        };
-        let s = d + if self.back { 2 * end - x0 } else { x0 };
+        let x0 = if ahead { self.pos } else { end - self.pos };
+        let s = d + u128::from(if self.back { 2 * end - x0 } else { x0 });
         let (x, back, crossed) = match mode {
-            Mode::Once => (s.min(end), false, s >= end),
-            Mode::Loop => ((s - 1) % end + 1, false, false),
-            Mode::PingPong => match (s - 1) % (2 * end) + 1 {
+            Mode::Once if s >= u128::from(end) => (end, false, true),
+            Mode::Once => (s as u64, false, false),
+            Mode::Loop => (lap(s, end), false, false),
+            Mode::PingPong => match lap(s, 2 * end) {
                 r if r <= end => (r, false, false),
                 r => (2 * end - r, true, false),
             },
         };
-        let pos = if ahead { x } else { end - x } as u64;
+        let pos = if ahead { x } else { end - x };
         Run { pos, back, crossed }
+    }
+}
+
+/// Travel past zero folded into `1..=lap`. A step seldom leaves its lap, so the
+/// division is by exception.
+fn lap(s: u128, lap: u64) -> u64 {
+    match u64::try_from(s) {
+        Ok(s) if s <= lap => s,
+        Ok(s) => (s - 1) % lap + 1,
+        Err(_) => ((s - 1) % u128::from(lap) + 1) as u64,
     }
 }
 
@@ -121,6 +127,9 @@ fn emit(
     reaches: bool,
 ) {
     let markers = clip.markers();
+    if markers.is_empty() {
+        return;
+    }
     let before = |at: u64, inclusive: bool| {
         markers.partition_point(|m| {
             let pos = (m.tick as u64) << 16;
@@ -273,7 +282,8 @@ impl Playing {
     /// # Panics
     /// When its phase is past its clip's length.
     pub fn step(&mut self, library: &Library, crossed: &mut Vec<u32>) -> Vec3 {
-        self.step_seeded(library, &mut |m| crossed.push(m), library.seed())
+        let clip = library.clip(self.clip);
+        self.step_seeded(clip, &mut |m| crossed.push(m), library.seed())
     }
 
     fn run(&self, clip: &Clip) -> Run {
@@ -288,13 +298,8 @@ impl Playing {
         }
     }
 
-    pub(crate) fn step_seeded(
-        &mut self,
-        library: &Library,
-        crossed: &mut dyn FnMut(u32),
-        seeded: Seeded,
-    ) -> Vec3 {
-        let clip = library.clip(self.clip);
+    /// [`Playing::step`] of a run of `clip`, which is its own.
+    fn step_seeded(&mut self, clip: &Clip, crossed: &mut dyn FnMut(u32), seeded: Seeded) -> Vec3 {
         let mut run = self.run(clip);
         let how = (self.rate >= 0, self.mode);
         let speed = self.rate.unsigned_abs() as u128;
@@ -365,6 +370,8 @@ pub fn advance_into(w: &World, out: &mut Vec<Crossed>) {
     let library = w.resource::<Library>();
     let seeded = library.seed();
     let start = out.len();
+    // Most worlds fade nothing, and then no entity is asked for its fade.
+    let fades = w.query::<&Fading>().iter().next().is_some();
     w.query::<&mut Playing>().for_each_entity(|e, mut playing| {
         let mut next = *playing;
         #[cfg(debug_assertions)]
@@ -376,14 +383,17 @@ pub fn advance_into(w: &World, out: &mut Vec<Crossed>) {
                 .unwrap_or(&next.phase);
         }
         let mut moved = Vec3::ZERO;
-        let fading = w.get::<Fading>(e).map(|f| *f).filter(|f| !f.done());
+        let fading = match fades {
+            true => w.get::<Fading>(e).map(|f| *f).filter(|f| !f.done()),
+            false => None,
+        };
         let mut weight = 1.0;
         if let Some(mut fade) = fading {
             let clip = fade.from.clip;
             let from = match seeded!(seeded, FadeFreezesFirst) {
                 true => Vec3::ZERO,
                 false => fade.from.step_seeded(
-                    &library,
+                    library.clip(clip),
                     &mut |marker| {
                         out.push(Crossed {
                             entity: e,
@@ -407,7 +417,8 @@ pub fn advance_into(w: &World, out: &mut Vec<Crossed>) {
                 marker,
             })
         };
-        moved += next.step_seeded(&library, crossed, seeded) * weight;
+        let run = library.clip(clip);
+        moved += next.step_seeded(run, crossed, seeded) * weight;
         #[cfg(debug_assertions)]
         if seeded!(seeded, PhaseOutside) {
             library.outside.borrow_mut().insert(e.index, next.phase);
@@ -417,9 +428,11 @@ pub fn advance_into(w: &World, out: &mut Vec<Crossed>) {
             let _ = &mut *playing;
         }
         playing.set_if_neq(next);
-        let rooted = |id| Some(library.clip(id)).filter(|c| c.root().is_some());
-        let rooted = rooted(clip).or_else(|| rooted(fading?.from.clip));
-        walk(w, e, rooted.map(Clip::name), moved);
+        let rooted = |c: &&Clip| c.root().is_some();
+        let from = || fading.map(|fade| library.clip(fade.from.clip));
+        if let Some(clip) = Some(run).filter(rooted).or_else(|| from().filter(rooted)) {
+            walk(w, e, Some(clip.name()), moved);
+        }
     });
     let runs = out.len() - start;
     blend::advance(w, &library, out);

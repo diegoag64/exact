@@ -1,6 +1,7 @@
 package android.content
 
 import android.app.KeyguardManager
+import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import java.util.concurrent.Executor
@@ -8,6 +9,7 @@ import java.util.concurrent.Executor
 open class Context {
     val keyguard = KeyguardManager()
     val biometrics = BiometricManager()
+    val packageManager = PackageManager()
     val prompts = mutableListOf<BiometricPrompt>()
     val mainExecutor = Executor { it.run() }
 

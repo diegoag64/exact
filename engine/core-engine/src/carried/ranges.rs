@@ -126,7 +126,19 @@ pub(in super::super) fn form_control_row(
     use exact_scene::{FormControl, Kind};
     match kind {
         Kind::Select if crate::native::search_control(properties.carried().as_deref()) => {
-            Some(FormControl::new(node, 1 << 8, 0., 0., 0., 0.))
+            let multiple = cfg!(any(not(exact_core_product), exact_search_tokens))
+                && properties.flag(PropId::Multiple as u16) == Some(true);
+            if multiple {
+                // The field presents the tokens. Its sibling is only their event target.
+                authored_state.0 |= exact_scene::state::HIDDEN;
+            }
+            let flags = (1 << 8) | (u32::from(multiple) << 5);
+            Some(FormControl::new(node, flags, 0., 0., 0., 0.))
+        }
+        #[cfg(any(not(exact_core_product), exact_search_tokens))]
+        Kind::Text if properties.flag(PropId::Checked as u16) == Some(true) => {
+            authored_state.0 |= exact_scene::state::CHECKED;
+            None
         }
         #[cfg(any(not(exact_core_product), exact_select_wheel))]
         Kind::Select if properties.flag(PropId::SelectWheel as u16) == Some(true) => {
@@ -140,6 +152,15 @@ pub(in super::super) fn form_control_row(
         {
             Some(FormControl::new(node, 1 << 9, 0., 0., 0., 0.))
         }
+        #[cfg(any(not(exact_core_product), exact_color_input))]
+        Kind::Color if crate::input::controls::color_alpha(properties) => Some(FormControl::new(
+            node,
+            FormControl::COLOR_ALPHA,
+            0.,
+            0.,
+            0.,
+            0.,
+        )),
         Kind::Checkbox | Kind::Switch => {
             let crate::forms::FormState::Toggle { checked, mixed } =
                 crate::forms::FormState::read(kind, properties)?
@@ -162,6 +183,12 @@ pub(in super::super) fn form_control_row(
             use crate::input::controls::{bounds_row, limit};
             let set = properties.carried()?;
             let bounds = bounds_row(node, kind, |id| limit(kind, set.as_ref(), id));
+            #[cfg(any(not(exact_core_product), exact_multiple_dates))]
+            if kind == Kind::Date && properties.flag(PropId::Multiple as u16) == Some(true) {
+                let mut row = bounds.unwrap_or_else(|| FormControl::new(node, 0, 0., 0., 0., 0.));
+                row.flags |= 1 << 6;
+                return Some(row);
+            }
             #[cfg(exact_suggestions)]
             if kind == Kind::Date
                 && matches!(set.get(PropId::ListOnly as u16), Some(Value::Bool(true)))

@@ -360,7 +360,7 @@ fn closing_a_covered_dialog_preserves_the_active_opening() {
     close("under")
   view:
     column:
-      button "Stack" press=stack
+      button "Stack" press=stack testId="ask"
       dialog id="under" aria-label="Under":
         button "Cancel" command="close" commandfor="under"
       dialog id="ask" aria-label="Confirm":

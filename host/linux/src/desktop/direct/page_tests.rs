@@ -401,6 +401,76 @@ fn seeded_a_pinned_heading_stays_over_the_rows_that_pass_it() {
 }
 
 #[test]
+fn a_fixed_box_and_its_children_do_not_extend_the_page() {
+    let source = r#"component App
+  view
+    column width="100%" height=3000
+      view position="fixed" top=4000 width=80 height=40
+        view width=80 height=40 background-color="red"
+"#;
+    let window = Window::open(source, ONE);
+    let page = &window.host.frame.controls[0];
+    assert_eq!(page.port.as_ref().unwrap().extent.1, 3000);
+}
+
+#[test]
+fn a_fixed_box_inherits_the_opacity_of_the_root() {
+    let source = r#"component App
+  view
+    column width="100%" height="100%" opacity=0.5
+      view width=40 height=40 background-color="red"
+      view position="fixed" right=0 bottom=0 width=40 height=40 background-color="red"
+"#;
+    let window = Window::open(source, ONE);
+    assert_eq!(window.pixel(300, 220), window.pixel(20, 20));
+}
+
+// The outer page is taller than the window, so it scrolls too.
+const FIXED: &str = r##"component App
+  state picked = -1
+  action pick(n: number)
+    picked = n
+  view
+    column width="100%"
+      scroll width="100%" height=200 opacity=0.5
+        column width="100%"
+          for n in range(40) key=n
+            button appearance="none" press=pick(n) width="100%" height=60 background-color="#00aa00"
+              text `Row ${n}`
+          view position="fixed" right=20 bottom=10 width=80 height=40 background-color="#aa0000"
+            button appearance="none" press=pick(100) width=40 height=40 background-color="#0000aa"
+              text "Add"
+      view width="100%" height=400 background-color="#eeeeee"
+      text (picked == 100 ? "Added" : `Picked ${picked}`)
+"##;
+
+#[test]
+fn seeded_a_fixed_button_stays_and_takes_its_press_while_the_rows_scroll() {
+    let mut window = Window::open(FIXED, ONE);
+    // The scroller is at half opacity, so its fixed box fades as one over the page.
+    let (blue, red) = (window.pixel(255, 225), window.pixel(290, 225));
+    assert_eq!((blue, red), (0x7777cc, 0xcc7777));
+    let has = |w: &Window, title: &str| w.host.frame.controls.iter().any(|c| c.title == title);
+    let seen = |w: &mut Window, by: (f32, f32)| {
+        w.host.scroll_by(10., by.0, Amount::Pixels(by.1));
+        w.paint();
+        (w.pixel(255, 225), w.pixel(290, 225))
+    };
+    assert_eq!(seen(&mut window, (100., 600.)), (blue, red));
+    window.click(255., 225.);
+    assert!(has(&window, "Added"));
+    // A press beside it reaches the row below it.
+    window.click(100., 185.);
+    assert!(has(&window, "Picked 13"));
+    // The page that it is written in scrolls below it too.
+    assert_eq!(seen(&mut window, (230., 300.)), (blue, red));
+    let page = window.host.frame.controls[0].target;
+    let over_button = window.host.scroll_by(255., 225., Amount::Pixels(-60.));
+    assert_eq!(over_button, Some(page));
+    assert_eq!(window.host.top(page), 240);
+}
+
+#[test]
 fn seeded_a_click_lands_on_what_the_page_showed_before_it_scrolled() {
     let mut window = Window::open(PINNED, ONE);
     window.host.scroll_by(10., 100., Amount::Pixels(60.));
@@ -702,5 +772,75 @@ fn a_run_paints_and_reports_its_box_in_each_line_with_its_symbol() {
         }
         let copied = window.host.copy_selection();
         assert_eq!(copied.as_deref(), Some("One two  three four five"));
+    }
+}
+
+#[test]
+fn an_action_scrolls_the_page_and_a_named_scroller() {
+    let source = r##"component App
+  action page
+    scrollBy(0, 60)
+  action named
+    scrollBy("inner", 0, 90000)
+  view
+    column width="100%" height="100%"
+      button appearance="none" press=page width="100%" height=40 background-color="#0000aa"
+        text "Page"
+      button appearance="none" press=named width="100%" height=40 background-color="#0000aa"
+        text "Named"
+      scroll document width="100%" height=120
+        scroll id="inner" width="100%" height=60 flex-shrink=0
+          view width="100%" height=100 background-color="#00aa00"
+        view width="100%" height=200 background-color="#aa0000"
+"##;
+    let mut window = Window::open(source, 1);
+    let tops = |window: &Window| {
+        let ports = window
+            .host
+            .frame
+            .controls
+            .iter()
+            .filter(|c| c.port.is_some());
+        ports.map(|c| window.host.top(c.target)).collect::<Vec<_>>()
+    };
+    assert_eq!(tops(&window), [0, 0]);
+    window.click(10., 20.);
+    assert_eq!(tops(&window), [60, 0]);
+    window.click(10., 60.);
+    assert_eq!(tops(&window), [60, 40]);
+    window.click(10., 20.);
+    window.click(10., 20.);
+    assert_eq!(tops(&window), [140, 40]);
+}
+
+#[test]
+fn scroll_by_ends_only_the_fling_of_its_own_scroller() {
+    let source = r##"component App
+  action named
+    scrollBy("lower", 0, 10)
+  view
+    column width="100%" height="100%"
+      button appearance="none" press=named width="100%" height=40 background-color="#0000aa"
+        text "Named"
+      scroll id="upper" width="100%" height=60
+        view width="100%" height=5000 background-color="#00aa00"
+      scroll id="lower" width="100%" height=60
+        view width="100%" height=5000 background-color="#aa0000"
+"##;
+    for (y, coasts) in [(60., true), (120., false)] {
+        let mut window = Window::open(source, 1);
+        for time in [0, 16, 32] {
+            window.host.drag(10., y, 20., time);
+        }
+        window.host.release(32);
+        assert!(window.host.fling.is_some());
+        // The pointer would end the fling itself, so press the button from the keyboard.
+        let controls = window.host.frame.controls.iter();
+        let mut buttons = controls.filter(|c| c.interactive() && c.port.is_none());
+        let button = buttons.next().unwrap().target;
+        window.host.activate(Hit::Control(button));
+        window.paint();
+        window.next();
+        assert_eq!(window.host.fling.is_some(), coasts);
     }
 }

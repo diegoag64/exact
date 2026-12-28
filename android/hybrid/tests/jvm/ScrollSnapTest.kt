@@ -155,6 +155,45 @@ internal fun testScrollSnap() {
     check(scene.snapTarget(rail, false, 100f) == 250f)
     area(4, 1, 150f)
     check(scene.snapTarget(rail, false, 260f) == 260f)
+
+    fun list(text: String, length: Int = text.length) {
+        val bytes = text.encodeToByteArray()
+        buf.clear()
+        buf.put(2).put(3)
+        repeat(4) { buf.putFloat(0f) }
+        buf.putInt(length).put(bytes)
+        buf.flip()
+        scene.readSnap(1, 32, buf)
+    }
+    rail.contentHeight = 20000f
+    area(1, 1, 100f)
+    fun fling(from: Float, projected: Float): Float {
+        rail.moveScroll(0f, from)
+        scene.beginSnap(rail, false, android.widget.OverScroller(null), 1f)
+        return scene.snapTarget(rail, false, projected, if (projected > from) 3000f else -3000f)
+    }
+    list("1 0 0 0 200 100")
+    check(fling(0f, 17240f) == 17200f)
+    check(fling(19880f, 2010f) == 2000f)
+    check(fling(0f, 20000f) == 19880f)
+    list("1 0 0 0 100 100 1 120 1 80 98 100")
+    check(fling(0f, 10110f) == 10120f)
+    check(fling(17200f, 10110f) == 10120f)
+    list("1 1 0 0 200 100")
+    check(fling(0f, 17240f) == 100f)
+    check(fling(17200f, 2010f) == 17100f)
+    list("1 0 10 0 200 100")
+    check(fling(0f, 17240f) == 17210f)
+    list("2 1 0 620 200 100")
+    check(fling(2000f, 17240f) == 2100f)
+    list("1 1 0 620 200 100")
+    check(fling(17200f, 2010f) == 17100f)
+    for (bad in listOf("1 0 0", "1 0 0 0 1", "1 0 0 0 1 NaN", "1 0 0 0 x 100")) {
+        check(runCatching { list(bad) }.exceptionOrNull() is IllegalStateException)
+    }
+    for (length in listOf(-1, 10)) {
+        check(runCatching { list("", length) }.exceptionOrNull() is IllegalStateException)
+    }
 }
 
 internal fun testSnapStays() {

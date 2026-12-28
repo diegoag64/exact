@@ -26,17 +26,38 @@ extension TextInputView {
       if let window = self.window as? KeyWindow, window.editing === self { window.editing = nil }
     #endif
   }
+  @inline(__always) private func queryStart<T>(_ field: T) -> UITextPosition? { nil }
+  var textInputStart: UITextPosition { queryStart(self as UIView) ?? beginningOfDocument }
+
   var textInputSelection: NSRange? {
     guard let range = selectedTextRange else { return nil }
+    if let origin = queryStart(self as UIView) {
+      let start = max(0, offset(from: origin, to: range.start))
+      return NSRange(start..<max(start, offset(from: origin, to: range.end)))
+    }
     return NSRange(
       location: offset(from: beginningOfDocument, to: range.start),
       length: offset(from: range.start, to: range.end))
   }
   func textInputRange(_ range: NSRange) -> UITextRange? {
-    guard let start = position(from: beginningOfDocument, offset: range.location),
+    guard let start = position(from: textInputStart, offset: range.location),
       let end = position(from: start, offset: range.length)
     else { return nil }
     return textRange(from: start, to: end)
+  }
+  /// Puts back the selection that a write by the app moved to the end. An edge keeps its distance
+  /// from the end if the text after it stayed, and otherwise from the start.
+  fileprivate func restoreSelection(_ range: NSRange?, in old: String) {
+    guard isFirstResponder, let range else { return }
+    let (old, new) = (Array(old.utf16), Array(textInputText.utf16))
+    func place(_ offset: Int) -> Int {
+      let after = old.dropFirst(offset)
+      let stayed = new.suffix(after.count).elementsEqual(after)
+      return stayed ? new.count - after.count : min(offset, new.count)
+    }
+    let start = place(range.location)
+    let kept = NSRange(start..<max(start, place(NSMaxRange(range))))
+    if kept != textInputSelection { selectedTextRange = textInputRange(kept) }
   }
 }
 extension Snapshot {
@@ -134,6 +155,7 @@ extension SessionView {
     _ input: T, _ head: Int, _ tail: Int, _ events: UInt32
   ) -> Bool { false }
   @inline(__always) func forgetMarkedRange<T>(_ input: T) {}
+  @inline(__always) func repaintLine<T>(_ input: T) {}
   @inline(__always) func retireDecorations<T>(_ input: T) {}
   @inline(__always) func observeMarkedRange<T>(_ input: T, beforeWrite: String? = nil) {}
   @inline(__always) func sendMarkedInput<T>(_ id: T, _ text: String, _ capture: FieldCapture)
@@ -149,6 +171,7 @@ extension SessionView {
   @inline(__always) func applyTextInputDirection<T>(_ id: T, _ input: TextInputView) {}
 }
 @inline(__always) private func selectionObserver<T>(_ input: T) -> TextAreaSelections? { nil }
+@inline(__always) private func postEditSelection<T>(_: T) {}
 extension SessionView: UITextFieldDelegate {
   #if CANVAS_FIELD_EVENTS || FIELD_KEYS || ((FIELD_CHANGE || FIELD_POLICY) && CAPTURED_SHOWN) || (SCROLL && VIEWPORT)
     func textFieldDidBeginEditing(_ field: UITextField) {
@@ -293,6 +316,7 @@ extension SessionView: UITextFieldDelegate {
     retireDecorations(input)
     if let field = input as? UITextField {
       retireSuggestions(self, field)
+      retireSearchTokens(field)
       clearUnpostedFieldCapture(field)
     }
     (fieldValues[id], dirtyFields[id], composingFields[id]) = (nil, nil, nil)
@@ -320,13 +344,15 @@ extension SessionView: UITextFieldDelegate {
     worked("field-write", id)
     forgetFieldLength(input)
     if !equivalent, fieldCompletion(input, .cancel) { clearTextInputChange(id) }
+    let before = input.textInputSelection
     if let field = input as? UITextField, field.isFirstResponder, field.delegate === self,
       listensToFieldEdits(),
-      let range = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
+      let range = field.textRange(from: field.textInputStart, to: field.endOfDocument)
     {
       // Assigning text can drop pending keys. Suppress the live replacement's echo.
       field.removeTarget(self, action: #selector(edit(_:)), for: .editingChanged)
       field.replace(range, withText: value)
+      field.restoreSelection(before, in: live)
       field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
       // Clearing the selection to reveal a wider reply can send pending keys to the start.
       let canvas = field.textInputView
@@ -339,10 +365,11 @@ extension SessionView: UITextFieldDelegate {
         }
       }
     } else {
-      let observer = selectionObserver(input)
-      let before = observer == nil ? nil : input.textInputSelection
       input.textInputText = value
-      if let observer, before != input.textInputSelection { observer.observe(input) }
+      input.restoreSelection(before, in: live)
+      if let observer = selectionObserver(input), before != input.textInputSelection {
+        observer.observe(input)
+      }
     }
     editorChanged(input)
     if let field = input as? UITextField { clearUnpostedFieldCapture(field) }
@@ -410,9 +437,10 @@ extension SessionView: UITextFieldDelegate {
       }
       if textInputChangeDraftPending(id) && !fieldCompletion(field, .maySettleInput) { continue }
       dirtyFields[id] = nil
-      if let field = field as? UITextField { settleFieldDelivery(id, field) }
+      settleFieldDelivery(id, field)
       guard let value = fieldValues[id] else { continue }
       writeTextInput(id, field, value, from: edit.text, source: edit.source)
+      repaintLine(field)
     }
   }
   func textFieldDidChangeSelection(_ field: UITextField) {
@@ -550,6 +578,7 @@ extension SessionView: UITextFieldDelegate {
     if !marked || fieldValues[id] != nil { dirtyFields[id] = (delivered, .input) }
     guard allowed else { return settleFields() }
     recordTextInputSink(target)
+    postEditSelection(input)
     if marked && sendMarkedInput(id, delivered, capture) { return }
     deliverFieldInput(session, target, delivered, capture)
   }
@@ -581,4 +610,5 @@ extension SessionView: UITextFieldDelegate {
 
 @inline(__always) private func watchSuggestions<T>(_: T, _: UITextField) {}
 
+@inline(__always) private func retireSearchTokens<T>(_: T) {}
 @inline(__always) private func retireSuggestions<T>(_: T, _: UITextField) {}

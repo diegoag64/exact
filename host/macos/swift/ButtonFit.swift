@@ -1,7 +1,7 @@
 import AppKit
 
 /// AppKit shrinks no title. This cell draws one that is too wide at the largest size that fits.
-private final class MacFitCell: MacTitleCell {
+private final class MacFitCell: MacShapedCell {
   /// The smallest share of its font size that the title shrinks to, or 0 for a title that keeps it.
   var scale: CGFloat = 0
 

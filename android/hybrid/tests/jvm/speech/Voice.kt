@@ -13,6 +13,8 @@ abstract class UtteranceProgressListener {
     abstract fun onStop(id: String, interrupted: Boolean)
 }
 
+class Voice(val name: String, val locale: Locale, val isNetworkConnectionRequired: Boolean)
+
 class TextToSpeech(context: Context, val ready: (Int) -> Unit) {
     companion object {
         const val SUCCESS = 0
@@ -29,6 +31,13 @@ class TextToSpeech(context: Context, val ready: (Int) -> Unit) {
         current = this
     }
     lateinit var listener: UtteranceProgressListener
+    val defaultVoice = Voice("tea", Locale.JAPAN, false)
+    var voices = setOf(defaultVoice)
+    var selected: Voice? = null
+    fun setVoice(value: Voice): Int {
+        selected = value
+        return SUCCESS
+    }
     var closed = false
     var mode = QUEUE_FLUSH
     var id = ""

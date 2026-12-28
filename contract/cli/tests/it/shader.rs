@@ -36,16 +36,18 @@ fn canvas(args: &str) -> String {
 }
 
 #[test]
-fn a_shader_canvas_is_named_by_its_id_and_drawn_on_the_web_only() {
+fn a_shader_canvas_is_named_by_its_id_and_drawn_on_the_web_and_android_only() {
     let app = App::new("shader-name");
     let plan = app
         .compile(&canvas(", renderScale=0.5, maxFps=30, playbackRate=rate"))
         .unwrap();
     assert_eq!(plan.str(plan.surfaces[0].name), "@exact/shader:fog");
     let file = app.0.join("app.plan");
-    contract::check_plan_target(&plan, "web", None, &file).unwrap();
-    contract::preflight(&app.0, Some("web")).unwrap();
-    for target in ["ios", "macos", "android", "linux", "windows", "tvos"] {
+    for target in ["web", "android"] {
+        contract::check_plan_target(&plan, target, None, &file).unwrap();
+        contract::preflight(&app.0, Some(target)).unwrap();
+    }
+    for target in ["ios", "macos", "linux", "windows", "tvos"] {
         let saved = contract::check_plan_target(&plan, target, None, &file).unwrap_err();
         assert!(saved[0].message.contains("`shader`"), "{saved:?}");
         let errors = contract::preflight(&app.0, Some(target)).unwrap_err();
@@ -59,7 +61,20 @@ fn a_shader_canvas_is_named_by_its_id_and_drawn_on_the_web_only() {
 }
 
 #[test]
+fn each_shader_canvas_has_a_name_of_its_own() {
+    let app = App::new("shader-names");
+    let plain = canvas("").replace(" id=\"fog\"", "");
+    let plan = app
+        .compile(&[canvas(""), plain.clone(), plain].join("\n"))
+        .unwrap();
+    let names: Vec<_> = plan.surfaces.iter().map(|s| plan.str(s.name)).collect();
+    let expected = ["fog", "shader", "shader 2"].map(|id| format!("@exact/shader:{id}"));
+    assert_eq!(names, expected);
+}
+
+#[test]
 fn a_shaders_own_arguments_are_checked_where_they_are_written() {
+    const NO_COLOUR: &str = "surface \"@exact/shader:fog\" takes no color(…)";
     let app = App::new("shader-arguments");
     for (args, expected) in [
         (
@@ -101,6 +116,11 @@ fn a_shaders_own_arguments_are_checked_where_they_are_written() {
             "more than one shader canvas",
         ),
         (canvas("").replace("wgsl(", "wgsl(1, "), "named arguments"),
+        (canvas(", tint=color(\"red\")"), NO_COLOUR),
+        (
+            canvas("").replace("\"assets/fog.wgsl\"", "color(\"red\")"),
+            NO_COLOUR,
+        ),
     ] {
         let errors = app.compile(&view).unwrap_err();
         assert!(

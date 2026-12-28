@@ -249,3 +249,71 @@ component App
         "a forward move must open the page at its bound offsets"
     );
 }
+
+/// Calls that share a body give one node several boxes. The session has to tell them apart, and
+/// leave out the box of a closed dialog, as it does when each call has a node of its own.
+#[test]
+fn a_session_counts_the_boxes_of_a_shared_body() {
+    let feed = |name: &str| {
+        format!(
+            "component {name}(id: string):\n  view:\n    list testId=id height=90:\n      text id\n"
+        )
+    };
+    let session = |calls: &str, bodies: &str, shared: usize| {
+        let source = format!(
+            r#"routes nav:
+  home "/"
+component App:
+  view:
+    column navigationKey=`${{top(nav).id}}`:
+{calls}{bodies}"#
+        );
+        let compiled = contract::compile(&source).unwrap();
+        assert_eq!(compiled.component_uses.len(), shared, "{source}");
+        let plan = plan::Plan::new(&compiled);
+        let kinds = route_scroll::scroll_kinds(&plan);
+        route_scroll::scroll_session(&plan, &kinds, false, true, false, false, (false, false))
+            .unwrap()
+    };
+    let beside = "      One(id=\"a\")\n      Two(id=\"b\")\n";
+    let dialog =
+        "      One(id=\"a\")\n      dialog id=\"d\" aria-label=\"D\":\n        Two(id=\"b\")\n";
+    let rows = "      for id in [\"a\", \"b\"] key=id:\n        One(id=id)\n      column:\n        Two(id=\"c\")\n";
+    for (calls, overlay, repeated) in [
+        (beside, false, false),
+        (dialog, true, false),
+        (rows, false, true),
+    ] {
+        let apart = session(calls, &(feed("One") + &feed("Two")), 0);
+        let one = calls.replace("Two(", "One(");
+        for session in [session(&one, &feed("One"), 2), apart] {
+            assert!(session.contains("movedPanes"), "{calls}");
+            assert_eq!(
+                session.contains("closest('dialog,[popover]')"),
+                overlay,
+                "{calls}"
+            );
+            assert_eq!(
+                session.contains("index=saved&&new Map()"),
+                repeated,
+                "{calls}"
+            );
+        }
+    }
+    // Each `Shell` draws the children of its own call, so this page has one list.
+    let shell = "component Shell:\n  slot\n  view:\n    column padding=4:\n      children\n";
+    let children = "      Shell():\n        list height=90:\n          text \"a\"\n      Shell():\n        text \"b\"\n";
+    assert!(!session(children, shell, 2).contains("movedPanes"));
+    // A `Shell` that draws its children in a `for` gives the one node of the list several boxes.
+    let rows = "component Shell:\n  slot\n  view:\n    column padding=4:\n      for i in range(2) key=i:\n        children\n";
+    let dialog = children.replace("\n      ", "\n        ").replacen(
+        "      Shell",
+        "      dialog id=\"d\" aria-label=\"D\":\n        Shell",
+        1,
+    );
+    for calls in [children, dialog.as_str()] {
+        let session = session(calls, rows, 2);
+        assert!(session.contains("movedPanes"), "{calls}");
+        assert!(session.contains("index=saved&&new Map()"), "{calls}");
+    }
+}

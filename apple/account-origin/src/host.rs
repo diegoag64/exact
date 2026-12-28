@@ -467,9 +467,11 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> AccountO
             // The carrier only takes the request: the door holds the store's lease while it
             // does, and nothing waits for the answer here.
             let owed = inbox.clone();
+            let picture = work.picture().cloned();
             let sent = door.dispatch(&work, move |out| {
                 owed.owe();
                 let request = crate::Request {
+                    picture,
                     id,
                     method: out.method.into(),
                     url: out.url.into(),

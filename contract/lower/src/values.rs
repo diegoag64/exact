@@ -130,6 +130,13 @@ fn spacing_tree(e: &Expr) -> bool {
 pub(crate) fn numeric_literal(e: &Expr) -> Option<f64> {
     e.numeric_literal()
 }
+/// Whether each number that is written lies from 0 to 1. A computed one is checked when it arrives.
+fn share(e: &Expr) -> bool {
+    match e {
+        Expr::Ternary(_, yes, no, _) => share(yes) && share(no),
+        _ => numeric_literal(e).is_none_or(|n| (0.0..=1.0).contains(&n)),
+    }
+}
 fn whole_i64(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0 && n >= i64::MIN as f64 && n < -(i64::MIN as f64)
 }
@@ -782,10 +789,6 @@ fn style_value(
                     format!("`{}=\"{v}\"`: {why}", a.name),
                     span,
                 );
-            }
-            // @ref LLP 1001 §6: CSS's `text-wrap-style` keywords the hosts lack.
-            if rows.contains(&StyleId::TextWrapStyle) && matches!(v.trim(), "pretty" | "stable") {
-                return err("lower-attr-value", format!("`{}=\"{v}\"`: exact3 implements `auto` and `balance`; Chrome's `pretty` and `stable` line breakers are not implemented on the native hosts. Use `auto` for ordinary wrapping", a.name), span);
             }
             // @ref LLP 1019 D12: WebKit's keywords no native host draws.
             if rows.contains(&StyleId::FontSmoothing)

@@ -1,4 +1,5 @@
-//! Opt-in Web Storage persistence for root `state ... persist` slots (`LLP 1116` D5).
+//! Opt-in Web Storage persistence for root `state ... persist` slots (`LLP 1116` D5) and,
+//! in the storage of one tab, `state ... restore` slots (`LLP 1172.009` E8).
 //!
 //! Emits zero bytes on plans with no `slot.persist` (`P9`), decodes stored values fail-closed
 //! against each slot's declared type (falling back to the slot initializer on
@@ -6,12 +7,28 @@
 use crate::resource::quote;
 use crate::{census::Census, plan::Plan};
 use exact_kernel_style::PropId;
-use exact_plan::{TypeKind, TypesId};
+use exact_plan::{bytecode::Instruction, Opcode, StrId, TypeKind, TypesId};
+use std::collections::BTreeSet;
 
 #[path = "web_settings.rs"]
 mod settings;
 pub use settings::TestSettings;
-pub(crate) use settings::{key, runtime, Settings};
+pub(crate) use settings::{key, runtime, window_slots, Settings};
+
+/// The names of the root `state ... restore` slots of an authored plan.
+pub(crate) fn restored(plan: &exact_plan::Plan) -> BTreeSet<String> {
+    let rows = plan.restoration_state.iter();
+    rows.map(|row| plan.str(plan.slot(row.slot).name).to_owned())
+        .collect()
+}
+
+/// A page starts a `restore` slot as it does a `persist` one, so what holds for the first value
+/// of one holds for the other. Only the storage differs, which [`restored`] tells.
+pub(crate) fn lower(plan: &mut exact_plan::Plan) {
+    for row in std::mem::take(&mut plan.restoration_state).iter() {
+        plan.slots[row.slot.0 as usize].persist = true;
+    }
+}
 
 /// Root persisted slot `(reached_index, plan_slot_id)` pairs eligible for Web Storage.
 pub(crate) fn eligible_slots(plan: &Plan, census: &Census, reached: &[u32]) -> Vec<(usize, u32)> {
@@ -27,6 +44,36 @@ pub(crate) fn eligible_slots(plan: &Plan, census: &Census, reached: &[u32]) -> V
 
 fn standalone(plan: &Plan, census: &Census) -> bool {
     census.embed.is_none() && census.fragment.is_none() && plan.facts.cold_region.is_none()
+}
+
+/// The assignments that give each `restore` slot its declared value again.
+pub(crate) fn declared_values(plan: &Plan, census: &Census) -> String {
+    let rows = eligible_slots(plan, census, &crate::resource::slots(plan));
+    let mut code = String::new();
+    for (row, (index, id)) in rows.into_iter().enumerate() {
+        if census
+            .restored
+            .contains(plan.str(plan.slots[id as usize].name))
+        {
+            code += &format!("s{index}=PERSIST_SLOTS[{row}].initial;");
+        }
+    }
+    code
+}
+
+/// The script that removes every `restore` state from the storage of the tab.
+pub(crate) fn drop_restored(census: &Census) -> Option<String> {
+    let id = census.app_id.as_deref();
+    let keys = census.restored.iter().map(|name| quote(&key(id, name)));
+    let drop: String = keys
+        .map(|key| format!("sessionStorage.removeItem({key});"))
+        .collect();
+    (!drop.is_empty()).then(|| format!("try{{{drop}}}catch{{}}\n"))
+}
+
+/// `script` with the [`drop_restored`] of its app.
+pub(crate) fn with_drop(script: &str, drop: Option<&str>) -> String {
+    script.replace("/*app.restored*/\n", drop.unwrap_or_default())
 }
 
 /// Whether the page that `census` describes keeps the slot `id`.
@@ -108,6 +155,21 @@ pub(crate) fn wrap_init(persisted: &[(usize, u32)], reached_i: usize, init: Stri
     } else {
         init
     }
+}
+
+/// The value that a `forget` stores, which also takes the slot's key away. `after` are the
+/// instructions behind the store.
+pub(crate) fn forget(plan: &Plan, after: &[Instruction], slot: usize, value: String) -> String {
+    match after {
+        [name, command, ..] if name.op == Opcode::Str && forgets(plan, command) => {
+            format!("persistForget({slot},{value})")
+        }
+        _ => value,
+    }
+}
+
+pub(crate) fn forgets(plan: &Plan, op: &Instruction) -> bool {
+    op.op == Opcode::Command && plan.str(StrId(op.args[0] as u32)) == exact_plan::FORGET
 }
 
 /// Save persisted slots at the outer commit marker. A nested blur can still roll back

@@ -36,6 +36,18 @@ pub(super) fn read(plan: &Plan, index: usize, text: &str, read: Read) -> Option<
     }
 }
 
+/// The design's accent as the kernel reads it now. None where no dial changes it. The kernel's
+/// table leaves the accent out, so the read is recorded here.
+pub(super) fn accent(plan: &Plan) -> Option<String> {
+    let mut rows = plan.theme.iter();
+    let index = rows.position(|row| plan.str(row.role).eq_ignore_ascii_case("AccentColor"))?;
+    let row = &plan.theme[index];
+    let (tuple, how) = theme_batch::now(plan);
+    let text = read(plan, index, modes::slice(plan, row, tuple), how)?;
+    exact_kernel_style::style::theme::note(plan.str(row.name));
+    Some(text)
+}
+
 /// The 24 bits of the red, green and blue hold the token's row, the side and the set. The
 /// syntax is a modern one, as that of the formula is, and the alpha is the formula's, which no
 /// dial changes.
@@ -105,6 +117,7 @@ fn ramps(
     let mut ramps = Vec::new();
     let layers = first.layers().iter().zip(second.layers()).rev();
     for (layer, (first, second)) in layers.enumerate() {
+        let [first, second] = [first.spaced(), second.spaced()];
         for dark in [false, true] {
             let Some(((how, ours), (_, theirs))) = first.mixed(dark).zip(second.mixed(dark)) else {
                 continue;

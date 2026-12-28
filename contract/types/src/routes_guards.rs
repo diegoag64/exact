@@ -124,7 +124,7 @@ pub(crate) fn check_route_guards(file: &File, scope: &Scope, types: &Types, sink
                     || !res.args.is_empty()
                 {
                     sink.errors.push(TypeError::new("route-guard-resource-shape", format!(
-                            "guard on route `{}` reads resource `{rname}`, which must be an ungated, zero-argument root resource without `for` or `pages`",
+                            "guard on route `{}` reads resource `{rname}`, which must be an ungated, zero-argument root resource without `for` or `pages`: guard on a state instead, and set it when the answer arrives",
                             row.name
                         ), guard.span));
                 }
@@ -175,11 +175,11 @@ pub(crate) fn check_link_attrs(file: &File, scope: &Scope, types: &Types, sink: 
                         "`link` cannot combine `target=` and `window=`".into(),
                         win.span,
                     ));
-                } else if !matches!(&win.value, Expr::Str(s, _) if matches!(s.as_str(), "auto" | "reuse" | "new"))
+                } else if !matches!(&win.value, Expr::Str(s, _) if matches!(s.as_str(), "auto" | "reuse" | "new" | "tab" | "separate"))
                 {
                     sink.errors.push(TypeError::new(
                         "type-link-window",
-                        "`window=` on `link` must be \"auto\", \"reuse\", or \"new\"".into(),
+                        "`window=` on `link` must be \"auto\", \"reuse\", \"new\", \"tab\", or \"separate\"".into(),
                         win.span,
                     ));
                 }

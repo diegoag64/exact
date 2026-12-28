@@ -64,13 +64,14 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     weak var owner: SceneBoxView?
     var target: (node: UInt32, generation: UInt32)
 
-    init(_ box: SceneBoxView, _ node: ExactSceneNode) {
+    init(_ box: SceneBoxView?, _ node: ExactSceneNode) {
       owner = box
       target = (node.node, node.generation)
     }
   }
 
   fileprivate final class Contact: Listener {
+    weak var slider: NSView?
     var observers: [Listener] = []
     var button: Listener?
     var nativeLink = false
@@ -85,9 +86,9 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     var velocity: NSPoint = .zero
     private var lastMotion: TimeInterval
 
-    @MainActor init(_ box: SceneBoxView, _ node: ExactSceneNode, _ event: NSEvent) {
+    @MainActor init(_ box: SceneBoxView?, _ node: ExactSceneNode, _ event: NSEvent) {
       last = event
-      touch = box.pointerTarget.touch
+      touch = box?.pointerTarget.touch ?? 0
       delivered = event.locationInWindow
       lastMotion = event.timestamp
       super.init(box, node)
@@ -226,6 +227,13 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     _ movement: MacMovement
   ) {
     guard let box = live(c, host) else { return }
+    post(host, c, box, kind, event, movement)
+  }
+
+  private func post(
+    _ host: SessionView, _ c: Listener, _ box: NSView, _ kind: SceneNativeEvent,
+    _ event: NSEvent, _ movement: MacMovement
+  ) {
     let offset = box.convert(event.locationInWindow, from: nil)
     let point = host.pointerRoot.convert(event.locationInWindow, from: nil)
     let pressed = kind != .pointerup && kind != .pointercancel && event.type != .mouseMoved
@@ -321,8 +329,68 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     }
   }
 
+  // NSSlider consumes the drag and release inside mouseDown. Keep the contact here so
+  // losing the key window or opening a sheet can still end it during that loop.
+  func sliderMoved(_ host: SessionView, _ slider: NSView) -> Bool {
+    guard let c = held, c.slider === slider else { return false }
+    guard let event = NSApp.currentEvent, event.type == .leftMouseDragged, c.last !== event
+    else { return true }
+    c.record(event)
+    let movement = c.movement
+    reach(host, c, event)
+    if let row: ExactScenePointerTarget = host.snapshot?.row(c.target.node, .pointertarget),
+      row.motion != 0
+    {
+      post(host, c, slider, .pointermove, event, movement)
+    }
+    return held === c
+  }
+
+  func trackSlider(
+    _ host: SessionView, _ view: NSView, _ id: UInt32, _ event: NSEvent, _ track: (Bool) -> Void
+  ) -> Bool {
+    guard let generation = host.snapshot?.node(id)?.generation else { return false }
+    if held != nil || pending != nil { end(host) }
+    leaveHover()
+    host.flushPendingFocusOut()
+    guard held == nil, host.views[id] === view, macFormControlNodeId(view) == id,
+      let scene = host.snapshot, let node = scene.node(id), node.generation == generation,
+      node.flags & SceneFlag.disabled == 0, !scene.inert(id), !view.isHiddenOrHasHiddenAncestor
+    else { return false }
+    guard let row: ExactScenePointerTarget = scene.row(id, .pointertarget),
+      row.down != 0 || row.up & 1 != 0 || row.motion != 0
+    else {
+      track(false)
+      return true
+    }
+    let c = Contact(nil, node, event)
+    sessionView = host
+    c.slider = view
+    held = c
+    reach(host, c, event)
+    if row.down != 0 { post(host, c, view, .pointerdown, event, c.movement) }
+    guard held === c else { return false }
+    track(true)
+    guard held === c else { return false }
+    let up = NSApp.currentEvent
+    return end(host, release: up?.type == .leftMouseUp ? up : c.last)
+  }
+
   func revalidate(_ host: SessionView) {
     guard let c = held ?? pending else { return }
+    if let slider = c.slider {
+      let (id, generation) = c.target
+      guard host.views[id] === slider, macFormControlNodeId(slider) == id,
+        let scene = host.snapshot,
+        let node = scene.node(id), node.generation == generation
+      else { return cancel() }
+      if scene.inert(id) || node.flags & SceneFlag.disabled != 0
+        || slider.isHiddenOrHasHiddenAncestor
+      {
+        end(host)
+      }
+      return
+    }
     guard let box = live(c, host) else { return cancel() }
     guard c === held, c.touch & 4 != 0, box.pointerTarget.touch & 4 == 0 else { return }
     // A pointer listener can still own this contact. A pan needs a new down.
@@ -332,6 +400,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   }
 
   func cancel() {
+    if held?.slider != nil, let host = sessionView { end(host) }
     wheelInput.cancel()
     frame?.invalidate()
     frame = nil
@@ -345,6 +414,20 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     if release == nil { wheelInput.cancel() }
     guard let c = held ?? pending, !c.ending else { return false }
     c.ending = true
+    if let slider = c.slider {
+      held = nil
+      let (id, generation) = c.target
+      guard host.views[id] === slider, macFormControlNodeId(slider) == id,
+        let scene = host.snapshot,
+        scene.node(id)?.generation == generation
+      else { return false }
+      if let row: ExactScenePointerTarget = scene.row(id, .pointertarget), row.up & 1 != 0 {
+        post(
+          host, c, slider, release == nil ? .pointercancel : .pointerup, release ?? c.last,
+          c.movement)
+      }
+      return release != nil
+    }
     if pending != nil { step() }
     guard held === c else { return false }
     if let release { c.record(release) } else { c.velocity = .zero }
@@ -385,7 +468,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     }
     switch event.type {
     case .scrollWheel: return wheelInput.route(host, event, sender ?? host.window)
-    case .keyDown: return key(event, activeWindow)
+    case .keyDown, .flagsChanged: return key(event, activeWindow)
     case .leftMouseDown:
       guard activeWindow() != nil else { return false }
       if pending != nil || held != nil { end(host) }

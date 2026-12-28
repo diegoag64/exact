@@ -3,6 +3,7 @@ use crate::replay::Reached;
 use crate::walk::{Input, Walk};
 use crate::{Options, Seed};
 use exact_session_verify_api::{Claim, Counterexample, Evidence, Fact, Validation, Walked};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// A declared route: its name, the URL that opens it from launch, and its number in the
@@ -11,7 +12,12 @@ pub struct Route {
     pub name: String,
     pub url: String,
     pub number: u32,
+    /// A guard sends the person here from another route.
+    pub guard: bool,
 }
+
+/// The declared routes, and for each route that a passing test reached, the test's name.
+type Routes<'a> = (&'a [Route], &'a BTreeMap<String, &'a str>);
 
 /// The value each route parameter takes: the walk does not vary data.
 pub const PARAMETER: &str = "1";
@@ -35,7 +41,7 @@ const RUNNER: &str =
 
 pub fn claims(
     walk: &Walk,
-    routes: &[Route],
+    routes: Routes,
     replay: Replay,
     options: &Options,
     outcomes: [Claim; 3],
@@ -244,17 +250,34 @@ fn controls(walk: &Walk, refute: &Refute) -> Claim {
     refute.claim(Fact::Controls, at, detail, assumes)
 }
 
-fn reachability(walk: &Walk, routes: &[Route], refute: &Refute) -> Claim {
+fn reachability(walk: &Walk, (routes, tested): Routes, refute: &Refute) -> Claim {
     let assumes = vec![
         format!("each route parameter takes the value `{PARAMETER}`"),
         "the scene's entry at a state's URL names the route on top of the selected stack".into(),
         RUNNER.into(),
     ];
     let reached = |r: &Route| walk.states.iter().find(|s| s.observed.route == Some(r.number));
-    let unreached: Vec<&Route> = routes.iter().filter(|r| reached(r).is_none()).collect();
-    let Some(first) = unreached.first() else {
+    let unreached = routes.iter().filter(|r| reached(r).is_none());
+    let (by_test, unreached): (Vec<&Route>, Vec<&Route>) =
+        unreached.partition(|r| tested.contains_key(&r.name));
+    let landed = |r: &Route| walk.states.iter().find(|s| s.path == [Input::Open(r.url.clone())]);
+    let names = unreached.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
+    // What a guard asks for can be typed or come in an answer, and the walk has neither.
+    let sent = |r: &&Route| {
+        let at = landed(r).and_then(|s| s.observed.route);
+        routes.iter().any(|to| to.guard && Some(to.number) == at)
+    };
+    let (guarded, open): (Vec<&Route>, Vec<&Route>) = unreached.into_iter().partition(sent);
+    let Some(first) = open.first() else {
+        if let Some(first) = guarded.first() {
+            let obligation = format!("a passing test in app.test.contract that gets past the guard, for example by signing in, and opens each of: {names}");
+            let detail = format!("a guard sends the walk from `{}` to another route, and no passing test reaches: {names}", first.url);
+            return Claim::unknown(Fact::Reachability, obligation, detail);
+        }
         let how = routes.iter().filter_map(|r| {
-            let s = reached(r)?;
+            let Some(s) = reached(r) else {
+                return Some(format!("{} by the test {:?}", r.name, tested.get(&r.name)?));
+            };
             let path = s.path.iter().map(Input::to_string).collect::<Vec<_>>();
             Some(format!("{} by `{}`", r.name, path.join("; ")))
         });
@@ -267,12 +290,14 @@ fn reachability(walk: &Walk, routes: &[Route], refute: &Refute) -> Claim {
                 detail,
             );
         }
-        return Claim::held(Fact::Reachability, Evidence::of(walk.walked.clone()), detail, assumes);
+        let evidence = match by_test.is_empty() {
+            true => Evidence::of(walk.walked.clone()),
+            false => Evidence::Tested(walk.walked.clone()),
+        };
+        return Claim::held(Fact::Reachability, evidence, detail, assumes);
     };
-    let names = unreached.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
     let detail = format!("not reached from its URL or from launch within the bound: {names}");
-    let landed = walk.states.iter().find(|s| s.path == [Input::Open(first.url.clone())]);
-    let Some(state) = landed else {
+    let Some(state) = landed(first) else {
         let refused = walk.refused.iter().find(|(u, _)| *u == first.url);
         let why = refused.map_or("it reached no state", |(_, why)| why);
         let (url, Walked { cut, budget, .. }) = (&first.url, &walk.walked);

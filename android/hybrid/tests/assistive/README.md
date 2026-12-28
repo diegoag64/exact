@@ -24,7 +24,11 @@ cancels a pending snap. Back must block wheel input on the canvas of a page,
 sheet or centered modal even without a preview. The page check covers both
 direct Back and a swipe through commit.
 
-The shadow checks cover opacity, a translucent parent, spread at fitted corners, the order of layers,
+The text shadow checks compare the shifted digits with their original ink, check blur and clearing,
+and sample a wrapped line and two Markdown colours with and without a selection. On API 31 and
+later they also sample a Tier 2 glyph, its underline and its strikethrough.
+
+The box shadow checks cover opacity, a translucent parent, spread at fitted corners, the order of layers,
 inset layers inside a border and a scrolled box whose shadow stays visible. The border checks sample dashes,
 round and square dots, a corner of two inks and dashes along rounded corners. A held control is photographed at rest, while pressed
 and after its release. A hardware frame checks the edge behind tinted
@@ -69,7 +73,7 @@ for file in "$host"/*.kt; do
         */FieldSchemeStub.kt|*/CaretStub.kt|*/ExactDynamicPaletteStub.kt) continue ;;
         */ExactDialogHostStub.kt|*/ScrollSnapStub.kt|*/WheelScrollStub.kt|*/ExactNativeViewHostStub.kt) continue ;;
         */GrowingFieldStub.kt|*/LayoutMotionStub.kt|*/PressDetailStub.kt|*/PressFeedbackStub.kt|*/TapPositionsStub.kt) continue ;;
-        */MaterialBackdropStub.kt|*/ExactPredictiveBackStub.kt|*/ExactTransformsStub.kt|*/BorderPatternStub.kt|*/BoxShadowStub.kt|*/ImageBlurStub.kt|*/StatusBarStub.kt|*/SelectMenuStub.kt|*/InlineControlsStub.kt|*/ParagraphStub.kt|*/VirtualHitTestStub.kt|*/ListRevealsStub.kt|*/RoundedClipsStub.kt|*/SceneOverflowStub.kt) continue ;;
+        */MaterialBackdropStub.kt|*/ExactPredictiveBackStub.kt|*/ExactTransformsStub.kt|*/BorderPatternStub.kt|*/BoxShadowStub.kt|*/ImageBlurStub.kt|*/StatusBarStub.kt|*/SelectMenuStub.kt|*/InlineControlsStub.kt|*/AtomsStub.kt|*/TextSelectionStub.kt|*/ParagraphStub.kt|*/VirtualHitTestStub.kt|*/ListRevealsStub.kt|*/RoundedClipsStub.kt|*/SceneOverflowStub.kt) continue ;;
         */LinkRoleStub.kt) file="$host/links/LinkRole.kt" ;;
     esac
     set -- "$@" "$file"
@@ -80,10 +84,12 @@ kotlinc -jvm-target 17 -no-stdlib -no-reflect -classpath "$sdk:$std" -d "$out/te
     "$host/transforms/ExactTransforms.kt" "$host/window/StatusBar.kt" "$host/paint/BorderPattern.kt" "$host/paint/BoxShadow.kt" "$host/paint/ImageBlur.kt" \
     "$host/fields/FieldScheme.kt" "$host/fields/Caret.kt" "$host/colours/ExactDynamicPalette.kt" \
     "$host/fields/GrowingField.kt" "$host/layout/LayoutMotion.kt" \
+    "$host/atoms/Atoms.kt" "$host/atoms/TextRuns.kt" "$host/atoms/FieldAtoms.kt" "$host/text/TextSelection.kt" \
+    "$host/tier2/GlyphTextRenderer.kt" "$host/tier2/ExglWire.kt" \
     "$host/paragraph/Paragraph.kt" "$host/paragraph/InlineControls.kt" "$host/geometry/VirtualHitTest.kt" \
     "$host/lists/ListReveals.kt" "$host/scroll/SceneOverflow.kt" "$host/scroll/RoundedClips.kt" \
     "$host/glass/MaterialBackdrop.kt" "$host/dialogs/SheetDetentState.kt" "$host/dialogs/SheetPredictiveBackState.kt" \
-    "$host/dialogs/ExactDialogHost.kt" "$host/dialogs/Alerts.kt" "$probe/CanvasProbe.kt" "$probe/BarProbe.kt" "$probe/FieldProbe.kt" "$probe/InkProbe.kt" "$host/images/ImageShrink.kt" "$probe/ImageProbe.kt" "$probe/FieldScrollProbe.kt" "$host/pickers/SelectMenu.kt" "$host/pickers/OptionGroups.kt" "$host/pickers/OptionLines.kt" "$probe/SelectMenuProbe.kt" "$probe/WheelProbe.kt" android/hybrid/tests/jvm/AccessibilityScrollTest.kt
+    "$host/dialogs/ExactDialogHost.kt" "$host/dialogs/Alerts.kt" "$probe/CanvasProbe.kt" "$probe/GlassProbe.kt" "$probe/BarProbe.kt" "$probe/FieldProbe.kt" "$probe/InkProbe.kt" "$host/images/ImageShrink.kt" "$probe/ImageProbe.kt" "$probe/FieldScrollProbe.kt" "$host/pickers/SelectMenu.kt" "$host/pickers/OptionGroups.kt" "$host/pickers/OptionLines.kt" "$probe/SelectMenuProbe.kt" "$probe/WheelProbe.kt" android/hybrid/tests/jvm/AccessibilityScrollTest.kt
 java -cp "$out/test.jar:$sdk:$std" exact.android.AccessibilityScrollTest
 d8 --lib "$sdk" --min-api 29 --output "$out" "$out/test.jar" "$std"
 aapt2 link -I "$sdk" --manifest "$probe/AndroidManifest.xml" -o "$out/probe.apk"

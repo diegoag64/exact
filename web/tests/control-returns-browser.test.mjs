@@ -143,7 +143,7 @@ function publishFragment(name, mode, source, host) {
 }
 // The page's script waits for `__holdActivation()`, so a test can edit fields before it runs.
 function holdActivation(html) {
-  const i = html.indexOf('<script>');
+  const i = html.lastIndexOf('<script>');
   expect(i).toBeGreaterThan(-1);
   return html.slice(0, i) + `<script>const __s=document.currentScript;window.__holdActivation=()=>{Object.defineProperty(document,'currentScript',{configurable:true,get:()=>__s});try{${html.slice(i + 8, html.lastIndexOf('</script>'))}}finally{delete document.currentScript;}};</script>` + html.slice(html.lastIndexOf('</script>') + 9);
 }

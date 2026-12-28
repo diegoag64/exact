@@ -263,7 +263,11 @@ struct LinkOffer {
     } else {
       document = nil
     }
-    localTransfer = type.isEmpty ? nil : LocalLinkTransfer(type: type, data: data)
+    localTransfer =
+      type.isEmpty
+      ? nil
+      : LocalLinkTransfer(
+        type: type, data: data, origin: (scene.header.session, scene.header.generation))
   }
 }
 

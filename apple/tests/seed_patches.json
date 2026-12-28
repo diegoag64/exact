@@ -848,8 +848,8 @@
         "skips-entry-view"
       ],
       "infrastructure": false,
-      "find": "    while parent == nil && at >= 0 {\n      if let view = views[UInt32(at)] {\n        parent = view\n        anchor = at\n      } else {\n        if let node = snapshot.node(at) {\n          frame.origin = CGPoint(\n",
-      "replace": "    while parent == nil && at >= 0 {\n      if let view = views[UInt32(at)], !seeded(\"skips-entry-view\") {\n        parent = view\n        anchor = at\n      } else {\n        if let node = snapshot.node(at), !seeded(\"skips-entry-geometry\") {\n          frame.origin = CGPoint(\n"
+      "find": "    while !fixedTextRoot(self) && parent == nil && at >= 0 {\n      if let view = views[UInt32(at)] {\n        parent = view\n        anchor = at\n      } else {\n        if let node = snapshot.node(at) {\n          frame.origin = CGPoint(\n",
+      "replace": "    while !fixedTextRoot(self) && parent == nil && at >= 0 {\n      if let view = views[UInt32(at)], !seeded(\"skips-entry-view\") {\n        parent = view\n        anchor = at\n      } else {\n        if let node = snapshot.node(at), !seeded(\"skips-entry-geometry\") {\n          frame.origin = CGPoint(\n"
     },
     {
       "file": "ChromeReadout.swift",
@@ -969,8 +969,8 @@
         "button-applier-highlight"
       ],
       "infrastructure": false,
-      "find": "    bounds.inset(by: slop).contains(point)\n  }\n",
-      "replace": "    bounds.inset(by: slop).contains(point)\n  }\n  override var isHighlighted: Bool {\n    didSet {\n      if host?.seeded(\"button-applier-highlight\") == true { alpha = isHighlighted ? 0.3 : 1 }\n    }\n  }\n"
+      "find": "    bounds.inset(by: slop).contains(point) && buttonClipContains(self, point)\n  }\n",
+      "replace": "    bounds.inset(by: slop).contains(point) && buttonClipContains(self, point)\n  }\n  override var isHighlighted: Bool {\n    didSet {\n      if host?.seeded(\"button-applier-highlight\") == true { alpha = isHighlighted ? 0.3 : 1 }\n    }\n  }\n"
     },
     {
       "file": "Button.swift",
@@ -1023,8 +1023,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "        let reader = scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)\n",
-      "replace": "        let reader = (column && seeded(\"chrome-scroll\")) ? nil : (scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded))\n"
+      "find": "        let reader =\n          scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded)\n          ?? titleScroll(self, entry.node, c)\n",
+      "replace": "        let reader = (column && seeded(\"chrome-scroll\")) ? nil : (scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded) ?? titleScroll(self, entry.node, c))\n"
     },
     {
       "file": "Chrome.swift",
@@ -1197,7 +1197,7 @@
       "replace": "    return dialog?.commanded == 0 && host?.seeded(\"steals-inline-dialog\") != true ? nil : dialog\n"
     },
     {
-      "file": "Dialogs.swift",
+      "file": "DialogPresentation.swift",
       "seeds": [
         "unscoped-dialog-access"
       ],
@@ -1353,8 +1353,8 @@
       "file": "Dialogs.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    let target = presented.removeValue(forKey: id)\n    dismiss(id, controller, throughPresenter: controller.presentedViewController != nil)\n    if let target {\n",
-      "replace": "    let target = presented.removeValue(forKey: id)\n    dismiss(\n      id, controller,\n      throughPresenter: !directSeed && controller.presentedViewController != nil)\n    if let target {\n"
+      "find": "throughPresenter: controller.presentedViewController != nil",
+      "replace": "throughPresenter: !directSeed && controller.presentedViewController != nil"
     },
     {
       "file": "Dialogs.swift",
@@ -1765,8 +1765,8 @@
       "file": "ImageHost.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil\n    ) { [weak self, weak view] size in\n",
-      "replace": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil\n    ) { [weak self, weak view] size in\n"
+      "find": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil, symbolValue: symbolValue(style)\n    ) { [weak self, weak view] size in\n",
+      "replace": "      source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,\n      label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize, lazy: lazy,\n      symbolFont: row?.kind == 2 ? symbolFont(id, snapshot) : nil, symbolValue: symbolValue(style)\n    ) { [weak self, weak view] size in\n"
     },
     {
       "file": "ImageHost.swift",
@@ -1781,8 +1781,8 @@
         "image-cache-over-budget"
       ],
       "infrastructure": false,
-      "find": "  private(set) var decodedLimit: Int\n  private func remember(_ image: LoadedImage, _ key: NSString) {\n",
-      "replace": "  private(set) var decodedLimit: Int\n  private var unboundedSeed: Bool {\n    #if DEVELOPMENT\n      return seed == \"image-cache-over-budget\"\n    #else\n      return false\n    #endif\n  }\n  private func remember(_ image: LoadedImage, _ key: NSString) {\n"
+      "find": "  private(set) var decodedLimit: Int\n",
+      "replace": "  private(set) var decodedLimit: Int\n  private var unboundedSeed: Bool {\n    #if DEVELOPMENT\n      return seed == \"image-cache-over-budget\"\n    #else\n      return false\n    #endif\n  }\n"
     },
     {
       "file": "ImageLoader.swift",
@@ -1911,8 +1911,8 @@
       "file": "ImageView.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil\n",
-      "replace": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, seed: String = \"\", initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, onNatural: ((CGSize?) -> Void)? = nil\n"
+      "find": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, symbolValue: UInt32 = 0, onNatural: ((CGSize?) -> Void)? = nil\n",
+      "replace": "    source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,\n    loader: ImageLoader, seed: String = \"\", initialSize: CGSize? = nil, lazy: Bool = false,\n    symbolFont: UIFont? = nil, symbolValue: UInt32 = 0, onNatural: ((CGSize?) -> Void)? = nil\n"
     },
     {
       "file": "ImageView.swift",
@@ -2392,8 +2392,8 @@
         "hit-ignores-clip"
       ],
       "infrastructure": false,
-      "find": "  if !inside && view.clipsToBounds { return nil }\n  let mask = view.layer.mask as? CAShapeLayer\n  let clipped =\n",
-      "replace": "  if !inside && view.clipsToBounds { return nil }\n  var mask = view.layer.mask as? CAShapeLayer\n  #if DEVELOPMENT\n    var host = view.superview\n    while let at = host, !(at is SessionView) { host = at.superview }\n    if (host as? SessionView)?.seeded(\"hit-ignores-clip\") == true { mask = nil }\n  #endif\n  let clipped =\n"
+      "find": "  let mask = view.layer.mask as? CAShapeLayer\n  let clipped =\n",
+      "replace": "  var mask = view.layer.mask as? CAShapeLayer\n  #if DEVELOPMENT\n    var host = view.superview\n    while let at = host, !(at is SessionView) { host = at.superview }\n    if (host as? SessionView)?.seeded(\"hit-ignores-clip\") == true { mask = nil }\n  #endif\n  let clipped =\n"
     },
     {
       "file": "Style.swift",
@@ -2489,8 +2489,8 @@
         "flattens-corners"
       ],
       "infrastructure": false,
-      "find": "      let s = radiusScale(r, w, h)\n",
-      "replace": "      if seeded(\"flattens-corners\") {\n        return CGPath(rect: CGRect(x: x, y: y, width: w, height: h), transform: nil)\n      }\n      let s = radiusScale(r, w, h)\n"
+      "find": "    let radii = paintRadii(p)\n",
+      "replace": "    let radii: Radii = seeded(\"flattens-corners\") ? Array(repeating: (0, 0), count: 4) : paintRadii(p)\n"
     },
     {
       "file": "Style.swift",
@@ -2547,8 +2547,8 @@
         "keeps-first-spoken"
       ],
       "infrastructure": false,
-      "find": "      Self.clear(element)\n",
-      "replace": "      if !host.seeded(\"keeps-first-spoken\") { Self.clear(element) }\n"
+      "find": "      Self.clear(mark.element, automatic: !host.accessCustom.contains(id))\n",
+      "replace": "      if !host.seeded(\"keeps-first-spoken\") { Self.clear(mark.element, automatic: !host.accessCustom.contains(id)) }\n"
     },
     {
       "file": "CompositionEnd.swift",
@@ -2652,8 +2652,8 @@
       "file": "Typography.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0) | (trimmed ? 1 << 58 : 0)\n      | (tightening ? 1 << 59 : 0)\n    let cache = typoCache\n",
-      "replace": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0) | (trimmed ? 1 << 58 : 0)\n      | (tightening ? 1 << 59 : 0)\n      | (dropUL ? 1 << 60 : 0)\n    let cache = typoCache\n"
+      "find": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0)\n      | (tightening ? 1 << 59 : 0)\n    let cache = typoCache\n",
+      "replace": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0)\n      | (tightening ? 1 << 59 : 0)\n      | (dropUL ? 1 << 60 : 0)\n    let cache = typoCache\n"
     },
     {
       "file": "Typography.swift",

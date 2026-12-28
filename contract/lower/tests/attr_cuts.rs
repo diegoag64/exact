@@ -922,3 +922,93 @@ fn keyboard_accessory_requires_a_literal_on_a_textarea() {
         );
     }
 }
+
+#[test]
+fn a_request_of_the_window_keeps_to_its_grammar() {
+    for mapped in [false, true] {
+        for body in [
+            "column screencapture=\"none\"",
+            "column screenbrightness=1",
+            "column screenbrightness=0",
+            "column screenbrightness=(1 > 0 ? 0.5 : 1)",
+            "dialog id=\"pin\" aria-label=\"PIN\" screencapture=\"none\"",
+        ] {
+            lower(body, mapped).unwrap();
+        }
+        for (body, needle) in [
+            ("column screencapture=\"all\"", "takes \"none\""),
+            ("column screencapture=\"None\"", "takes \"none\""),
+            ("column screencapture=false", "takes"),
+            ("column FLAG_SECURE=true", "`screencapture`"),
+            ("column screenbrightness=1.5", "from 0"),
+            ("column screenbrightness=-0.1", "from 0"),
+            ("column screenbrightness=(1 > 0 ? 80 : 1)", "from 0"),
+            ("column screenbrightness=\"1\"", "`screenbrightness` takes"),
+            ("column screenBrightness=1", "`screenbrightness`"),
+        ] {
+            let errs = lower(body, mapped).err().expect("invalid use");
+            assert!(
+                errs.iter().any(|e| e.message.contains(needle)),
+                "{body}: {errs:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stand_in_and_a_fade_belong_to_an_image_that_loads() {
+    const URL: &str = "image \"https://example.com/a.png\" alt=\"\"";
+    for good in [
+        format!("{URL} placeholder=\"data:image/png;base64,AAAA\" fadeDuration=0"),
+        format!("{URL} placeholder=(1 > 0 ? \"https://example.com/b.png\" : \"\")"),
+        format!("{URL} fadeDuration=(1 > 0 ? 250 : 0)"),
+        "input aria-label=\"Word\" placeholder=\"symbol:heart\"".into(),
+    ] {
+        lower(&good, false).unwrap_or_else(|e| panic!("{good}: {e:?}"));
+    }
+    for (bad, says) in [
+        (format!("{URL} fadeDuration=\"250\""), "without quotes"),
+        (format!("{URL} fadeDuration=(-1)"), "at least 0"),
+        (format!("{URL} placeholder=\"symbol:heart\""), "cannot be a symbol"),
+        (
+            "image \"symbol:heart\" alt=\"\" fadeDuration=250".into(),
+            "takes no `fadeDuration`",
+        ),
+        (
+            "image \"symbol:heart\" alt=\"\" placeholder=\"https://example.com/b.png\"".into(),
+            "takes no `placeholder`",
+        ),
+        (
+            format!("{URL} placeholder=\"https://example.com/b.png\" background-image=\"linear-gradient(red, blue)\""),
+            "takes no `background-image`",
+        ),
+        (
+            format!("{URL} fadeDuration=250 background-image=\"linear-gradient(red, blue)\""),
+            "takes no `background-image`",
+        ),
+        (
+            "column fadeDuration=250".into(),
+            "belongs to `image`, not `column`",
+        ),
+    ] {
+        let errors = lower(&bad, false).err().unwrap_or_else(|| panic!("{bad}"));
+        assert!(errors.iter().any(|e| e.message.contains(says)), "{bad}: {errors:?}");
+    }
+}
+
+#[test]
+fn keyboard_context_requires_a_stable_role() {
+    for bad in [
+        r#"input aria-label="Word" -exact-keyboard-context="  ""#,
+        r#"textarea aria-label="Words" -exact-keyboard-context=(1 > 0 ? "word" : "card")"#,
+        r#"text "Word" -exact-keyboard-context="word""#,
+    ] {
+        let errors = lower(bad, false).err().expect("invalid keyboard context");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("-exact-keyboard-context")),
+            "{bad}: {errors:?}"
+        );
+    }
+}

@@ -13,7 +13,8 @@ use exact_core::{
     layout_seam::{Constraints, LayoutKind},
     style_ir::{StyleOperand, StylePropId, StyleRule, StyleValue},
 };
-use exact_plan::{BindingKind, BindingsRow, NodesId, Plan, StrId};
+use exact_plan::bytecode::instructions_of;
+use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Opcode, Plan, Stdlib, StrId};
 
 /// Fallback in points for linking a grouped row before UIKit supplies
 /// its inset (LLP 1263.004 D5).
@@ -72,12 +73,28 @@ pub fn fixed_position(p: &Plan, b: &BindingsRow) -> bool {
         && fixed
 }
 
-#[cfg(not(exact_core_no_std))]
-impl Links {
-    pub(super) fn measures_fixed(&self, p: &Plan) -> bool {
-        self.native.is_some_and(|t| t.style_snapshot)
-            && p.bindings.iter().any(|b| fixed_position(p, &b))
-    }
+/// The registry writer inspects plans even when its own host cannot draw fixed boxes.
+pub fn uses_fixed(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| fixed_position(p, &b))
+}
+
+/// Whether an alignment can be `safe` or `unsafe`. `justify-items` is CSS text: any case, and a
+/// backslash can spell a letter.
+pub fn uses_safe_alignment(p: &Plan) -> bool {
+    use crate::vocab::StyleId::*;
+    const ALIGNMENTS: [crate::vocab::StyleId; 5] = [
+        JustifyContent,
+        AlignContent,
+        AlignItems,
+        AlignSelf,
+        JustifyItems,
+    ];
+    p.bindings.iter().any(|b| {
+        ALIGNMENTS.into_iter().any(|id| b.is_style(id))
+            && may_supply(p, &b, |s| {
+                s.contains('\\') || s.to_ascii_lowercase().contains("safe")
+            })
+    })
 }
 
 /// Only external destinations need the URL launcher.
@@ -86,6 +103,70 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
     p.bindings
         .iter()
         .any(|b| b.is_prop(PropId::Href) && may_supply(p, &b, external))
+}
+
+/// Whether a link's `target` can only be `_blank` and its address only one that starts with one of
+/// `schemes`. A host then opens it in the person's browser, as it does without a `target`.
+pub fn opens_browser(p: &Plan, node: &NodesRow, schemes: &[&str]) -> bool {
+    let bound = |id| node_bindings(p, node).find(|b| b.is_prop(id));
+    let on_the_web = |address: &str| schemes.iter().any(|scheme| address.starts_with(scheme));
+    let blank = |b| !may_supply(p, &b, |word| !word.eq_ignore_ascii_case("_blank"));
+    bound(PropId::Target).is_some_and(blank)
+        && bound(PropId::Href).is_some_and(|b| {
+            let mut leads_out = true;
+            // A link with an empty address does nothing.
+            if code::closed_string_words(p, &b, |word| {
+                leads_out &= word.is_empty() || on_the_web(word);
+            }) {
+                return leads_out;
+            }
+            // Without routes, no address leads into the app.
+            literal_start(p, &b).map_or(p.router.is_none(), on_the_web)
+        })
+}
+
+/// Whether the element is the app's search tab and its `rel` says nothing else. A host that draws
+/// the tab as written has nothing to add to it.
+pub fn marks_search_tab(p: &Plan, node: &NodesRow) -> bool {
+    let text = |id| {
+        let bound = node_bindings(p, node).find(|b| b.is_prop(id))?;
+        crate::native_tables::literal_string(p, bound.expr)
+    };
+    text(PropId::AccessibilityRole) == Some("tab") && text(PropId::Rel).is_some_and(rel_search)
+}
+
+/// Whether every word of a `rel` is `search`.
+pub fn rel_search(rel: &str) -> bool {
+    let mut words = rel.split_ascii_whitespace().peekable();
+    words.peek().is_some() && words.all(|word| word.eq_ignore_ascii_case("search"))
+}
+
+/// The literal onto which the text joins its other values.
+fn literal_start<'p>(p: &'p Plan, b: &BindingsRow) -> Option<&'p str> {
+    use Opcode::{
+        Add, Bool, Call, Concat, Div, Eq, Field, Ge, Gt, Jump, JumpIfFalse, Le, LoadBound,
+        LoadDerive, LoadIndex, LoadItem, LoadLocal, LoadSlot, Lt, Mul, Ne, Neg, Not, Number, Rem,
+        Return, Str, Sub,
+    };
+    let mut ops = instructions_of(p.code_at(b.expr)).flatten();
+    let first = ops.next().filter(|op| op.op == Str)?;
+    // The literal stays at the bottom of the stack until `Concat` takes it as the left side.
+    let mut above = 0usize;
+    for op in ops {
+        let (taken, left) = match op.op {
+            Str | Bool | Number | LoadSlot | LoadDerive | LoadItem | LoadIndex | LoadBound
+            | LoadLocal => (0, 1),
+            Field | Not | Neg => (1, 1),
+            Eq | Ne | Lt | Le | Gt | Ge | Add | Sub | Mul | Div | Rem => (2, 1),
+            Call => (Stdlib::from_wire(op.args[0] as u8)?.arity(), 1),
+            // The second arm of a choice leaves its value in place of the first.
+            Concat | JumpIfFalse | Jump => (1, 0),
+            Return => return (above == 0).then(|| p.str(StrId(first.args[0] as u32))),
+            _ => return None,
+        };
+        above = above.checked_sub(taken)? + left;
+    }
+    None
 }
 
 /// An explicit role takes precedence over the role implied by a nonempty href.
@@ -412,7 +493,7 @@ pub(super) fn scene<'a, const SELECT: u32>(
 ) -> Result<LaunchScene<'a>, String> {
     let mut indices = vec![0; p.nodes.len()];
     let mut launch = LaunchScene::new(space);
-    #[cfg(not(exact_core_no_std))]
+    #[cfg(exact_fixed_boxes)]
     let fixed = SELECT & STYLE_MASK != 0 && links.measures_fixed(p);
     for (index, &id) in nodes.iter().enumerate() {
         let n = p.node(id);
@@ -436,7 +517,7 @@ pub(super) fn scene<'a, const SELECT: u32>(
         if SELECT & crate::PROPERTY_WORDS != 0 {
             crate::tags::defaults::<false>(p, &n, &mut rules);
         }
-        #[cfg(not(exact_core_no_std))]
+        #[cfg(exact_fixed_boxes)]
         if fixed && crate::tags::contains_fixed(p, &n) {
             crate::tags::implied(
                 &mut rules,

@@ -66,7 +66,8 @@ pub enum DragFormat {
     File(String, String),
 }
 
-/// A square test viewport has no long axis. Turn its split with the safe edges.
+/// How a test turns the device, counted in counterclockwise quarter turns.
+/// A square viewport has no long axis, so its split turns with the safe edges.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestOrientation {
@@ -163,6 +164,8 @@ pub enum Op {
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    /// The actions that assistive technology offers on this node in the settled hostless scene.
+    ElementActions(u32),
     TestName(String),
     TestFocus(String),
     DragOffer(String),
@@ -208,6 +211,10 @@ pub enum Op {
         within_ms: u64,
     },
     Handles,
+    /// Whether the session runs the program at `path`, and so walks as its caller would.
+    VerifierExecutable {
+        path: std::path::PathBuf,
+    },
     /// Walk the session's app from launch with no host (LLP 1172.025 A8), to `depth` inputs
     /// after each open and `states` states (the walk's own bound where none), on a worker of
     /// its own: a handle at once, whose verdict is the receipt.
@@ -389,6 +396,7 @@ pub enum Unmeasured {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
+    VerifierExecutable(bool),
     Selection(Result<selection::Selection, String>),
     Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
     StyleTrace(Result<exact_style_api::StyleTrace, String>),
@@ -405,6 +413,8 @@ pub enum Answer {
     ImageNodes(Vec<u32>),
     Layout(Result<Vec<f64>, Unmeasured>),
     Named(Result<Vec<u32>, String>),
+    /// Each action's name, the button that it presses and whether that button is disabled.
+    ElementActions(Result<Vec<(String, u32, bool)>, String>),
     TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
     TestPointerMount(Option<u32>),

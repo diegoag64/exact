@@ -59,6 +59,18 @@ internal fun testPickerButtons(emptyScene: () -> ByteArray) {
     requireHybridEquals(caption, scene.buttonCaption(node).title.toString(), "display on mount")
     requireHybridEquals("Date, $caption", node.label, "accessible name and value")
     requireHybridEquals("android.widget.Button", accessibilityClassNameOf(node), "picker role")
+    if (TEXT_LANGUAGE) {
+        val dialog = checkNotNull(scene.beginPicker(node.id, node.generation))
+        node.language = "ar"
+        scene.applyDelta(delta(date.raw, false))
+        val arabic = date.caption(Locale.forLanguageTag("ar"), false)
+        requireHybridEquals(arabic, node.text, "caption follows the app language")
+        requireHybridEquals("Date, $arabic", node.label, "localized readout")
+        check(!dialog.live() && scene.activePicker == null)
+        node.language = ""
+        scene.applyDelta(delta(date.raw, false))
+        requireHybridEquals(caption, node.text, "restore the reader's language")
+    }
     val hit = hitTestScene(scene, 0, { null }, 75f, 22f)
     requireHybridEquals(7, hit.pressableId, "center press")
     fun tap() = scene.beginPicker(hit.pressableId, hit.pressableGen)

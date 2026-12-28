@@ -246,6 +246,8 @@ component App:
     setSelectionRange("search", 1, 2)
   action ask:
     focus("draft")
+  action selectQuantity:
+    selectText("qty")
   action seek:
     nav = push(nav, "/picker")
     focus("search")
@@ -256,6 +258,7 @@ component App:
           if e.name == "home":
             textarea id="draft" bind=draft aria-label="Draft"
             input aria-label="Other"
+            input id="qty" value="1" inputmode="decimal" focus=selectQuantity aria-label="Quantity"
             button "Ask" press=ask
             button "Seek" press=seek
             link "Emoji" href="/picker"
@@ -306,6 +309,15 @@ component App:
           return focused();
         };
         await open('/');
+        // Only the click that focuses the field asks to select its text.
+        const qty = page.getByLabel('Quantity');
+        await qty.click();
+        await page.keyboard.type('2');
+        expect(await qty.inputValue()).toBe('2');
+        await page.keyboard.press('ArrowLeft');
+        await qty.click();
+        await page.keyboard.type('3');
+        expect(await qty.inputValue()).toBe('23');
         for (const [link, name] of [['Emoji', 'picker'], ['Setup', 'setup']]) for (const trip of [1, 2]) {
           await visit(link, `/${name}`);
           expect(await leave(`Write from ${name}`, {at: 'Draft'}), `${name}, trip ${trip}`).toBe('Draft');

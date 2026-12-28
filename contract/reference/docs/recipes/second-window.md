@@ -72,7 +72,20 @@ What to know:
   saving a root `persist` state wakes the other windows. Each reads the latest
   saved value before its next action. If two windows append to the draft in
   turn, both edits survive. Concurrent replacements keep the last save.
-  Web tabs share settings unless scoped to the window.
+  Web tabs share these settings too.
+- **Window state.** Ordinary root state keeps a selection separate in each open
+  window, even when both names are empty. Write
+  `state selection = "" restore` and `state collapsed = false restore` to
+  keep the values with their window. On the web they survive a reload and
+  Back in the same tab. On Android they return when the system recreates the
+  activity. On Linux they last until the window closes. Windows refuses
+  `restore`. On macOS, iOS and iPadOS they join the window's restoration
+  record. The values, their
+  names and the record header share 16 KiB. A fresh window starts with the
+  declared values. In an app with `exactAccount`, the account that saved the
+  record must match. If the account key is unavailable, the engine saves
+  only navigation and the values start fresh. The Mac, iPhone and iPad
+  hosts do not yet recover these values automatically after relaunch.
 - **Closing.** Closing a window ends its session. `main` holds the app: under
   `keepRunning` or with a status item placed, closing it hides it, and a Dock
   click shows it again.

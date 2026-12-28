@@ -6,34 +6,46 @@ import UIKit
 }
 
 extension SessionView {
+  @inline(__always) fileprivate func observeShare<T>(_: T, _: UIActivityViewController?) {}
+
   @inline(__always) fileprivate func sharingBarItem<T>(_: T, in _: UIWindow) -> (
     UIViewController, UIBarButtonItem
   )? { nil }
 }
 
+/// What the sheet shows for an item: the chosen preview, or else the item itself.
+@MainActor func shareMetadata(_ value: Any?, _ title: String, _ preview: UIImage?)
+  -> LPLinkMetadata?
+{
+  guard !title.isEmpty || preview != nil else { return nil }
+  let metadata = LPLinkMetadata()
+  if !title.isEmpty { metadata.title = title }
+  if let url = value as? URL {
+    metadata.originalURL = url
+    metadata.url = url
+  }
+  if let image = preview ?? (value as? UIImage) {
+    let provider = NSItemProvider(object: sharePreview(image))
+    if !title.isEmpty { provider.suggestedName = title }
+    metadata.imageProvider = provider
+    metadata.iconProvider = provider
+  }
+  return metadata
+}
+
 @MainActor private final class ActivityItem: NSObject, UIActivityItemSource {
   let value: Any
   let title: String
+  let preview: UIImage?
 
-  init(_ value: Any, _ title: String) {
+  init(_ value: Any, _ title: String, _ preview: UIImage?) {
     self.value = value
     self.title = title
+    self.preview = preview
   }
 
   func activityViewControllerLinkMetadata(_: UIActivityViewController) -> LPLinkMetadata? {
-    guard !title.isEmpty else { return nil }
-    let metadata = LPLinkMetadata()
-    metadata.title = title
-    if let image = value as? UIImage {
-      let provider = NSItemProvider(object: sharePreview(image))
-      provider.suggestedName = title
-      metadata.imageProvider = provider
-      metadata.iconProvider = provider
-    } else if let url = value as? URL {
-      metadata.originalURL = url
-      metadata.url = url
-    }
-    return metadata
+    shareMetadata(value, title, preview)
   }
 
   func activityViewControllerPlaceholderItem(_: UIActivityViewController) -> Any { value }
@@ -51,10 +63,13 @@ extension AppleShareDecoder {
   @MainActor mutating func apply(_ host: SessionView, _ kind: UInt32, _ argument: UInt32) {
     let request = read(kind, argument)
     guard kind == 15 else { return }
+    let ticket = takeTicket()
     guard let request, let (presenter, sheet) = request.activity(in: host) else {
+      host.observeShare(ticket, nil)
       AppleShareDecoder.refused()
       return
     }
+    host.observeShare(ticket, sheet)
     presenter.present(sheet, animated: true)
   }
 }
@@ -73,6 +88,11 @@ extension AppleShareDecoder.Request {
       if source == nil, visible(view, in: window) { source = view }
     }
     guard !items.isEmpty || !views.isEmpty else { return nil }
+    var shown: UIView?
+    if let id = preview.node {
+      guard let view = mounted(id), pictureReady(view) else { return nil }
+      shown = view
+    }
     let bar = origin.flatMap { host.sharingBarItem($0, in: window) }
     var responder: UIResponder? = source ?? owner ?? host
     while let next = responder, !(next is UIViewController) { responder = next.next }
@@ -84,10 +104,11 @@ extension AppleShareDecoder.Request {
     for view in views {
       items.append(renderSharePicture(view))
     }
+    let picture = shown.map(renderSharePicture)
     let sheet =
-      excerpt.sheet(items, title)
+      excerpt.sheet(items, title, picture)
       ?? UIActivityViewController(
-        activityItems: items.map { ActivityItem($0, title) }, applicationActivities: nil)
+        activityItems: items.map { ActivityItem($0, title, picture) }, applicationActivities: nil)
     if let popover = sheet.popoverPresentationController {
       anchor(popover, in: container, source: source, button: bar?.1)
     }

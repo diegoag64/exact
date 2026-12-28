@@ -104,7 +104,8 @@ pub(super) struct SimpleItem {
     pub(super) base: U,
     pub(super) min_content_main: U,
     /// While its automatic minimum is unmeasured, and `min_content_main` zero, the smallest
-    /// size its line has tried for it.
+    /// size its line has tried for it. In a column, the width of an image that follows from its
+    /// height.
     pub(super) tried: OptU,
     pub(super) hypothetical: U,
     pub(super) target: U,
@@ -410,7 +411,7 @@ pub(super) fn reveal_held_bases(
             percent_basis: m.item_basis,
             ignore_inline_bounds: true,
             max_content_only: true,
-            ..Default::default()
+            ..IntrinsicInput::new(HeightKnown::First)
         };
         let child = ctx.cold_child(it.node);
         let sizes = cold.try_widths(info.style.display, input, U::MAX, &child, 0, budget)?;
@@ -699,6 +700,9 @@ pub(super) struct ContainerMetrics {
     /// Whether the width of a box in it can depend on a height.
     pub(super) reads_height: bool,
     pub(super) has_image: bool,
+    /// Whether a line of a wrapping column, itself or one inside it, can break and widen the column
+    /// once the height found is definite.
+    pub(super) lines_break: bool,
 }
 
 impl ContainerMetrics {
@@ -802,7 +806,11 @@ pub(super) fn stands_at_its_size(
 ) -> bool {
     if axis == 1 {
         if it.prebuilt_proof == HeightProof::Unproved {
-            return false;
+            // In a column of indefinite height, its own stays indefinite.
+            return m.a == 1
+                && !m.c_definite[1]
+                && !it.basis_definite()
+                && id.is_some_and(|id| only_stretches_ratios(ctx, id));
         }
         debug_assert!(
             m.a == 0 || it.cross_known.is_some() || it.child_display != Display::Grid,
@@ -816,6 +824,26 @@ pub(super) fn stands_at_its_size(
         }
     }
     !it.holds_taken_answer() || read_stands(it, id, axis, m, ctx, cold)
+}
+
+/// Whether the row laid out as `id` is unproved for the widths of its own items alone. The general
+/// solver gives an item with a ratio another definite height once it asks the row again.
+#[inline(never)]
+fn only_stretches_ratios(ctx: &StepContext<'_>, id: FragmentId) -> bool {
+    let tree = ctx.tree;
+    let reads_height = |node, style: &BoxStyle| {
+        // Lanes stretch and align their last items to it.
+        style.display == Display::GridLanes
+            || own_reads_block_basis(style, false, tree.calc_table())
+            || (tree.children(node).iter()).any(|&child| tree.deps(child).reads_basis(1, false))
+    };
+    let stands = |child: &PlacedChild| {
+        let (node, proof) = ctx.arena.with(child.fragment, |f| (f.node, f.proof));
+        let style = tree.style(node);
+        proof != HeightProof::Unproved
+            && !(style.aspect_ratio.is_some() && reads_height(node, style))
+    };
+    ctx.arena.with(id, |row| row.children.iter().all(stands))
 }
 
 /// [`stands_at_its_size`] for a height, whichever solver answered: an edit does not tell a general
@@ -1053,12 +1081,11 @@ fn child_is_simple(
                     || !cs.size[0].is_auto()
                     || !cs.flex_basis.is_auto()
                     || (cs.flex_grow >= 1. && cs.flex_shrink >= 1. && known_min)
-                    || (cs.display == Display::Grid
+                    || (cs.display != Display::GridLanes
                         && cs.flex_grow == 0.
-                        && matches!(cs.min_size[0], LengthValue::Px(_)))
+                        && cinfo.deps.calc[0] == 0)
                     || (cs.display == Display::Block
-                        && ((cs.flex_grow == 0. && cinfo.deps.calc[0] == 0)
-                            || block_has_only_abs_children(tree, cinfo.children)))
+                        && block_has_only_abs_children(tree, cinfo.children))
             }
             _ => false,
         }
@@ -1291,6 +1318,9 @@ pub(super) fn leaf_layout_space(
     cross: U,
 ) -> ConstraintSpace {
     let (a, b) = (m.a, m.b);
+    if a == 1 && it.tried.is_some() {
+        return space_at_height(space.env, m, it);
+    }
     // Match the question the general solver keeps. A fixed size in place
     // of the natural measurement would hide a later change in content.
     let stretch = it.stretch()
@@ -1318,6 +1348,18 @@ pub(super) fn leaf_layout_space(
         !natural,
         (stretch || fitted).then_some(cross),
     )
+}
+
+/// The space of an image that takes its width from its height. That alone is given, so that the
+/// layout shows that the width follows from it.
+#[cold]
+#[inline(never)]
+fn space_at_height(env: EnvRevision, m: &ContainerMetrics, it: &SimpleItem) -> ConstraintSpace {
+    let open = SimpleItem {
+        cross_known: OptU::NONE,
+        ..*it
+    };
+    child_layout_space(env, m, &open, true, None)
 }
 
 #[inline]

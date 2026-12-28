@@ -55,6 +55,15 @@ pub trait Data: Sized {
     fn about() -> About {
         About::Plain
     }
+    /// The length of every value's encoding, for a type whose values all have one: such
+    /// a value can be written over bytes that are there, with no check for each field.
+    #[doc(hidden)]
+    const SIZE: Option<usize> = None;
+    /// Writes the value's canonical bytes over `out`, which is `SIZE` bytes.
+    #[doc(hidden)]
+    fn place(&self, _: &mut [u8]) {
+        unreachable!("a type that gives no size is encoded")
+    }
     /// Reads a growing list of this type, as `Vec<Self>` decodes: each item through
     /// the one loop every list shares. A byte's list is one copy.
     #[doc(hidden)]
@@ -64,6 +73,26 @@ pub trait Data: Sized {
         grown(r, &mut |r| Self::decode(r).map(|item| out.push(item)))?;
         Ok(out)
     }
+}
+
+/// The length of a record of fields of these lengths, if each has one.
+#[doc(hidden)]
+pub const fn sizes(fields: &[Option<usize>]) -> Option<usize> {
+    let (mut sum, mut i) = (0, 0);
+    while i < fields.len() {
+        let Some(size) = fields[i] else { return None };
+        (sum, i) = (sum + size, i + 1);
+    }
+    Some(sum)
+}
+
+/// Places a record's next field, and gives the bytes of those after it.
+#[doc(hidden)]
+#[inline(always)]
+pub fn place<'a, T: Data>(value: &T, out: &'a mut [u8]) -> &'a mut [u8] {
+    let (field, rest) = out.split_at_mut(T::SIZE.unwrap_or(0));
+    value.place(field);
+    rest
 }
 
 /// The name a derived type's id is the hash of: the type's name, or the one
@@ -255,6 +284,11 @@ macro_rules! leaf {
             fn shape() -> Shape {
                 Shape::$shape
             }
+            const SIZE: Option<usize> = Some(std::mem::size_of::<$ty>());
+            #[inline(always)]
+            fn place(&self, out: &mut [u8]) {
+                out.copy_from_slice(&codec::$put(*self));
+            }
             fn skip(r: &mut Reader) -> Result<(), DecodeError> {
                 r.pass(std::mem::size_of::<$ty>(), Shape::$shape == Shape::Bool)
             }
@@ -300,6 +334,16 @@ impl Data for () {
 impl<T: Data, const N: usize> Data for [T; N] {
     fn encode(&self, w: &mut Writer) {
         self.iter().for_each(|item| item.encode(w));
+    }
+    const SIZE: Option<usize> = match T::SIZE {
+        Some(size) => Some(size * N),
+        None => None,
+    };
+    #[inline(always)]
+    fn place(&self, mut out: &mut [u8]) {
+        for item in self {
+            out = place(item, out);
+        }
     }
     fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
         let mut items = Vec::new();

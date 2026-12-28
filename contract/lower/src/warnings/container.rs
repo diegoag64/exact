@@ -183,7 +183,8 @@ fn align_self(row: &Attr, parent: &str) -> Option<LowerError> {
     let Expr::Str(value, _) = &row.value else {
         return None;
     };
-    let fix = match value.trim() {
+    let position = value.trim();
+    let fix = match position.rsplit(' ').next().unwrap_or(position) {
         "auto" | "normal" | "stretch" => return None,
         "center" => "To center this box, write `margin-left=\"auto\" margin-right=\"auto\"`",
         "end" | "flex-end" | "self-end" => {

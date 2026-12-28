@@ -286,6 +286,34 @@ fn a_controller_button_is_a_chord_only_where_a_host_hears_it() {
             assert!(message.contains(part), "{host}: {message}");
         }
     }
+    for handlers in [
+        "keydown=change keyup=change",
+        "keyup=change",
+        "keycapture=change",
+    ] {
+        std::fs::write(
+            &path,
+            format!(
+                r#"component App:
+  state hint = ""
+  action change(key: string):
+    hint = key
+  view:
+    button "Hint" aria-keyshortcuts="GamepadRightShoulder" {handlers}
+"#
+            ),
+        )
+        .unwrap();
+        for host in ["ios", "macos"] {
+            contract::compile_path_ported_for_target(&path, host).unwrap();
+        }
+        for host in ["web", "linux"] {
+            let message = refusal(Some(host));
+            for part in ["GamepadRightShoulder", "keydown", "press"] {
+                assert!(message.contains(part), "{host}: {message}");
+            }
+        }
+    }
     for (keys, part) in [
         ("GamepadStart", "GamepadMenu"),
         ("gamepadA", "GamepadA"),

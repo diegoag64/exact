@@ -5,6 +5,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
+import android.util.Log
 import android.view.animation.PathInterpolator
 import java.nio.ByteBuffer
 import kotlin.math.abs
@@ -36,6 +37,9 @@ internal class LiveDashes(val lengths: FloatArray, val offset: Float) {
 
     /** How a changed offset moves to its new value. */
     var timing: DashTiming? = null
+
+    /** Whether the log names this stroke as one of too many dashes. */
+    var reported = false
 
     fun bind(offset: Boolean, site: Int) {
         if (offset) offsetSite = site else listBound = true
@@ -119,7 +123,7 @@ private class Glide(
 
 /** The dashes of one mounted drawing. A new frame of its values cuts them again. */
 internal class DashCuts {
-    private class Cut(val effect: DashPathEffect?, val draws: Boolean = true)
+    private class Cut(val effect: DashPathEffect?)
 
     private val cuts = HashMap<LiveDashes, Cut>()
     private val glides = HashMap<LiveDashes, Glide>()
@@ -161,11 +165,9 @@ internal class DashCuts {
         return glides.isNotEmpty()
     }
 
-    /** Gives [paint] the dashes as they are now. False for a stroke of too many dashes, which is not drawn. */
-    fun dash(paint: Paint, dashes: LiveDashes, outline: Path, now: BoundDashes?): Boolean {
-        val cut = cuts.getOrPut(dashes) { cut(dashes, outline, now) }
-        paint.pathEffect = cut.effect
-        return cut.draws
+    /** Gives [paint] the dashes as they are now. A stroke of too many is solid. */
+    fun dash(paint: Paint, dashes: LiveDashes, outline: Path, now: BoundDashes?) {
+        paint.pathEffect = cuts.getOrPut(dashes) { cut(dashes, outline, now) }.effect
     }
 
     private fun cut(dashes: LiveDashes, outline: Path, now: BoundDashes?): Cut {
@@ -177,7 +179,13 @@ internal class DashCuts {
         if (units > 0f && length == 0f) return Cut(null)
         val period = lengths.sum()
         val count = (if (units > 0f) units else length) / period * lengths.size
-        if (!(count <= MAX_DASHES)) return Cut(null, draws = false)
+        if (!(count <= MAX_DASHES)) {
+            if (!dashes.reported) {
+                Log.w("Exact", "An SVG stroke is drawn solid: its ${count.toInt()} dashes and gaps are more than 1000. Use a longer stroke-dasharray.")
+            }
+            dashes.reported = true
+            return Cut(null)
+        }
         // The margin keeps rounding from starting the next dash at the very end of the outline.
         val unit = if (units > 0f) length * 1.00001f / units else 1f
         val offset = if (dashes.offsetSite < 0) dashes.offset else glides[dashes]?.shown ?: now?.offset ?: 0f

@@ -119,14 +119,11 @@ pub fn receipt(made: Result<crate::api::Receipt, Refusal>) -> OpenVerdict {
         Err(Refusal::NoApp(why)) => return refused(explained(ids::SESSION_NO_APP, why)),
         Err(Refusal::Syntax(finding)) => return refused(*finding),
         Err(Refusal::Unsupported(why)) => {
-            let fix = Fix::command(
-                "Locate unsupported preview features",
-                Applicability::None,
-                ["exact", "check", "--strict"],
-            );
+            let argv = ["exact", "test", "web"];
+            let fix = Fix::command("Run the app's tests in a browser", Applicability::None, argv);
             let finding = Diagnostic::new(
                 ids::VERIFY_INCOMPLETE,
-                "Neither the portable preview nor the hostless UIKit model can run this app.",
+                "This app needs a browser or a device, and `exact verify` runs without one. Write its tests in `app.test.contract` and run them with `exact test web`.",
             );
             return refused(finding.actual(why).fix(fix));
         }

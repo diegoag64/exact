@@ -1318,3 +1318,44 @@ fn an_editor_fix_keeps_a_platform_import() {
     assert_eq!(edit.text, "use label from \"./sections.contract\"\n");
     assert_eq!(edit.start, edit.end);
 }
+
+#[test]
+fn quiet_push_checks_follow_the_selected_host() {
+    let dir = TempDir::new("quiet-push");
+    fs::write(
+        dir.path().join("app.json"),
+        r#"{
+            "app": {"id": "org.example.inbox", "name": "Inbox"},
+            "packages": ["@exact/notifications"],
+            "grants": ["notifications.push"],
+            "quiet_push_when_shown": true
+        }"#,
+    )
+    .unwrap();
+    let path = dir.path().join("app.contract");
+    let source = r#"use PushSubscription, subscribePush from "@exact/notifications"
+routes nav:
+  home "/"
+component App:
+  mutation phone as shape PushSubscription
+  action enable:
+    send phone = subscribePush()
+  view:
+    button "Enable" press=enable
+"#;
+    let mut session = CompileSession::new();
+    let mut check = |host| session.check_path_source_for_target(&path, source, host);
+    for host in [Some("ios"), Some("android"), None] {
+        let report = check(host);
+        assert!(report.ok, "{host:?}: {:?}", report.diagnostics);
+    }
+    let web = check(Some("web"));
+    let reason = "Only iOS and Android support quiet_push_when_shown";
+    assert!(
+        !web.ok
+            && web
+                .diagnostics
+                .iter()
+                .any(|d| d.error.message.contains(reason))
+    );
+}

@@ -72,10 +72,22 @@ fn tier1_apps_stay_on_tier1_and_balance_promotes_with_node_and_property() {
         assert!(!needs_tier2_text(&plan), "{app}");
     }
 
-    // Static `text-wrap="auto"` stays on Tier 1.
-    let auto_plan =
-        contract::compile("component App\n  view\n    text \"Auto\" text-wrap=\"auto\"\n").unwrap();
-    assert!(tier2_text_promotions(&auto_plan).is_empty());
+    for value in ["pretty", "auto"] {
+        for attribute in ["text-wrap", "text-wrap-style"] {
+            let plan = contract::compile(&format!(
+                r#"component App
+  view
+    text "Paragraph" {attribute}="{value}"
+"#
+            ))
+            .unwrap();
+            assert!(
+                tier2_text_promotions(&plan).is_empty(),
+                "{attribute}={value}"
+            );
+            assert!(style_refusals(&plan).is_empty(), "{attribute}={value}");
+        }
+    }
 
     // `text-wrap="balance"` promotes to Tier 2 and names the exact node and property.
     let balance_plan = contract::compile(
@@ -535,6 +547,10 @@ fn paragraph_styles_follow_the_call_that_supplied_each_fill() {
     for (style, key) in [
         (r#"hyphens="auto""#, "hyphens"),
         (r#"text-box-trim="trim-start""#, "text_box_trim"),
+        (
+            r#"-exact-content-transition="numeric""#,
+            "content_transition",
+        ),
     ] {
         let mut plan = contract::compile(&format!(
             r#"component App:
@@ -1223,5 +1239,18 @@ fn an_origin_check_refuses_the_text_its_build_cannot_link() {
             refusals.iter().any(|r| r.nodes == [exact_plan::NodesId(0)]),
             "{refusals:?}"
         );
+    }
+}
+
+#[test]
+fn article_reader_styles() {
+    for body in [
+        "text \"Trim\" text-box-trim=\"trim-both\"",
+        "text:\n        text \"Run\" font-weight=700\n      text \"Glyph\" overflow-wrap=\"anywhere\"",
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    article user-select=\"text\":\n      {body}\n")).unwrap();
+        assert!(style_refusals(&plan).is_empty(), "{body}");
+        assert!(exact_apple_stamp::classify::uikit_style_refusals(&plan).is_empty());
+        assert!(!exact_core_plan::selectable_text::<{u32::MAX}>(&plan,exact_plan::NodesId(1),exact_core_plan::AdmissionHost::UIKit));
     }
 }

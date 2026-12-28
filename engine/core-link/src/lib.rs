@@ -23,7 +23,7 @@ mod atoms;
 // A host made for one app links this crate too, without the readers of features it lacks.
 #[cfg(any(not(exact_core_product), exact_core_dynamic))]
 pub mod command;
-pub use atoms::{check_atoms, check_canvas_atoms};
+pub use atoms::{check_atoms, check_canvas_atoms, plan_uses_markdown_field};
 mod decorations;
 pub use decorations::check_decorations;
 mod development;
@@ -47,16 +47,17 @@ use links::{
 };
 mod native;
 pub use native::{
-    admit_appkit, admit_appkit_with_sites, admit_ios, admit_ios_account, admit_ios_with_sites,
-    android_presenter_refusals, android_target, app_clipboard_writer, check_android_commands,
-    check_android_source_plan, clipboard_writer, each_uikit_style, emit, emit_android, emit_appkit,
-    emit_appkit_development, emit_apple_with_sites, emit_images, emit_images_tier2,
-    emit_module_development, emit_native, emit_native_with_colours, emit_tier2, emit_uikit,
-    emit_uikit_development, enable_plan_updates, length_refusals, linked_styles, paint_refusal,
-    refused_filter, uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint, AppkitGaps,
-    IosArchive, PaintGap, PresenterRefusal, PresenterRefusal as AndroidPresenterRefusal,
-    ProductGaps, ANDROID_FILTER_REPAIR, ANDROID_STYLES, COMPOSITION_START_REPAIR, COMPUTED,
-    FILTER_VALUE, MOTION_REPAIR, MOTION_THEN_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
+    admit_appkit, admit_appkit_with_sites, admit_ios, admit_ios_account, admit_ios_product,
+    admit_ios_with_sites, android_presenter_refusals, android_target, app_clipboard_writer,
+    check_android_commands, check_android_source_plan, clipboard_writer, each_uikit_style, emit,
+    emit_android, emit_appkit, emit_appkit_development, emit_apple_product, emit_apple_with_sites,
+    emit_images, emit_images_tier2, emit_module_development, emit_native, emit_native_with_colours,
+    emit_tier2, emit_uikit, emit_uikit_development, enable_plan_updates, length_refusals,
+    linked_styles, paint_refusal, refused_filter, uikit_filter_repair, uikit_paint_repair,
+    unlinked_uikit_paint, AppkitGaps, IosArchive, PaintGap, PresenterRefusal,
+    PresenterRefusal as AndroidPresenterRefusal, ProductGaps, ANDROID_FILTER_REPAIR,
+    ANDROID_STYLES, COMPOSITION_START_REPAIR, COMPUTED, FILTER_VALUE, MOTION_REPAIR,
+    MOTION_THEN_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;
@@ -67,7 +68,9 @@ pub use reach::{instruction, kinds, Reach};
 pub mod reader;
 mod style;
 mod style_entries;
-pub use style::{app_accent, font_stack, loaded_input, record_texts};
+pub use style::{
+    accent_follows_dial, app_accent, follows_view, font_stack, loaded_input, record_texts,
+};
 use style_entries::style_entries;
 mod terminal;
 pub mod tier2;
@@ -123,6 +126,7 @@ fn changes_colours(plan: &Plan) -> bool {
 
 /// The code storage and evaluator features an archive needs for this plan.
 pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
+    use exact_core_plan::BindingKey;
     exact_plan::code_links::Archive {
         paged: plan.needs_code_paging(),
         defaults: !plan.declared_defaults().is_empty(),
@@ -142,6 +146,12 @@ pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
         shared_derives: exact_core_eval::shares(plan),
         run_room: exact_core_plan::pads_runs(plan),
         text_language: exact_core_plan::text_language(plan),
+        text_size_limit: exact_core_plan::text_size_limit(plan),
+        decoration_ink: exact_core_plan::decoration_ink(plan),
+        numerals: plan
+            .bindings
+            .iter()
+            .any(|b| b.is_style(exact_kernel_style::StyleId::ContentTransition)),
         accent_roles: predicates::follows_accent(plan),
         theme_modes: changes_colours(plan),
         dials: plan.has_dials(),
@@ -246,33 +256,19 @@ fn prints_file_sizes(p: &Plan) -> bool {
 }
 
 /// Whether the app writes a time in its own language or reads the tag that names its hours.
-fn uses_format_hours(p: &Plan) -> bool {
+pub fn plan_uses_format_hours(p: &Plan) -> bool {
     use exact_plan::{Opcode, Stdlib};
-    let code = p.code_bytes();
-    let mut ops = exact_plan::bytecode::instructions(&code)
-        .flatten()
-        .peekable();
-    while let Some(op) = ops.next() {
-        let id = op.args[0] as usize;
-        let uses = match op.op {
-            Opcode::Call => {
-                let times = [Stdlib::FormatTime, Stdlib::FormatDay];
-                p.format.is_some() && times.iter().any(|f| *f as usize == id)
-            }
-            Opcode::LoadResource
-                if p.str(p.resources[id].source) == exact_origin_state::time::SOURCE =>
-            {
-                let tag = p.field_index(p.resources[id].ty, "formatLocale");
-                let field = ops.peek().filter(|next| next.op == Opcode::Field);
-                tag.is_some() && field.is_none_or(|next| Some(next.args[0] as usize) == tag)
-            }
-            _ => false,
-        };
-        if uses {
-            return true;
-        }
-    }
-    false
+    let writes_times = || {
+        exact_plan::bytecode::instructions(&p.code_bytes())
+            .flatten()
+            .any(|op| {
+                op.op == Opcode::Call
+                    && [Stdlib::FormatTime, Stdlib::FormatDay]
+                        .iter()
+                        .any(|f| *f as u64 == op.args[0])
+            })
+    };
+    exact_origin_state::time::reads_format_locale(p) || p.format.is_some() && writes_times()
 }
 
 // Keep the CSS parser in the generator. A replacement plan must match
@@ -296,6 +292,7 @@ fn link_product<const EMIT: bool>(
     native_target: Option<NativeTarget>,
     literal_colours: bool,
     reach: Reach,
+    intents: bool,
     sites: &mut ProductGaps,
 ) -> Result<(String, bool, u32), String> {
     let _batch = style::theme_batch::enter(p);
@@ -320,14 +317,17 @@ fn link_product<const EMIT: bool>(
         base_links,
         with_images,
         EMIT && host != AdmissionHost::AndroidCanvas,
+        intents,
         sites,
     )?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
     let android = host == AdmissionHost::AndroidCanvas;
-    let leaves_app = has("command.openURL") || has("command.share");
+    let leaves_app = has("command.openURL") || has("command.share") || has("command.showFile");
     if android && leaves_app && !exact_core_plan::ANDROID_URL_BRIDGE {
-        return Err("Android openURL and share require --cfg exact_android_open_url".into());
+        return Err(
+            "Android openURL, share and showFile require --cfg exact_android_open_url".into(),
+        );
     }
     native::require_presenters(p, native_target)?;
     let any = reach != Reach::Plan;
@@ -349,6 +349,12 @@ fn link_product<const EMIT: bool>(
     if any || has("style.order") {
         out.push_str(exact_plan::code_links::ITEM_ORDER);
     }
+    if any || exact_core_plan::uses_safe_alignment(p) {
+        out.push_str(exact_plan::code_links::SAFE_ALIGNMENT);
+    }
+    if any || exact_core_plan::uses_fixed(p) {
+        out.push_str(exact_plan::code_links::FIXED_BOXES);
+    }
     if any || has("style.fit") {
         out.push_str(exact_plan::code_links::TEXT_FIT);
     }
@@ -359,6 +365,15 @@ fn link_product<const EMIT: bool>(
     {
         out.push_str(exact_plan::code_links::FACE_OPTIONS);
     }
+    if any || host == AdmissionHost::UIKit && has("style.max_text_size") {
+        out.push_str(exact_plan::code_links::TEXT_SIZE_LIMIT);
+    }
+    if any || has("style.content_transition") {
+        out.push_str(exact_plan::code_links::NUMERALS);
+    }
+    if any || has("style.text_decoration_color") {
+        out.push_str(exact_plan::code_links::DECORATION_INK);
+    }
     if reach == Reach::Development || exact_core_plan::text_language(p) {
         out.push_str(exact_plan::code_links::TEXT_LANGUAGE);
     }
@@ -367,6 +382,12 @@ fn link_product<const EMIT: bool>(
     }
     if p.has_dials() {
         out.push_str(exact_plan::code_links::DIALS);
+    }
+    if p.has_restoration_state() {
+        out.push_str(exact_plan::code_links::RESTORATION_STATE);
+    }
+    if any || p.has_surface_colors() {
+        out.push_str(exact_plan::code_links::SURFACE_COLORS);
     }
     let labels = matches!(
         host,
@@ -404,7 +425,7 @@ fn link_product<const EMIT: bool>(
     if any || prints_file_sizes(p) {
         out.push_str(exact_plan::code_links::FILE_SIZES);
     }
-    if any || uses_format_hours(p) {
+    if any || plan_uses_format_hours(p) {
         out.push_str(exact_plan::code_links::FORMAT_HOURS);
     }
     if any || exact_origin_state::time::reads_first_day(p) {
@@ -574,7 +595,7 @@ fn link_product<const EMIT: bool>(
         } else if !has("opcode.Send") {
             "READS"
         } else {
-            let call_sends = has("send.sources") || activity;
+            let call_sends = has("send.sources") || has("send.@share") || activity;
             match (call_sends, has("send.scheduled")) {
                 (true, true) => "SOURCES",
                 (true, false) => "CALL_SENDS",
@@ -600,6 +621,7 @@ fn link_product<const EMIT: bool>(
             || has("resource.exactDelivery")
             || has("resource.exactActivities")
             || has("resource.placedWidgets")
+            || has("resource.exactFrames")
             || (!terminal_surface && has("resource.exactSurface"))
             || activity
         {
@@ -674,7 +696,7 @@ fn link_product<const EMIT: bool>(
     // The text and field paint that only this plan's own link can hold.
     let mut own = String::new();
     let canvas = host == AdmissionHost::AndroidCanvas;
-    if (canvas || host == AdmissionHost::UIKit) && plan::field_decorations(p) {
+    if plan::field_decorations(p) {
         own += &decorations::field(p, host)?;
     }
     if (canvas || matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit))
@@ -743,7 +765,7 @@ fn link_product<const EMIT: bool>(
     select(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
-            || host == AdmissionHost::UIKit && has("command.showPicker")
+            || (apple || android) && has("command.showPicker")
             || android && plan::any_command(p, |name, n| plan::frame_command(name, n as usize))
             || (android || apple)
                 && (plan_uses_element_scroll(p)
@@ -753,7 +775,7 @@ fn link_product<const EMIT: bool>(
                     || has("command.motion")
                     || has("command.requestPictureInPicture")
                     || has("command.exitPictureInPicture"))
-            || apple && has("send.commitTextRange")
+            || apple && (has("send.commitTextRange") || has("send.@share"))
             || apple && plan::document_commands_required(p)
             || host == AdmissionHost::AppKit
                 && (has("command.saveFile.text")

@@ -136,19 +136,16 @@ pub fn run_providers(
         };
         (receiver, entry)
     };
-    #[cfg(all(
-        feature = "notifications",
-        any(feature = "origin", feature = "commands")
-    ))]
+    #[cfg(any(feature = "origin", feature = "commands"))]
     let commands =
-        api::providers::ReminderLinks::for_app(&app, &plan).is_some_and(|row| row.commands());
+        api::providers::WindowServices::for_app(&app, &plan).is_some_and(|row| row.commands());
     #[cfg(feature = "script")]
     if let Some(api::Payload::Providers(data)) = &app.payload {
         if let Some(module) = &data.module {
             calls.run_script(&plan, module.clone())?;
         }
     }
-    #[cfg(all(feature = "notifications", feature = "origin"))]
+    #[cfg(feature = "origin")]
     if let Some(api::Payload::Providers(data)) = &app.payload {
         if let Some(envelope) = data.envelope()? {
             let mut options = Options::collection(&app.id, commands, &plan, dev);
@@ -159,13 +156,16 @@ pub fn run_providers(
                 options.surfaces = surface::App::new(&app);
             }
             options.editors = editors;
-            options.reminders = receiver;
-            #[cfg(feature = "tray")]
+            #[cfg(feature = "notifications")]
+            {
+                options.reminders = receiver;
+            }
+            #[cfg(all(feature = "notifications", feature = "tray"))]
             {
                 options.badges = badges;
             }
             return window(app.name.clone(), options, move |font, channels| {
-                origin::run(
+                origin::run::<false>(
                     data_dir(&app)?,
                     app,
                     envelope,
@@ -187,7 +187,7 @@ pub fn run_providers(
         reminders: receiver,
         #[cfg(all(feature = "notifications", feature = "tray"))]
         badges,
-        #[cfg(all(feature = "notifications", feature = "commands"))]
+        #[cfg(feature = "commands")]
         commands: commands.then(|| commands::Policy::read(&plan)),
         #[cfg(feature = "tray")]
         tray: tray::Spec::read(&app.id, &plan),

@@ -78,7 +78,7 @@ See [testing](testing.md) for more steps and expectations.
 | `logic/` | A small crate that exports the data crate as the app's module |
 | `widget.contract` | The Next Trains widget, for the Home Screen and the Lock Screen |
 | `activities.contract` | The departure and service alert Live Activities |
-| `watch.contract` | An Apple Watch screen that `app.json` leaves out, because the watch cannot call an app's Rust crate yet |
+| `watch.contract` | An Apple Watch station picker and departure board that query the bundled schedule offline |
 | `deck/` | The HTML page that `/web-deck` opens in an `iframe` |
 | `deck.contract` | That `iframe`. `deck.ios.contract`, `deck.macos.contract` and `deck.android.contract` draw the same card in Contract |
 | `projector/` | The Linux GTK adapter that draws the map and train cards |
@@ -96,11 +96,9 @@ When `selectedId` or `nowMs` changes, the resource asks again. In `data/`, one
 `query` function receives the name and the arguments.
 
 The crate also answers `nextTrains`, the `refresh` that `app.json` names for the
-widget. An iPhone widget does not call a crate. It shows
+widget. A widget of an iPhone or an Android device does not call a crate. It shows
 [a value of the app's root component](../../@main/contract/reference/APP-JSON.md#iphone-widgets),
-and Caltrain has none with that name. `exact build ios`, the build that adds
-widgets to an iPhone app, also refuses Caltrain, because the app has no `app.ts`
-to answer its resources.
+and Caltrain has none with that name.
 
 The [app.json reference](../../@main/contract/reference/APP-JSON.md#system-integration)
 describes the `widgets` and `live_activities` entries.
@@ -142,11 +140,18 @@ installation. See [developing for Linux](platforms/linux.md) for the Linux tools
 
 ## Check a platform
 
-`exact check ios` and `exact check android` accept the app, but you cannot
-run it there yet. `exact build ios`, `exact dev ios` and the Android build
-refuse it, because nothing in those apps can answer its
-[Rust resources](rust-data.md). The checks for the other platforms each
-refuse a part of the app.
+On a Mac, `exact dev ios` opens the app in the Simulator and
+`exact build android` writes an APK. In both, the crate
+[answers the resources](rust-data.md#live-queries) while the app runs. On iOS it
+also draws the track and the trains of the line map. Android shows
+[only the stations](rust-data.md#draw-a-canvas-with-the-same-crate) there.
+The sky and the panel with the next stop are drawn by shaders, so on these
+platforms you see their text without the effects.
+
+The Apple Watch app reads the schedule directly from the data crate. To run it on
+a paired simulator, [build it from a checkout](https://github.com/expo/exact/blob/main/apps/caltrain/README.md#run-the-watch-app).
+Tap **Change station** to choose a stop. The watch remembers it when you
+reopen the app. The times come from the example schedule.
 
 To check the Rust resources on the web, you also need `exact-web-bake`.
 If you installed only the CLI, run `cargo build --locked -p exact-web-bake` at
@@ -155,6 +160,6 @@ before returning to `apps/caltrain`.
 
 | Command | What it refuses |
 | --- | --- |
-| `exact check macos` | `caltrain-logic`, until you configure `host.macos.store` with `store.rs` or supply `app.ts` |
+| `exact check macos` | `caltrain-logic`, because a Mac window [cannot show the canvas](rust-data.md#draw-a-canvas-with-the-same-crate) that it draws |
 | `exact check linux` | The service alert, until `app.json` names its public HTTPS address in `host.linux.activityUpdates` inside a signed drawing release (`delivery.json` and `host.linux.updates`) |
 | `exact check web` | The station data, because a static site needs [Rust resources](../../@main/web/REFERENCE.md#refusals) with arguments that are known when it is built |

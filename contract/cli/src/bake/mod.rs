@@ -1308,6 +1308,28 @@ component App:
         assert_eq!((frame.width, frame.height), (24., 130.));
     }
 
+    /// A box between two opposing insets passes the start edge only where its own `align-self`
+    /// is `unsafe`.
+    #[test]
+    fn bake_lets_an_unsafe_positioned_box_pass_the_start_edge() {
+        for (align, y) in [("center", 0.), ("safe center", 0.), ("unsafe center", -20.)] {
+            let plan = crate::compile(&format!(
+                r#"component App:
+  view:
+    view position="relative" width=100 height=100:
+      view position="absolute" top=0 bottom=0 width=20 height=140 align-self="{align}" testId="box"
+"#
+            ))
+            .unwrap();
+            let mut session = BakedSession::boot(plan, NoData, BootOptions::default()).unwrap();
+            session
+                .compute_layout(session.roots()[0], 300., 600.)
+                .unwrap();
+            let id = session.tree().find_by_test_id("box")[0];
+            assert_eq!(session.frame(id).y, y, "{align}");
+        }
+    }
+
     #[test]
     fn bake_keeps_the_authored_percentage_until_the_basis_is_known() {
         let plan = crate::compile(

@@ -73,6 +73,15 @@ pub(super) struct WindowState {
     /// The foreground interval of the press being dispatched, consumed by its first save.
     #[cfg(exact_mac_text_export)]
     pub(super) export_activation: u32,
+    /// Only a host that links `showPicker` keeps a press across turns.
+    #[cfg(all(
+        not(exact_core_no_std),
+        any(
+            exact_show_picker,
+            all(not(exact_core_product), any(test, target_os = "ios"))
+        )
+    ))]
+    pub(super) picker: Option<Box<host_commands::PickerActivation>>,
     /// Host commands in action order, before field names resolve.
     #[cfg(not(exact_core_no_std))]
     pub(super) pending_host_commands: Vec<PendingHostCommand>,
@@ -87,12 +96,12 @@ pub(super) struct WindowState {
     /// The motions that the host has yet to answer for.
     #[cfg(exact_motion_results)]
     pub(super) motions: Vec<super::motion_results::Motion>,
-    /// The mutations that wait for the host's answer to a [`HostCommand::CommitRange`].
+    /// Only the command that issued a ticket may answer it.
     #[cfg(all(
         not(exact_core_no_std),
-        any(not(exact_core_product), exact_text_ranges)
+        any(not(exact_core_product), exact_text_ranges, exact_share_results)
     ))]
-    pub(super) range_commits: Vec<Capability>,
+    pub(super) command_calls: Vec<(&'static str, Capability)>,
     /// The sends of Live Activities that a carrier would have taken.
     #[cfg(exact_activities)]
     pub(super) activity_sends: Vec<ActivitySend>,
@@ -191,10 +200,11 @@ impl WindowState {
     }
 }
 
-/// Opt-in kept-answers state for plans declaring `keep` resources (`LLP 1240.002` D4, `LLP 1240.004` D2).
-/// Boxed lazily inside `CoreEngine` so non-`keep` plans allocate zero bytes (`P9`).
+/// Allocated on demand for kept answers or window restoration.
 #[derive(Default)]
 pub(super) struct KeptStore {
+    #[cfg(all(exact_restoration_state, not(exact_core_no_std)))]
+    pub(super) window_defaults: Vec<(exact_plan::SlotsId, exact_plan::Value)>,
     pub(super) image: exact_core_plan::kept::KeptImage,
     pub(super) dirty: bool,
     pub(super) sizes: exact_core_plan::kept::Sizes,
@@ -382,6 +392,9 @@ pub(super) struct TurnLog {
     /// The lines of `next_limit` that a device host has logged.
     #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
     pub(super) limits: alloc::collections::BTreeSet<String>,
+    /// Whether a `scrollBy(x, y)` that `next_limit` has not reported found no scroller.
+    #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
+    pub(super) no_page: bool,
     /// The solver's refusal of the last resize, if one refused it.
     pub(super) resize_refused: Option<LayoutRefusalKey>,
     /// Why the last measurement was refused, in a development build.
@@ -524,6 +537,9 @@ pub(super) struct Measured {
         any(exact_range_frames, not(exact_core_product))
     ))]
     pub(super) ranges: Option<exact_core_plan::RangeReader>,
+    /// How far the window has scrolled the page, on a host that scrolls it outside the scene.
+    #[cfg(not(exact_core_product))]
+    pub(super) page: [f32; 2],
 }
 
 /// Scene publication, node numbering, projection cache, route entries, and native chrome state.

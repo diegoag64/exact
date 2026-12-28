@@ -7,7 +7,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         + &fs::read_to_string(swift_dir.join("BackStack.swift")).unwrap()
         + &fs::read_to_string(swift_dir.join("HistoryPop.swift")).unwrap();
     let modal_src = fs::read_to_string(swift_dir.join("ModalPresent.swift")).unwrap();
-    let dialogs_src = fs::read_to_string(swift_dir.join("Dialogs.swift")).unwrap();
+    let dialogs_src = fs::read_to_string(swift_dir.join("Dialogs.swift")).unwrap()
+        + &fs::read_to_string(swift_dir.join("DialogPresentation.swift")).unwrap();
     let app_src = fs::read_to_string(swift_dir.join("App.swift")).unwrap();
 
     let anim_helpers_src = applier_helpers::extract_applier_animation_helpers(&applier_src);

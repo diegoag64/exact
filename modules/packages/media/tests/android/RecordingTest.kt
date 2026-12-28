@@ -55,13 +55,13 @@ fun main() {
         frame(0.0)
 
         var outcome: Result<ByteArray>? = null
-        context.permission = { false }
+        context.permissions = { names -> names.associateWith { false } }
         call(start) { outcome = it }
         check(outcome?.exceptionOrNull() is ExactPermissionDenied) { "denied: $outcome" }
         check(MediaRecorder.preparing.count == 1L)
 
         var permission: Continuation<Boolean>? = null
-        context.permission = { suspendCoroutine { permission = it } }
+        context.permissions = { names -> mapOf(names.single() to suspendCoroutine { permission = it }) }
         var cancelled = false
         fun stopBeforeRecording() = call(stop) {
             val message = it.exceptionOrNull()?.message
@@ -75,7 +75,7 @@ fun main() {
         check(cancelled && MediaRecorder.starts == 0)
         frame(0.0)
 
-        context.permission = { true }
+        context.permissions = { names -> names.associateWith { true } }
         cancelled = false
         call(start) { cancelled = it.isFailure }
         check(MediaRecorder.preparing.await(10, TimeUnit.SECONDS))

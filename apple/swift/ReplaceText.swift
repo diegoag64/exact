@@ -21,7 +21,8 @@ extension SessionView {
         else { return }
         focused = true
         if let format { return format() }
-        edit.normalized(singleLine: field is UITextField).apply(to: field)
+        guard let node = snapshot?.node(edit.node) else { return }
+        edit.normalized(singleLine: node.flags & SceneFlag.fieldMultiline == 0).apply(to: field)
       }
     }
     return focused

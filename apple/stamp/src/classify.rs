@@ -192,7 +192,7 @@ pub fn classify_with_manifest(
 }
 
 /// A second session owner could replace the call's play-and-record category.
-pub fn check_call_audio(plan: &Plan) -> Result<(), String> {
+pub fn check_call_audio(plan: &Plan, manifest: &serde_json::Value) -> Result<(), String> {
     let recorder = plan.modules.iter().any(|op| {
         local::provider_interface(plan.str(op.package)) == local::media::PACKAGE_ID
             && matches!(
@@ -204,6 +204,10 @@ pub fn check_call_audio(plan: &Plan) -> Result<(), String> {
         local::media::PACKAGE_ID
     } else if exact_core_link::plan_uses_video(plan) {
         "UIKit video"
+    } else if manifest.get("audio_session").is_some()
+        && exact_core_plan::native_tables::uses_audio(plan)
+    {
+        return Err("The audio element and the device.calls provider both configure AVAudioSession. Omit audio_session from app.json or remove the call provider.".into());
     } else {
         return Ok(());
     };
@@ -270,7 +274,7 @@ pub(crate) fn classify_and_compile(
     let invalid = |why| StampError::new("stamp.manifest-invalid", why);
     if local::ios_calls_requested(&manifest.json).map_err(invalid)? {
         local::check_ios_calls(req.app_dir, &plan).map_err(invalid)?;
-        check_call_audio(&plan).map_err(invalid)?;
+        check_call_audio(&plan, &manifest.json).map_err(invalid)?;
     }
     if let Err(errors) = contract::check_plan_target(&plan, "ios", Some(&map), &contract_path) {
         for err in errors {
@@ -398,6 +402,18 @@ pub(crate) fn classify_and_compile(
             }
         }
     }
+    if local::check_apple_client(&plan, &manifest.json, &plist.bundle_id)
+        .map_err(|e| StampError::new("stamp.manifest-invalid", e))?
+        && local::approves(&manifest.json, APPLE_SIGN_IN)
+    {
+        entitlements.enable_apple_sign_in();
+    }
+    if packages
+        .values()
+        .any(|id| local::provider_interface(id) == local::calls::PACKAGE_ID)
+    {
+        entitlements.enable_push(development || req.sdk == SdkTarget::Simulator);
+    }
     if packages
         .values()
         .any(|id| local::provider_interface(id) == local::passkeys::PACKAGE_ID)
@@ -423,10 +439,17 @@ pub(crate) fn classify_and_compile(
         && check_protocols(req.app_dir, &manifest, &plan)
             .map_err(|e| StampError::new("stamp.manifest-invalid", e))?;
     let links_writer = writer == Ok(true) && !(stock_copy && reasons.is_empty());
-    let needs_link = local || links_writer || needs_entitlements || custom_scheme;
     let app_code = ["app.ts", "app.ibc"]
         .iter()
         .any(|name| req.app_dir.join(name).is_file());
+    let needs_link = local
+        || links_writer
+        || needs_entitlements
+        || custom_scheme
+        || app_code
+            && reasons
+                .iter()
+                .any(|r| matches!(r.kind.as_str(), "ibex_runtime_unlinked" | "app_data_source"));
     if let Some(host) = template {
         let full = map.unpruned().map_or(&plan, |(full, _)| full);
         let part = if needs_link { "module SDK" } else { "template" };
@@ -442,8 +465,12 @@ pub(crate) fn classify_and_compile(
         if exact_core_link::plan_uses_video(full) && !linked("exact/video", "video") {
             standalone("video_unsupported", "video playback");
         }
-        if manifest.runs_at_launch() {
+        let launch = manifest.runs_at_launch();
+        if launch && !local {
             standalone("app_launch_unsupported", "app.launch support");
+        }
+        if manifest.maps_spotlight() {
+            standalone("spotlight_unsupported", "app.spotlight support");
         }
         if local::subscribes_to_push(&plan) {
             standalone("push_unsupported", "support for `subscribePush`");
@@ -460,6 +487,9 @@ pub(crate) fn classify_and_compile(
             );
             contract_reason(&mut reasons, kind, detail);
         };
+        if launch && local && !host.module_launch {
+            unsupported("app_launch_unsupported", "app.launch");
+        }
         use exact_plan::EventKind::Scrollend;
         use exact_schema::{safe_area, PropId};
         if lacks(host.scroll_policy) && uses_any_prop(full, &safe_area::SCROLL_PROPERTIES) {
@@ -891,7 +921,7 @@ fn contract_reason(out: &mut Vec<NativeReason>, kind: &str, detail: impl Into<St
 
 pub const TOUCH_ACTION_HINT: &str = r#"Use a literal `touch-action` value. "auto" leaves scrolling to UIKit, "none" blocks it, "pan-x" allows left and right, and "pan-y" allows up and down."#;
 
-pub const WRAP_HINT: &str = "Write a literal `overflow-wrap=\"anywhere\"` or `\"break-word\"` on the outermost `text` of the paragraph.";
+pub const WRAP_HINT: &str = "Write a literal `overflow-wrap=\"anywhere\"` or `\"break-word\"` on the outermost `text` of the paragraph. In a button, that is a `text` inside it.";
 
 pub fn style_binding(plan: &Plan, site: u32, name: &str) -> Option<BindingsId> {
     let style = StyleId::from_name(name)?;
@@ -942,6 +972,16 @@ fn classify_plan(
     template: &HostTemplate,
     reasons: &mut Vec<NativeReason>,
 ) -> Result<(), StampError> {
+    if !template.scroll_phase_and_flash
+        && (exact_core_plan::geometry_scroll_phase(plan)
+            || exact_core_plan::any_command(plan, |name, _| name == "flashScrollIndicators"))
+    {
+        contract_reason(
+            reasons,
+            "scroll_features_unlinked",
+            "For scroll.phase or flashScrollIndicators, update the iOS host pack or build the app from source.",
+        );
+    }
     if !template.show_picker && exact_core_plan::any_command(plan, |name, _| name == "showPicker") {
         contract_reason(
             reasons,
@@ -965,6 +1005,7 @@ fn classify_plan(
         ("video_part_unlinked", unlinked_video_part(plan)),
         ("video_picture_unlinked", unlinked_video_picture(plan)),
         ("list_placement_unlinked", unlinked_list_placement(plan)),
+        ("list_pins_unlinked", unlinked_list_pins(plan)),
         ("list_selection_unlinked", unlinked_list_selection(plan)),
         ("split_reader_unlinked", unlinked_split_reader(plan)),
         ("pane_choice_unlinked", unlinked_pane_choice(plan)),

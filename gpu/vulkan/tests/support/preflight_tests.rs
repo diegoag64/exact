@@ -46,6 +46,7 @@ fn whole_check(
             }
         }
     }
+    p.mesh_draw(c)?;
     let strict = p.cx.profile.vertex_binding != Path::Legacy && p.cx.profile.robustness2;
     let check_vertex_slices = |indirect: bool| {
         pipeline.vertices.iter().enumerate().try_for_each(|(slot, vertex)| {
@@ -62,14 +63,16 @@ fn whole_check(
     let (span, instances, indexed) = match c {
         Draw(s, i) => (s, i, false),
         DrawIndexed(s, _, i) => (s, i, true),
-        DrawIndexedIndirect(..) if !(p.cx.profile.maintenance5 && p.cx.profile.robustness2) => {
+        DrawIndexedIndirect(..) | MultiDrawIndexedIndirectCount(..)
+            if !(p.cx.profile.maintenance5 && p.cx.profile.robustness2) =>
+        {
             return Err("Vulkan indexed indirect requires sized robust index fetch (maintenance5 and robustness2); fix: use DrawIndexed".into());
         }
-        DrawIndexedIndirect(..) => {
+        DrawIndexedIndirect(..) | MultiDrawIndexedIndirectCount(..) => {
             p.index_values()?;
             return check_vertex_slices(true);
         }
-        DrawIndirect(..) => return check_vertex_slices(true),
+        DrawIndirect(..) | MultiDrawIndirectCount(..) => return check_vertex_slices(true),
         _ => unreachable!("draw commands only"),
     };
     if instances.start != 0 && !p.caps.contains(Capabilities::BASE_INSTANCE) {

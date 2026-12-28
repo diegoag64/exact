@@ -178,6 +178,7 @@ final class Snapshot {
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    case .label: return names[id].map { _ in ExactSceneLabel() } as? T
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     default: return nil
@@ -202,7 +203,10 @@ func projectNativeNavigationItem(_ host: SessionView, _ controller: UIViewContro
 @MainActor func usesOwnerViewport(_ host: SessionView) -> Bool { host.ownerViewport }
 
 func sheetKeyboardDepth(_: SessionView, _: CGRect, in _: UIView?) -> CGFloat { 0 }
+@MainActor func prepareFirstBar(_ host: SessionView) { host.firstBars += 1 }
+
 final class SessionView: UIView {
+  var firstBars = 0
   var sheetStack: UINavigationController?
   var publishingLayout = false
   func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { [:] }
@@ -381,6 +385,7 @@ struct PrePushAndInsetProbeMain {
       session.snapshot = scene
       try! session.presentEntries()
       check(nav.viewControllers.count == 2, "missing restored history")
+      check(session.firstBars == 0, "a later placement asked for the first bar again")
       check(nav.largeAtInstall == large, "restored title was configured after installation")
 
       let next = SpyNav(rootViewController: UIViewController())
@@ -414,6 +419,7 @@ struct PrePushAndInsetProbeMain {
       session.modals.reportedBounds[5] = nil
       session.sheetStack = stack
       try! session.presentEntries()
+      check(session.firstBars == 1, "the first placement asked for no bar")
       check(stack.pushedRoot, "a fresh sheet replaced its first controller")
       presenter.dismiss(animated: false)
       sheetWindow.isHidden = true
@@ -557,6 +563,7 @@ struct PrePushAndInsetProbeMain {
         node: 28, route: 20, header: 25, ordinal: 0, flags: chromeReadoutFlag)
       let status = UILabel()
       session.views[28] = status
+      scene.names[22] = "Return"
       scene.nodes[22] = ExactSceneNode(node: 22, flags: SceneFlag.disabled)
       let edge = nav.interactivePopGestureRecognizer!
       let stock = edge.delegate

@@ -288,7 +288,9 @@ final class GestureSessionHost {
     for (i, pair) in values.enumerated() where mask & (1 << i) != 0 {
       let active = exact_gesture_observe_style(
         raw, id, UInt32(i), Double(pair.0), Double(pair.1), time ?? 0)
-      if time != nil && active { setDisplayLink(true) }
+      if time != nil && active && !finishGestureStyle(sessionView, raw, id, UInt32(i)) {
+        setDisplayLink(true)
+      }
     }
   }
 
@@ -933,3 +935,7 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
 @MainActor func applyGestureTransform(_ row: ExactSceneTransform, in host: SessionView) -> Bool {
   GestureSessionHost.applyTransform(row, in: host)
 }
+
+@inline(__always) private func finishGestureStyle<T>(
+  _: T?, _: UnsafeMutableRawPointer, _: UInt64, _: UInt32
+) -> Bool { false }

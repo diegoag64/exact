@@ -38,7 +38,7 @@ internal class ExactPresentationGate {
     private var consumed = 0L
     private var owner = 0L
     private var pending = 0
-    private var permission: String? = null
+    private var permissions: Set<String>? = null
     var nextCode = 0x4000
         private set
 
@@ -75,30 +75,30 @@ internal class ExactPresentationGate {
         return true
     }
 
-    fun begin(ticket: Long, name: String?): Int {
+    fun begin(ticket: Long, names: Set<String>?): Int {
         check(foreground && ticket > 0 && owner == ticket && pending == 0) { "No presentation slot" }
         check(nextCode <= 0xffff) { "Android activity result codes exhausted" }
-        permission = name
+        permissions = names
         pending = nextCode++
         return pending
     }
 
-    fun take(code: Int, name: String?): Boolean {
-        if (pending == 0 || pending != code || permission != name || owner == 0L) return false
+    fun take(code: Int, names: Set<String>?): Boolean {
+        if (pending == 0 || pending != code || permissions != names || owner == 0L) return false
         pending = 0
-        permission = null
+        permissions = null
         return true
     }
 
-    fun cancelPermission(code: Int): Boolean = permission != null && take(code, permission)
+    fun cancelPermission(code: Int): Boolean = permissions != null && take(code, permissions)
 
     fun release(ticket: Long, finish: (Int) -> Unit): Boolean {
         if (owner != ticket || owner == 0L) return false
-        val activity = if (permission == null) pending else 0
+        val activity = if (permissions == null) pending else 0
         owner = 0
         buffered = null
         pending = 0
-        permission = null
+        permissions = null
         if (activity != 0) finish(activity)
         return true
     }
@@ -202,7 +202,7 @@ class ExactModuleContext internal constructor(
         latest?.finish()
     }
 
-    internal var permission: (suspend (String) -> Boolean)? = null
+    internal var permissions: (suspend (Set<String>) -> Map<String, Boolean>)? = null
     internal var launch: (suspend (Intent) -> ExactActivityResult)? = null
 
     /** The screen that asked is gone. Only a call that presents ends with it. */
@@ -214,7 +214,14 @@ class ExactModuleContext internal constructor(
      * started the call, or if Android closed the dialog without an answer.
      */
     suspend fun requestPermission(name: String): Boolean =
-        checkNotNull(permission) { "No permission request slot" }(name)
+        requestPermissions(listOf(name)).getValue(name)
+
+    /** Ask for related permissions together. Android can grant only some of them. */
+    suspend fun requestPermissions(names: List<String>): Map<String, Boolean> {
+        val requested = names.toSet()
+        require(requested.isNotEmpty() && requested.size == names.size) { "Expected distinct permission names" }
+        return checkNotNull(permissions) { "No permission request slot" }(requested)
+    }
 
     /** Launch a picker whose result belongs to this invocation. */
     suspend fun present(intent: Intent): ExactActivityResult =
@@ -243,6 +250,10 @@ class ExactModuleContext internal constructor(
     var stopped: Boolean
         get() = (session ?: this).hidden
         internal set(value) { hidden = value }
+
+    /** Read on the main thread. A dialog can take focus while the activity stays resumed. */
+    val resumed: Boolean
+        get() = !stopped && !(session ?: this).paused
 
     private class CaptureScope {
         val lock = Any()
@@ -599,7 +610,7 @@ class ExactModuleContext internal constructor(
             cleanup.toList().also { cleanup.clear() }
         }
         finishSamples()
-        permission = null
+        permissions = null
         launch = null
         for (stop in stops) runCatching { stop() }
         frameCallbacks.clear()

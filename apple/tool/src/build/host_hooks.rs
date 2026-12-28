@@ -6,6 +6,8 @@ impl SwiftHooks {
         let reads = |record, name| reloadable || plan.optional_fields(record).any(|f| f == name);
         let caps = r#"getModifierState("CapsLock")"#;
         self.press_detail = reloadable || plan.reads_mouse_record();
+        self.press_activation =
+            self.press_detail || selection::has_role(plan, &["option", "treeitem", "gridcell"]);
         self.key_target = reads("KeyboardEvent", "target");
         self.press_pointer = reads("MouseEvent", "pointerType");
         self.key_caps = reads("KeyboardEvent", caps);
@@ -37,6 +39,8 @@ impl SwiftHooks {
         // A fullscreen route takes the host out of the window. These still work above it.
         let covered =
             self.window_host && (self.menu_commands || self.undo_button || self.pad_buttons);
+        let collection = self.local_collection || self.account_view;
+        let quick_actions = self.icon_rows || self.icon_items;
         swift_sources! { out;
             !self.window_host => ["extension SessionView { @inline(__always) func navigationAccessibility(_ content: () -> [Any]) -> [Any]? { content() } }\n"];
             self.surfaces => ["@MainActor @inline(__always) func isSpokenSurface(_ view: SessionView, _ child: UIView) -> Bool { (child as? SurfaceView)?.isSpoken == true }\n"];
@@ -45,12 +49,25 @@ impl SwiftHooks {
             self.recycled_glass_groups => [include_str!("../../../glass/GroupMounts.swift")];
             self.press_detail => [include_str!("../../../press/PressDetail.swift")]
                 else "extension SessionView { @objc func press(_ control: UIControl) { controlPress(control, value: \"\") } }\n";
+            self.shortcuts || self.accessibility_actions => [include_str!("../../../keyboard/CommandTarget.swift")];
+            self.accessibility_actions => [
+                include_str!("../../../accessibility/SystemActions.swift"),
+                swift(self.scene_content, include_str!("../../../accessibility/PageActions.swift"), ""),
+                swift(self.alerts, include_str!("../../../accessibility/BannerActions.swift"),
+                    "extension UIControl { fileprivate func inActionBanner(over container: UIView) -> Bool { false } }\n")
+            ];
             self.shortcuts => [
                 include_str!("../../../keyboard/Shortcuts.swift"),
                 swift(self.menu_commands, include_str!("../../../system-bars/MenuCommands.swift"), ""),
                 swift(self.undo_button, include_str!("../../../keyboard/UndoButton.swift"), ""),
+                swift(self.pad_buttons, include_str!("../../../keyboard/PadInputs.swift"), ""),
                 swift(self.pad_buttons, include_str!("../../../keyboard/PadKeys.swift"), ""),
                 swift(self.pad_buttons, include_str!("../../../keyboard/PadButtons.swift"), ""),
+                swift(self.pad_buttons && self.field_keys, include_str!("../../../keyboard/PadHolds.swift"), ""),
+                swift(self.pad_buttons && self.field_keys, include_str!("../../../keyboard/PadEvent.swift"), ""),
+                swift(self.pad_buttons, swift(self.field_keys,
+                    include_str!("../../../keyboard/PadInput.swift"),
+                    include_str!("../../../keyboard/PadPress.swift")), ""),
                 "private func shortcutBarItem(_ scene: Snapshot, _ id: UInt32) -> Bool { ",
                 swift(self.native_hints, "scene.row(id, .chromeitem) as ExactSceneChromeItem? != nil", "false"),
                 " }\nprivate func shortcutMenuOnly(_ scene: Snapshot, _ id: UInt32) -> Bool { ",
@@ -63,10 +80,19 @@ impl SwiftHooks {
                     "KeyboardHost.firstResponder(in: host.window ?? host) as? UITextInput"), "nil"),
                 " }\n"
             ];
-            self.icon_rows || self.icon_items => [include_str!("../../../quick-actions/Launch.swift")];
-            self.icon_items && !self.icon_rows => ["@MainActor private func holdIconRow(_: ScreenController, _: UIApplicationShortcutItem) {}\n@MainActor private func pressIconRow(_: ScreenController, _: UIApplicationShortcutItem) -> Bool { false }\n"];
+            quick_actions && !collection => ["typealias IconScreen = ScreenController\n", include_str!("../../../quick-actions/Launch.swift")];
+            quick_actions && collection => [
+                swift(self.account_view, "typealias IconScreen = AccountOriginStartup\n", "typealias IconScreen = OriginStartup\n"),
+                include_str!("../../../quick-actions/Collection.swift")
+            ];
+            self.icon_items && !self.icon_rows => ["@MainActor private func holdIconRow(_: IconScreen, _: UIApplicationShortcutItem) {}\n@MainActor private func pressIconRow(_: IconScreen, _: UIApplicationShortcutItem) -> Bool { false }\n"];
             self.icon_rows => [
                 include_str!("../../../quick-actions/IconMenu.swift"),
+                "@MainActor private func iconSession(_ screen: IconScreen) -> SessionView? { ",
+                swift(collection, "screen.mounted", "screen.soleSession"),
+                " }\n@MainActor private func iconLocation(_ session: UnsafeMutableRawPointer) -> String { ",
+                swift(self.window_host, "stringBytes { exact_session_url(session, $0) }", "\"/\""),
+                " }\n",
                 "@MainActor private func iconRowSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> String? { ",
                 swift(self.images, "(scene.row(id, .imagesource) as ExactSceneImageSource?)?.kind == 2 ? host.currentImageSource(scene, id) : nil", "nil"),
                 " }\n@MainActor private func iconRowLink(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> String? { ",
@@ -180,11 +206,16 @@ impl SwiftHooks {
             let _ = writeln!(out, "@MainActor @inline(__always) func isNativeViewHook(_ view: SessionView, _ child: UIView) -> Bool {{ {contained} }}");
         }
         swift_sources! { out;
+            self.back_display => [include_str!("../../../title/BackTitle.swift")]
+                else include_str!("../../../title/NoBackTitle.swift");
+            self.bar_axis => [include_str!("../../../panes/BarAxis.swift")]
+                else "@MainActor @inline(__always) func applyBarAxis(_ item: UIBarButtonItem, _ flags: UInt32) {}\n";
             self.header_default => [include_str!("../../../confirmation/BarConfirmation.swift")]
                 else "@MainActor @inline(__always) func applyBarConfirmation(_ item: UIBarButtonItem, _ scene: Snapshot, _ id: UInt32) -> Bool { false }\n\
                       @MainActor @inline(__always) func barRole(_ flags: UInt32) -> (item: UIBarButtonItem.SystemItem, word: String)? { nil }\n";
             self.chrome_prominence => [include_str!("../../../swift/ChromeProminence.swift")]
                 else "@MainActor @inline(__always) func applyBarProminence(_ item: UIBarButtonItem, _ scene: Snapshot, _ id: UInt32) {}\n";
+            self.button && self.destructive_button => [include_str!("../../../glass/ButtonRole.swift")];
             self.button && self.native_hints => ["func sceneButtonFace(_ s: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {\n\
                  guard let r: ExactSceneButtonFace = s.row(id, .buttonface) else { return nil }\n\
                  return ButtonFaceOverride(style: r.style, controlSize: r.control_size, imagePlacement: r.image_placement, flags: r.flags, imagePadding: r.image_padding, insetTop: r.inset_top, insetRight: r.inset_right, insetBottom: r.inset_bottom, insetLeft: r.inset_left, cornerStyle: r.corner_style, cornerRadius: r.corner_radius, textAlign: r.text_align, lineBreak: r.line_break, tintLight: r.tint_light, tintDark: r.tint_dark)\n\
@@ -290,11 +321,13 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
                 "@MainActor @inline(__always) func buttonSymbolIdentityHook(_ view: SessionView, _ button: SceneButton) -> (UInt32, UInt32, String)? { view.buttonSymbolIdentity(button) }\n\
                  @MainActor @inline(__always) func queueButtonFaceSizeHook(_ view: SessionView, _ node: UInt32, _ generation: UInt32, _ source: String, _ size: CGSize?) { view.reportButtonFaceSize(node, generation, source, size) }\n"
             ];
+            self.symbol_value => [include_str!("../../../image-pipeline/SymbolValue.swift")];
+            self.symbol_replace => [include_str!("../../../symbol-replace/Image.swift")];
+            self.symbol_replace && self.button => [include_str!("../../../symbol-replace/Button.swift")];
             self.images && self.symbol_paint => [
                 exact_scene_images::SYMBOL_INK_SWIFT,
                 include_str!("../../../image-pipeline/SymbolPaint.swift")
             ];
-            self.image_edges => [crate::build::images::IMAGE_EDGES];
         }
         self.image_events.emit(out);
         out.when(self.later_rows, LATER_ROWS_HOOK);

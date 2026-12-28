@@ -37,13 +37,23 @@ impl Format {
             let layout: IDWriteTextLayout1 = layout.cast()?;
             layout.SetCharacterSpacing(0., self.spacing, 0., range)?;
         }
-        if self.tabular {
-            let figures = factory.CreateTypography()?;
-            figures.AddFontFeature(DWRITE_FONT_FEATURE {
-                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-                parameter: 1,
-            })?;
-            layout.SetTypography(&figures, range)?;
+        if self.spacing != 0. || self.tabular {
+            let features = factory.CreateTypography()?;
+            let set = |tag, parameter| {
+                features.AddFontFeature(DWRITE_FONT_FEATURE {
+                    nameTag: tag,
+                    parameter,
+                })
+            };
+            if self.spacing != 0. {
+                // Spaced letters form no optional ligatures (CSS Text 3 §7.2).
+                set(DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0)?;
+                set(DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0)?;
+            }
+            if self.tabular {
+                set(DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1)?;
+            }
+            layout.SetTypography(&features, range)?;
         }
         if let Some(list) = &self.list {
             list.share(layout, text, 0)?;

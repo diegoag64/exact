@@ -11,6 +11,47 @@ use contract_syntax::{File, Span};
 use contract_types::strings::Strings;
 use std::path::Path;
 
+/// Read authority for the Apple share sheet comes only from app.json.
+pub(crate) fn share(manifest: &crate::Manifest) -> exact_grants::GrantSet {
+    use exact_grants::{Grant, GrantSet};
+    let mut reads = GrantSet::none();
+    let lines = manifest.json["grants"].as_array().into_iter().flatten();
+    for line in lines.filter_map(|g| g.as_str()) {
+        if line.contains(['\r', '\n']) || line.split_whitespace().next() != Some("fs.read") {
+            continue;
+        }
+        let Ok(set) = GrantSet::parse(line) else {
+            continue;
+        };
+        for grant in set.iter() {
+            let Grant::FsRead(prefix) = grant else {
+                continue;
+            };
+            let parts = prefix.components();
+            if parts[0] == "app:"
+                && parts
+                    .get(1)
+                    .is_none_or(|root| matches!(root.as_str(), "data" | "cache" | "tmp"))
+            {
+                reads = reads.with(grant.clone());
+            }
+        }
+    }
+    reads
+}
+
+pub(crate) fn share_permitted(grants: &exact_grants::GrantSet, path: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.next() == Some("app:")
+        && matches!(parts.next(), Some("data" | "cache" | "tmp"))
+        && parts.next().is_some()
+        && !path.ends_with('/')
+        && !path.contains("//")
+        && !path.contains(['%', '\\', '\0'])
+        && path.len() <= exact_grants::MAX_APP_FILE_PATH
+        && grants.permits(&exact_grants::Operation::FsRead { path: path.into() })
+}
+
 #[derive(Clone)]
 pub(crate) struct FetchGrants {
     span: Span,

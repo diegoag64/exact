@@ -1,17 +1,26 @@
 package exact.modules.exact_media
 
 import android.app.Activity
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
 import android.media.MediaCodecList
 import android.media.MediaRecorder
+import android.os.Handler
 import android.util.Range
 import android.util.Size
+import android.view.TextureView
+import android.widget.FrameLayout
+import exact.android.ExactCallFailure
+import exact.android.ExactModule
 import exact.android.ExactModuleContext
+import exact.android.ExactNativeEvents
 import exact.android.ExactPermissionDenied
 import exact.android.app.Answer
 import exact.android.app.Arguments
 import exact.android.app.GeneratedLocalCalls
+import exact.modules.exact_media.photo.viewfinder
 import java.io.File
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
@@ -59,10 +68,11 @@ private class App {
     val files get() = File(activity.cacheDir, "tmp").list().orEmpty().size
 
     init {
-        context.permission = { name ->
+        context.permissions = { names ->
+            val name = names.single()
             asked.add(name)
             if (answer) activity.granted.add(name)
-            answer
+            mapOf(name to answer)
         }
     }
 
@@ -175,6 +185,177 @@ private fun oneMicrophone() {
     }
 }
 
+private class Screen(private val app: App) {
+    private val events = ExactNativeEvents({ _, _ -> }, { _, _, _ -> })
+    val finder = viewfinder(app.context).create(object : ExactModule(app.context) {}, emptyMap(), events)
+    private val view = finder.view as FrameLayout
+    lateinit var texture: SurfaceTexture
+    val listener get() = checkNotNull((view.children.single() as TextureView).surfaceTextureListener)
+
+    init { view.onVisibilityAggregated(true) }
+
+    fun open() {
+        val preview = view.children.single() as TextureView
+        texture = SurfaceTexture()
+        listener.onSurfaceTextureAvailable(texture, preview.width, preview.height)
+    }
+
+    fun picture() = listener.onSurfaceTextureUpdated(texture)
+    fun turn() = finder.setProps(mapOf("facingMode" to "user"))
+
+    fun close() {
+        finder.destroy()
+        app.calls.close()
+        app.context.close()
+    }
+}
+
+private fun openingPreview() {
+    val app = App()
+    app.activity.granted.add(SOUND)
+    app.activity.request = { check(it == CAMERA) }
+    val screen = Screen(app)
+    app.context.permissions = { names ->
+        app.activity.granted.add(names.single())
+        app.activity.watchers.single().onActivityResumed(app.activity)
+        names.associateWith { true }
+    }
+    val timeout = app.start()
+    check(timeout() == null) { "Start did not wait for the opening preview" }
+    val timer = Handler.timers.keys.single()
+    check(Handler.timers.remove(timer)!! in 1..5000L)
+    timer.run()
+    check((timeout()?.exceptionOrNull() as ExactCallFailure).code == "CameraUnavailable")
+    val start = app.start()
+    check(start() == null) { "Start did not wait for the opening preview: ${start()}" }
+    screen.open()
+    val camera = app.camera
+    screen.picture()
+    start()!!.getOrThrow()
+    check(app.camera === camera && camera.targets.size == 2 && Handler.timers.isEmpty())
+    app.stop().getOrThrow()
+    screen.close()
+}
+
+private fun promptSwitch() {
+    val app = App()
+    app.activity.granted.add(CAMERA)
+    val screen = Screen(app)
+    screen.open()
+    screen.picture()
+    val rear = app.camera
+    app.context.permissions = { names ->
+        check(names.single() == SOUND)
+        screen.turn()
+        screen.open()
+        screen.picture()
+        app.activity.granted.add(SOUND)
+        names.associateWith { true }
+    }
+    app.start("environment")()!!.getOrThrow()
+    check(rear.closed && app.camera.id == "1" && app.camera.targets.size == 2) { "Recorded a stale lens" }
+    app.stop().getOrThrow()
+    screen.close()
+}
+
+private fun delayedSwitch() {
+    val app = App()
+    app.activity.granted.add(CAMERA)
+    val screen = Screen(app)
+    screen.open()
+    screen.picture()
+    val rear = app.camera
+    app.start()()!!.getOrThrow()
+    val pending = mutableListOf<Runnable>()
+    Handler.pending = pending
+    val listener = screen.listener
+    val texture = screen.texture
+    screen.turn()
+    screen.open()
+    check(!listener.onSurfaceTextureDestroyed(texture))
+    Handler.pending = null
+    check(app.camera === rear && !rear.closed) { "Opened the front camera before the rear take ended" }
+    pending.forEach { it.run() }
+    check(rear.closed && app.stop().getOrThrow().bytes == 4096L)
+    check(texture.released)
+    screen.picture()
+    check(app.camera.id == "1" && !app.camera.closed && app.camera.targets.size == 1)
+    screen.close()
+}
+
+private fun delayedRestore() {
+    val app = App()
+    app.activity.granted.add(CAMERA)
+    val screen = Screen(app)
+    screen.open()
+    screen.picture()
+    app.start()()!!.getOrThrow()
+    val posted = ArrayDeque<Runnable>()
+    app.activity.mainExecutor = Executor { posted.addLast(it) }
+    app.stop().getOrThrow()
+    posted.removeFirst().run()
+    screen.picture()
+    val second = app.start()
+    check(second() == null) { "Borrowed before preview restoration finished" }
+    while (posted.isNotEmpty()) posted.removeFirst().run()
+    app.activity.mainExecutor = Executor { it.run() }
+    screen.picture()
+    second()!!.getOrThrow()
+    check(app.camera.targets.size == 2)
+    app.stop().getOrThrow()
+    screen.close()
+}
+
+private fun behindPreview() {
+    val app = App()
+    app.activity.granted.add(CAMERA)
+    val preview = Screen(app)
+    preview.open()
+    preview.picture()
+    val listener = preview.listener
+    val texture = preview.texture
+    val finder = preview.finder
+    val camera = app.camera
+    val screen = camera.targets.single()
+    fun record() {
+        preview.picture()
+        camera.onConfigure = {}
+        app.start(width = 1280.0, height = 720.0, rate = 60.0, lasts = 5000.0)()!!.getOrThrow()
+        check(app.camera === camera) { "Recording opened a second camera" }
+        same(camera.rate, Range(60, 60), "the shared rate")
+        same(camera.targets.toSet(), setOf(screen, app.recorder.surface), "the shared request")
+    }
+    record()
+    preview.picture()
+    val failure = app.call("takeStillPhoto")()?.exceptionOrNull()
+    check((failure as? ExactCallFailure)?.code == "CameraUnavailable") { "Still during recording: $failure" }
+    same(camera.targets.toSet(), setOf(screen, app.recorder.surface), "recording after refused still")
+    var restored = ""
+    camera.onConfigure = { restored = app.recorder.state }
+    app.recorder.inform(MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED)
+    check(!camera.closed && camera.targets.single() === screen)
+    check(app.stop().getOrThrow().bytes == 4096L)
+    record()
+    app.stop().getOrThrow()
+    check(!camera.closed && camera.targets.single() === screen)
+    record()
+    val pending = mutableListOf<Runnable>()
+    Handler.pending = pending
+    finder.destroy()
+    val releasedByView = listener.onSurfaceTextureDestroyed(texture)
+    val closedEarly = camera.closed || "released" in screen.events || releasedByView
+    Handler.pending = null
+    pending.forEach { it.run() }
+    check(restored == "released" && !closedEarly) {
+        "Preview resumed with recorder $restored, released camera or surface before stop: $closedEarly"
+    }
+    check(camera.closed && app.recorder.state == "released")
+    check("released" in screen.events && texture.released)
+    check(app.stop().getOrThrow().bytes == 4096L)
+    app.calls.close()
+    app.context.close()
+}
+
 fun main() {
     choices()
     val app = App()
@@ -236,6 +417,11 @@ fun main() {
     brokenRecorder()
     distanceSensor()
     oneMicrophone()
+    behindPreview()
+    delayedSwitch()
+    openingPreview()
+    promptSwitch()
+    delayedRestore()
 
     val before = app.files
     MediaRecorder.pictures = 0

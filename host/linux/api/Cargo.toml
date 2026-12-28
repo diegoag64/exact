@@ -18,7 +18,7 @@ reader = ["exact-core-plan/frame-moves"]
 event-streams = []
 socket-streams = ["event-streams"]
 surfaces = []
-transfers = ["commands"]
+transfers = ["commands", "dep:exact-grants"]
 activities = ["query-clock", "dep:exact-plan-analysis"]
 activity-queries = ["activities"]
 drawing-activities = ["activity-queries"]
@@ -36,6 +36,7 @@ script = ["dep:exact-js-ibex"]
 account = ["dep:exact-auth-oauth", "dep:url"]
 
 [dependencies]
+exact-grants = { path = "../../../grants", optional = true }
 exact-delivery = { path = "../../../delivery", optional = true }
 contract = { path = "../../../contract/cli", optional = true }
 exact-plan-analysis = { path = "../../../plan/analysis", optional = true }

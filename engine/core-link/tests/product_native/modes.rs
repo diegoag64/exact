@@ -112,8 +112,13 @@ component App:
   view:
     textarea aria-label="Note" value=note input=edit decorations=TextDecorations(value=note, spans=[TextDecorationSpan(name="mention", start=0, end=1)])
 "#;
-    use exact_core_plan::AdmissionHost::{AndroidCanvas, UIKit};
-    for host in [UIKit, AndroidCanvas] {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, UIKit};
+    let missing = compile(&source.replace(" input=edit", ""), DESIGN);
+    for emit in [exact_core_link::emit_uikit, exact_core_link::emit_appkit] {
+        let message = emit(&missing, false, false, true, false).unwrap_err();
+        assert!(message.contains("`input` handler"), "{message}");
+    }
+    for host in [UIKit, AppKit, AndroidCanvas] {
         let check =
             |source: &str| exact_core_link::check_decorations(&compile(source, DESIGN), host);
         let error = check(source).unwrap_err();
@@ -217,6 +222,15 @@ component App:
             assert!(error.contains(&refusal), "{error}");
         }
     }
+    let accent = "\ndials\n  hue: number = 295  in 0..360  step=1  runtime\n\ntheme\n  AccentColor = oklch(0.6 0.1 hue)\n";
+    for source in [decoration, atom] {
+        let plan = compile(&source.replace("INK", "AccentColor"), accent);
+        let error = match source == atom {
+            true => exact_core_link::emit_android(&plan).unwrap_err(),
+            false => exact_core_link::check_decorations(&plan, AndroidCanvas).unwrap_err(),
+        };
+        assert!(error.contains("`AccentColor` follows a dial"), "{error}");
+    }
 }
 
 const VARYING: &str = "axes
@@ -316,7 +330,7 @@ fn answers(plan: &exact_plan::Plan) -> Vec<(&'static str, String)> {
     }
     out.push((
         "Android source",
-        format!("{:?}", check_android_source_plan(plan)),
+        format!("{:?}", check_android_source_plan(plan, "")),
     ));
     // The rest of the links hold the values and the string ids, which differ by design.
     let units = |links: Result<String, String>| match links {

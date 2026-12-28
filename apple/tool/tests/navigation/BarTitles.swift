@@ -622,6 +622,12 @@ extension ChromeBarItemsMain {
       check(
         expected?.pointSize != original && labels[0].font == expected,
         "leading title missed a change in text size")
+      // UIKit's own title stops growing here.
+      let largest = UITraitCollection(preferredContentSizeCategory: .extraExtraLarge)
+      let limit = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: largest)
+      check(
+        labels.allSatisfy { $0.font.pointSize <= limit.pointSize },
+        "an accessibility text size made the title longer than the bar")
       session.traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
       session.updateTraitsIfNeeded()
       session.refreshChromeTitles(nil)
@@ -738,6 +744,69 @@ extension ChromeBarItemsMain {
     snap.kids[21] = kids
     session.applyNavigationChrome(changed: true, coverage: [])
     check(item.titleView === module, "title segments kept a module's title view")
+    snap.labelled.insert(65)
+    snap.kids[64] = [65, 66]
+    snap.kids[21] = (kids ?? []) + [64, 60]
+    session.applyNavigationChrome(changed: true, coverage: [])
+    check(item.titleView is UISegmentedControl, "wordmark displaced segments")
+    snap.kids[21] = (kids ?? []) + [64]
+    for id: UInt32 in 64...66 {
+      snap.hidden = id
+      session.applyNavigationChrome(changed: true, coverage: [])
+      check(item.titleView === module, "hidden node \(id) installed a wordmark")
+    }
+    snap.hidden = nil
+    if #available(iOS 17, *) {
+      session.traitOverrides.displayScale = 3
+      session.updateTraitsIfNeeded()
+    }
+    session.applyNavigationChrome(changed: true, coverage: [])
+    guard let mark = item.titleView as? UIImageView else {
+      return check(false, "missing inline wordmark")
+    }
+    if #available(iOS 17, *) {
+      check(session.imageLoader.pixels.width >= 288, "4:1 wordmark undersampled at 3x")
+      session.traitOverrides.remove(UITraitDisplayScale.self)
+      session.updateTraitsIfNeeded()
+    }
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 40)).image { _ in }
+    session.imageLoader.pending.removeFirst()(.success(LoadedImage(image: image)))
+    check(
+      mark.bounds.size == CGSize(width: 96, height: 24)
+        && mark.contentMode == .scaleAspectFit && mark.image?.renderingMode == .alwaysTemplate
+        && mark.tintColor == .label, "wordmark lost size, fit or label tint")
+    check(
+      item.title == "Detail" && mark.isAccessibilityElement && mark.accessibilityLabel == item.title
+        && mark.accessibilityTraits == .header, "wordmark lost the heading")
+    let page = session.controllers[2]!
+    session.arrangementOwner = page
+    syncArrangementTitle(session, page, 20)
+    check(item.titleView === module, "wordmark displaced the arrangement")
+    session.arrangementOwner = nil
+    syncArrangementTitle(session, page, 20)
+    check(item.titleView is UIImageView, "wordmark did not return after the arrangement")
+    session.imageLoader.pending.removeFirst()(.failure(URLError(.cannotDecodeContentData)))
+    check(item.titleView === module, "failed wordmark kept the title view")
+    session.applyNavigationChrome(changed: true, coverage: [])
+    session.imageLoader.pending.removeFirst()(.success(LoadedImage(image: image)))
+    session.entryByNode[20] = snap.entries[1]
+    func changeSource(_ source: String) {
+      session.markSource = source
+      session.applyNavigationChrome(
+        changed: false, coverage: [], touched: [65], ancestors: [64, 21, 20])
+    }
+    changeSource("assets/new.png")
+    check(session.imageLoader.source == "assets/new.png", "wordmark ignored a new source")
+    changeSource("")
+    check(item.titleView === module, "empty source kept the wordmark")
+    session.entryByNode[20] = nil
+    session.markSource = "assets/mark.png"
+    snap.kids[21] = kids
+    session.applyNavigationChrome(changed: true, coverage: [])
+    session.imageLoader.pending.removeFirst()(.success(LoadedImage(image: image)))
+    check(item.titleView === module, "wordmark kept a module's title view")
+    snap.labelled.remove(65)
+    snap.kids[64] = nil
     item.titleView = nil
     for id: UInt32 in 60...63 { (snap.chromeItems[id], snap.kids[id]) = (nil, nil) }
     session.pressed.removeAll()

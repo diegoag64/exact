@@ -161,3 +161,46 @@ fn a_gradient_is_literal_and_paints_only_a_uikit_drawing() {
         );
     }
 }
+
+#[cfg(any(not(exact_core_product), exact_inset_clip))]
+#[test]
+fn inset_clip_requires_a_rectangular_literal_on_a_uikit_leaf() {
+    let plan = contract::compile(
+        r#"component App:
+  state shape = "inset(50%)"
+  view:
+    column:
+      text "Today" clip-path="inset(50%)"
+      button "Previous" clip-path="inset(2px 10% 3 4)"
+      button "Next" clip-path="none"
+      button "Painted" appearance="none" clip-path="inset(4px)"
+      text "Bound" clip-path=shape
+      button "Round" clip-path="inset(10% round 2)"
+      text "Circle" clip-path="circle()"
+      view clip-path="inset(0)"
+      text:
+        text "Run" clip-path="inset(50%)"
+      button:
+        text "Caption" clip-path="inset(50%)"
+"#,
+    )
+    .unwrap();
+    let report = DYNAMIC
+        .admit_on(AdmissionHost::UIKit, &plan, |_, _| {})
+        .unwrap();
+    let clips: Vec<_> = plan
+        .nodes
+        .iter()
+        .filter_map(|node| crate::inset::clip(&plan, &node))
+        .collect();
+    assert_eq!(
+        clips,
+        [([50.0; 4], 15), ([2.0, 10.0, 3.0, 4.0], 2), ([4.0; 4], 0)]
+    );
+    assert_eq!(report.used["style.clip_path"], 10);
+    assert_eq!(report.missing["value.style.clip_path"], 6);
+    for host in [AdmissionHost::AppKit, AdmissionHost::AndroidCanvas] {
+        let report = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap();
+        assert_eq!(report.missing["style.clip_path"], 10);
+    }
+}

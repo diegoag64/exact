@@ -229,7 +229,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     exact_core_plan::HistoryStep::Route(routes.value(&next))
                 }
             };
-            let sample = self.prepare_input();
+            let sample = self.prepare_input(Some(id));
             let result = self
                 .session
                 .as_mut()

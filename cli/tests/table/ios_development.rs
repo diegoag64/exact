@@ -55,7 +55,10 @@ fn ios_warns_about_the_styles_its_development_app_refuses() {
     let warnings: Vec<_> = out
         .findings
         .iter()
-        .filter(|f| f.message.contains("The iOS development app cannot present"))
+        .filter(|f| {
+            f.message
+                .contains("The iOS development app and a build with `--host-pack` cannot present")
+        })
         .map(|f| {
             assert!(
                 f.message.contains("On a Mac with an Exact checkout"),

@@ -1,11 +1,14 @@
 //! Standalone web pages persist root slots under the app ID or a declared settings key.
-use super::{slot_decoder, Plan};
+use super::{slot_decoder, Census, Plan};
 use crate::control_emission::optional;
 use crate::resource::quote;
 use crate::routes::select_template;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,12 +97,13 @@ impl TestSettings {
 pub(crate) fn runtime(
     plan: &Plan,
     persisted: &[(usize, u32)],
-    settings: Option<&Settings>,
-    app_id: Option<&str>,
+    census: &Census,
 ) -> Result<String, String> {
+    let settings = census.settings.as_ref();
     let account = crate::admission::auth::declared(plan);
     let mut plain = 0;
     let mut windows = 0;
+    let mut restored = 0;
     let mut has_imports = false;
     let mut records = false;
     let mut rows = Vec::with_capacity(persisted.len());
@@ -111,6 +115,13 @@ pub(crate) fn runtime(
         let decode = slot_decoder(plan, slot.ty, shape.as_deref())
             .ok_or_else(|| format!("persisted slot {name} has unsupported static-web type"))?;
         let shaped = shape.as_deref().map(quote).unwrap_or_default();
+        if census.restored.contains(name) {
+            windows += 1;
+            restored += 1;
+            let name = quote(name);
+            rows.push(format!("[{index},PERSIST_PRE+{name},{decode},[],1]"));
+            continue;
+        }
         let Some((key, choice)) = settings.and_then(|s| s.named(name)) else {
             plain += 1;
             let end = optional(shape.is_some(), || format!(",,,{shaped}"));
@@ -136,23 +147,47 @@ pub(crate) fn runtime(
         let key = quote(&key);
         rows.push(format!("[{index},{key},{decode},{imports}{end}]"));
     }
-    let prefix = optional(plain > 0, || {
+    let prefix = optional(plain + restored > 0, || {
         // A publication reads what the one before it kept.
-        let prefix = prefix(app_id.unwrap_or_default());
+        let prefix = prefix(census.app_id.as_deref().unwrap_or_default());
         format!("PERSIST_PRE={},", quote(&prefix))
     });
     // A legacy value has no confirmed owner.
-    let script = select_template(include_str!("web-settings.js"), "account", account);
+    let script = select_template(include_str!("web-settings.js"), "tab", restored > 0);
+    let script = select_template(&script, "account", account);
     let script = select_template(&script, "record", records);
+    let forgets = crate::commands::selected(plan).forgets;
+    let script = select_template(&script, "forget", forgets);
     let script = select_template(&script, "legacy", has_imports && !account);
+    // The router of an app with guards hears of a `reset` itself.
+    let hears = plan.facts.route_options.restored.is_some() && plan.route_guards.is_empty();
+    let script = select_template(&script, "hears", restored > 0 && hears);
     let script = select_template(&script, "window", windows > 0);
     let script = select_template(&script, "origin", windows < rows.len());
+    // A `reset` gives a restored state its declared value again.
+    let initial = windows < rows.len() || restored > 0;
+    let script = select_template(&script, "initial", initial);
     let script = select_template(&script, "settings", plain < rows.len());
+    // It holds the others, so it comes last.
+    let script = select_template(&script, "forgets", forgets);
     let script = crate::events::compact_script(&script);
     Ok(format!(
         "const {prefix}PERSIST_SLOTS=[{}];\n{script}",
         rows.join(",")
     ))
+}
+
+/// The slots that only one tab knows.
+pub(crate) fn window_slots(plan: &Plan, census: &Census) -> BTreeSet<u32> {
+    let slots = plan.slots.iter().enumerate();
+    let window = slots.filter(|(_, slot)| {
+        let name = plan.str(slot.name);
+        let choice = census.settings.as_ref().and_then(|s| s.slots.get(name));
+        slot.owner.is_none()
+            && (census.restored.contains(name)
+                || choice.is_some_and(|c| matches!(c.scope, Scope::Window)))
+    });
+    window.map(|(id, _)| id as u32).collect()
 }
 
 impl Settings {
@@ -162,7 +197,11 @@ impl Settings {
         Some((key, slot))
     }
 
-    pub(crate) fn read(manifest: &Value, plan: &Plan) -> Result<Option<Self>, String> {
+    pub(crate) fn read(
+        manifest: &Value,
+        plan: &Plan,
+        restored: &BTreeSet<String>,
+    ) -> Result<Option<Self>, String> {
         let Some(raw) = manifest.get("web_settings") else {
             return Ok(None);
         };
@@ -190,6 +229,7 @@ impl Settings {
         for (name, slot) in &settings.slots {
             // A dial's key is the one that the script in the head reads.
             if name.starts_with(contract_syntax::scope::DIAL_SLOT)
+                || restored.contains(name)
                 || !plan
                     .slots
                     .iter()

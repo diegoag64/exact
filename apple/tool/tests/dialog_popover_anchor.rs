@@ -168,6 +168,7 @@ fn compile_swift(files: &[&Path], out_bin: &Path) {
     let mut args = vec![
         "swiftc".to_owned(),
         "-parse-as-library".to_owned(),
+        "-enable-actor-data-race-checks".to_owned(),
         "-sdk".to_owned(),
         sdk,
         "-target".to_owned(),
@@ -180,8 +181,11 @@ fn compile_swift(files: &[&Path], out_bin: &Path) {
         "swift/ShareRequest.swift",
         "clipboard/MountedPicture.swift",
         "swift/Share.swift",
+        "share-outcome/ShareAnswer.swift",
+        "share-outcome/ActivityResult.swift",
         "excerpt/Excerpt.swift",
         "excerpt/Sheet.swift",
+        "share-preview/Preview.swift",
     ] {
         args.push(repo_root().join("apple").join(file).display().to_string());
     }
@@ -213,7 +217,7 @@ struct ExactScenePaint {
 }
 enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4 }
 enum SceneFlag { static let disabled: UInt32 = 1 << 0 }
-enum SceneNativeEvent: UInt32 { case activate = 1, close = 2, requestclose = 3 }
+enum SceneNativeEvent: UInt32 { case activate = 1, close = 2, requestclose = 3, shareend }
 struct ExactSceneHeader { var session: UInt64 = 1; var revision: UInt64 = 1; var generation: UInt64 = 1 }
 struct ExactSceneTarget { var revision: UInt64 = 1; var node: UInt32 = 1; var generation: UInt32 = 1 }
 struct NativeTarget { var target: ExactSceneTarget }
@@ -244,6 +248,7 @@ final class Snapshot {
   deinit { raw.deallocate() }
   var header = ExactSceneHeader()
   var all: [UInt32] = []
+  var order: [UInt32] { all }
   var dialogs: [UInt32: ExactSceneDialog] = [:]
   var parts: [UInt32: ExactSceneDialogPart] = [:]
   var sizes: [UInt32: (Float, Float)] = [:]
@@ -309,10 +314,19 @@ final class SessionView: UIView {
   lazy var dialogues = DialogHost(self)
   func worked(_ name: String, _ id: UInt32) {}
   func refuse(_ msg: String) {}
+  var answers: [String] = []
+  var refusedPosts = 0
   @discardableResult func nativeInput(
     _ t: NativeTarget, _ k: SceneNativeEvent, request: UInt64 = 0, value: String = "",
     reportError: Bool = true
-  ) -> Bool { true }
+  ) -> Bool {
+    if k == .shareend && request == 6 {
+      refusedPosts += 1
+      return false
+    }
+    if k == .shareend { answers.append("\(request) \(value)") }
+    return true
+  }
 }
 
 extension DialogHost {
@@ -425,9 +439,52 @@ struct DialogPopoverAnchorMain {
       hero.isHidden = false
       host.applyFieldCommands(owner, ExactSceneAcknowledgement(revision: 3))
       check(child.shares.count == 2, "no partial request or stale delivery")
+      check(child.shares[0].completionWithItemsHandler == nil, "plain shares need no reply")
+      func attempt(_ id: UInt32, _ words: [(UInt32, UInt32)]) {
+        let commands: [(UInt32, UInt32)] = [(110, id), (111, 1)] + words
+        host.applyFieldCommands(owner, commands[...])
+      }
+      for id: UInt32 in 1...3 {
+        attempt(id, [(10, 77), (12, 65), (15, 1)])
+        let done = child.shares.last!.completionWithItemsHandler!
+        done(id == 1 ? .copyToPasteboard : nil, id != 2, nil,
+          id == 3 ? CocoaError(.fileWriteUnknown) : nil)
+        done(nil, false, nil, nil)
+      }
+      attempt(4, [(10, 77), (13, 65), (15, 1)])
+      attempt(5, [(15, 0)])
+      check(child.shares.count == 5, "refused shares present nothing")
+      let deadline = Date().addingTimeInterval(5)
+      while host.answers.count < 5 && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: deadline)
+      }
+      check(host.answers == ["4294967297 completed", "4294967298 cancelled", "4294967299 failed",
+        "4294967300 failed", "4294967301 failed"], "one reply per ticket: \(host.answers)")
+      attempt(6, [(10, 77), (12, 65), (15, 1)])
+      let extensionReply = child.shares.last!.completionWithItemsHandler!
+      DispatchQueue.global().async {
+        extensionReply(nil, true, nil, CocoaError(.fileWriteUnknown))
+        extensionReply(nil, true, nil, nil)
+      }
+      while host.answers.count < 6 && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: deadline)
+      }
+      check(host.answers.last == "4294967302 failed", "extension error wins")
+      weak var pending: ShareAnswer?
+      do {
+        let rejected = ShareAnswer(host, 6)
+        pending = rejected
+        rejected.finish("cancelled")
+      }
+      while pending != nil && host.refusedPosts < 16 && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: deadline)
+      }
+      check(pending == nil && host.refusedPosts > 0, "stop posting a refused answer")
+      check(host.answers.count == 6, "duplicate extension reply")
       checkClipboardPicture(in: host, chart: hero, parent: child.view)
-      check(child.shares.count == 2, "copy without presenting a share sheet")
+      check(child.shares.count == 6, "copy without presenting a share sheet")
       checkExcerpt(in: host)
+      checkPreview(in: host, report: hero)
       host.views[77] = nil
       host.views[78] = nil
       host.session = nil
@@ -665,6 +722,22 @@ struct DialogPopoverAnchorMain {
       "invoker-triggered actionSheet must bind sourceItem to invoker button"
     )
 
+    let barHost = SessionView(frame: window.bounds)
+    let barRoot = UIViewController()
+    barRoot.view = barHost
+    window.rootViewController = barRoot
+    barHost.snapshot = snap
+    let item = UIBarButtonItem()
+    item.accessibilityLabel = "Options"
+    barHost.button = (barRoot, item)
+    let barDialogs = DialogHost(barHost)
+    barDialogs.refresh(replaced: [])
+    barDialogs.show(2, invoker: 77, animated: false)
+    guard let barPopover = barDialogs.controllers[2]?.popoverPresentationController else {
+      check(false, "a bar menu action sheet needs a popover")
+      return
+    }
+    check(barPopover.sourceItem === item, "a menu choice must open its action sheet from the bar item")
     // 8. Showing alert (kind == 0) with invoker 99 still leaves popover sourceView nil.
     let alertHost = SessionView(frame: window.bounds)
     let alertRoot = UIViewController()
@@ -690,164 +763,8 @@ struct DialogPopoverAnchorMain {
 }
 "##;
 
-#[test]
-fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
-    let applier_src = fs::read_to_string(repo_root().join("apple/swift/Applier.swift")).unwrap();
-    let dialogs_src = fs::read_to_string(repo_root().join("apple/swift/Dialogs.swift")).unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let anim_path = tmp.path().join("AnimHelpers.swift");
-    let dialogs_path = tmp.path().join("Dialogs.swift");
-    let harness_path = tmp.path().join("Harness.swift");
-    let bin = tmp.path().join("dialog_anchor");
-
-    fs::write(
-        &anim_path,
-        applier_helpers::extract_applier_animation_helpers(&applier_src),
-    )
-    .unwrap();
-    fs::write(&dialogs_path, &dialogs_src).unwrap();
-    let excerpt = include_str!("ExcerptShare.swift");
-    let harness = [DIALOG_TYPES, ALERT_ANCHOR_HARNESS, excerpt].concat();
-    fs::write(&harness_path, harness).unwrap();
-
-    // Verify Dialogs.swift never attaches popoverPresentationController to `.alert` (`r.kind == 0`),
-    // and never passes `host.bounds` as a popover `sourceRect`.
-    assert!(
-        dialogs_src.contains("if r.kind == 2 {"),
-        "Dialogs.swift must restrict UIAlertController popover anchoring to actionSheet (kind == 2)"
-    );
-    assert!(
-        !dialogs_src.contains(".sourceRect = host.bounds"),
-        "Dialogs.swift must never anchor popovers to full host.bounds"
-    );
-
-    let seeds: [(&str, String, &str); 9] = [
-        (
-            "sheet",
-            dialogs_src.replacen(
-                "popover.sourceRect = CGRect(\n      x: container.bounds.midX, y: container.bounds.midY, width: 1, height: 1)",
-                "popover.sourceRect = container.bounds",
-                1,
-            ),
-            "actionSheet fallback must use centered 1x1 rect",
-        ),
-        (
-            "clip",
-            dialogs_src.replacen(
-                "if view.clipsToBounds || scrolls && view is UIScrollView {",
-                "if false {",
-                1,
-            ),
-            "off-screen scrolled invoker must fall back",
-        ),
-        (
-            "surface",
-            dialogs_src.replacen(
-                "if r.kind != 3 { content.backgroundColor = .systemBackground }",
-                "content.backgroundColor = .systemBackground",
-                1,
-            ),
-            "popover must leave container backgroundColor nil",
-        ),
-        (
-            "adaptive",
-            dialogs_src.replacen("if row.kind == 3 && row.has_detents == 0 {", "if row.kind == 3 {", 1),
-            "adaptive popover must install the requested sheet heights and grabber",
-        ),
-        (
-            "refresh-size",
-            dialogs_src.replacen(
-                "configure(panel, r, resized: reframed.contains(id))",
-                "configure(panel, r, resized: false)",
-                1,
-            ),
-            "refresh(reframed:) must update popover preferredContentSize",
-        ),
-        (
-            "show-size",
-            dialogs_src.replacen(
-                "configure(panel, dialog, resized: dialog.kind == 3)",
-                "configure(panel, dialog, resized: false)",
-                1,
-            ),
-            "show() must sync popover preferredContentSize",
-        ),
-        (
-            "item",
-            dialogs_src.replacen("    if whole {", "    if false {", 1),
-            "invoker-triggered popover must bind sourceItem",
-        ),
-        (
-            "stale-rect",
-            dialogs_src.replacen("      popover.sourceRect = .null\n", "", 1),
-            "must clear sourceRect to .null",
-        ),
-        (
-            "partial-clip",
-            dialogs_src.replacen("    if whole {", "    if true {", 1),
-            "partially clipped invoker must anchor to its visible rect",
-        ),
-    ];
-    let mut seed_targets = Vec::with_capacity(seeds.len());
-    for (name, src, expected) in &seeds {
-        assert_ne!(
-            src, &dialogs_src,
-            "W1 {name} seed anchor missed in Dialogs.swift"
-        );
-        let src_path = tmp.path().join(format!("Dialogs-{name}-seed.swift"));
-        let bin_path = tmp.path().join(format!("dialog_anchor_{name}_seed"));
-        fs::write(&src_path, src).unwrap();
-        seed_targets.push((*name, src_path, bin_path, *expected));
-    }
-
-    let update_path = repo_root().join("apple/swift/AlertUpdate.swift");
-    let compile = |dialogs: &Path, bin: &Path| {
-        compile_swift(&[&anim_path, dialogs, &update_path, &harness_path], bin)
-    };
-    std::thread::scope(|scope| {
-        let ctrl = scope.spawn(|| compile(&dialogs_path, &bin));
-        let built: Vec<_> = seed_targets
-            .iter()
-            .map(|(_, src_path, bin_path, _)| scope.spawn(|| compile(src_path, bin_path)))
-            .collect();
-        ctrl.join().unwrap();
-        for handle in built {
-            handle.join().unwrap();
-        }
-    });
-
-    let Some(sim) = create_ephemeral_simulator(
-        &format!("dialog-popover-anchor-{}", std::process::id()),
-        false,
-    )
-    .expect("simulator setup failed") else {
-        eprintln!("no simulator runtime; verified compilation only");
-        return;
-    };
-    let run = |path: &Path| {
-        Command::new("xcrun")
-            .args(["simctl", "spawn", &sim.udid, path.to_str().unwrap()])
-            .output()
-            .expect("simctl spawn")
-    };
-    let res = run(&bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(
-        res.status.success() && stdout.contains("DIALOG_POPOVER_ANCHOR_PASSED"),
-        "dialog popover anchor test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-
-    for (name, _, bin_path, expected) in &seed_targets {
-        let seed_res = run(bin_path);
-        let seed_err = String::from_utf8_lossy(&seed_res.stderr);
-        assert!(!seed_res.status.success(), "W1 {name} seed must fail");
-        assert!(
-            seed_err.contains(expected),
-            "unexpected W1 {name} seed stderr: {seed_err}"
-        );
-    }
-}
+#[path = "dialog_popover_anchor/alert_anchor.rs"]
+mod alert_anchor;
 
 const ALERT_POPOVER_LIFECYCLE_HARNESS: &str = r##"
 func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String { "auto" }
@@ -888,6 +805,12 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   // The boxes that only lay out their children.
   var boxes: [UInt32: CGRect] = [:]
+  var returned: [String]?
+  let item = UIBarButtonItem()
+  func sharingBarItem(_ id: UInt32, in window: UIWindow) -> (UIViewController, UIBarButtonItem)? {
+    guard id == 77, let root = window.rootViewController else { return nil }
+    return (root, item)
+  }
   func placement(_ id: UInt32) -> (UIView, CGRect)? { boxes[id].map { (self, $0) } }
   var departingLayers = Set<CALayer>()
   lazy var dialogues = DialogHost(self)
@@ -912,7 +835,9 @@ extension DialogHost {
   func allowsRetiredAlertHandler() -> Bool { false }
   func auditDialogDetached(_ host: SessionView) {}
   func auditDialogInnerCover(_ content: SceneContent) {}
-  func auditDialogFocus(_ phase: String, _ labels: [String]) {}
+  func auditDialogFocus(_ phase: String, _ labels: [String]) {
+    if phase == "close" { host?.returned = labels }
+  }
 }
 
 @main final class LifecycleAppDelegate: UIResponder, UIApplicationDelegate {
@@ -1004,6 +929,32 @@ extension DialogHost {
           "expected compact horizontal size class for popover adaptation check"
         )
         check(!UIAccessibility.isReduceMotionEnabled, "reduce motion must be off for animation check")
+
+        host.item.accessibilityLabel = "Options"
+        host.snapshot?.all.append(4)
+        host.snapshot?.dialogs[4] = ExactSceneDialog(node: 4, kind: 2)
+        d.refresh(replaced: [], animated: false)
+        for replace in [false, true] {
+          host.returned = nil
+          d.show(4, invoker: 77, animated: false)
+          guard await require("action sheet", { root.presentedViewController != nil && !d.moving }),
+            let popover = d.controllers[4]?.popoverPresentationController else { return }
+          if replace {
+            d.close(4)
+            d.show(1, animated: false)
+            guard await require("replacement", { root.presentedViewController === d.controllers[1] && !d.moving })
+            else { return }
+            check(host.returned == nil, "the sheet took focus from the next dialog")
+            d.close(1)
+            guard await require("replacement dismissal", { root.presentedViewController == nil && !d.moving })
+            else { return }
+          } else {
+            d.presentationControllerWillDismiss(popover)
+            check(host.returned == nil && d.presented[4] != nil, "the sheet released focus before dismissal")
+            root.dismiss(animated: false) { d.presentationControllerDidDismiss(popover) }
+            guard await require("bar focus", { host.returned == ["Options"] }) else { return }
+          }
+        }
 
         // 1. Alert animates when requested and respects performWithoutAnimation suppression.
         UIView.performWithoutAnimation { d.show(1, animated: true) }
@@ -1248,6 +1199,11 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
     let stale_rect_seed = dialogs_src.replacen("      popover.sourceRect = .null\n", "", 1);
     let seeds = vec![
         (
+            "early-focus",
+            dialogs_src.replace("actionSheetOpeners[id] == nil,", "true,"),
+            "the sheet released focus before dismissal",
+        ),
+        (
             "anim-off",
             anim_off_seed,
             "alert show(animated: true) did not animate",
@@ -1280,8 +1236,13 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
         _ => repo_root().join("apple/swift"),
     };
     let read = |file: &str| fs::read_to_string(folder(file).join(file)).unwrap();
-    let files = ["Dialogs.swift", "PopoverSide.swift", "PopoverAnchor.swift"];
-    let files = &files[..if pad { 3 } else { 1 }];
+    let files = [
+        "Dialogs.swift",
+        "DialogPresentation.swift",
+        "PopoverSide.swift",
+        "PopoverAnchor.swift",
+    ];
+    let files = &files[..if pad { 4 } else { 2 }];
     let seeds: Vec<_> = if pad {
         apps::placement_seeds(read)
     } else {

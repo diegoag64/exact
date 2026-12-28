@@ -67,6 +67,15 @@ pub(crate) fn bind(plan: &Plan) -> theme::ThemeScope {
     })
 }
 
+/// The tuple of modes that the pass over `plan` reads now, and how it reads a dial.
+#[cfg(exact_dials)]
+pub(super) fn now(plan: &Plan) -> (usize, Read) {
+    ACTIVE.with_borrow(|active| {
+        let batch = active.as_ref().filter(|b| std::ptr::eq(b.plan, plan));
+        batch.map_or_else(Default::default, |batch| batch.now)
+    })
+}
+
 /// Parse with each colour as `tuple` has it.
 #[cfg(exact_theme_modes)]
 pub(super) fn at<R>(plan: &Plan, tuple: usize, read: Read, parse: impl FnOnce() -> R) -> R {

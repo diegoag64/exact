@@ -24,6 +24,7 @@ fn answers(source: &str, field: &str) -> &'static [&'static str] {
             "tabbed",
         ],
         (viewport::SOURCE, "devicePosture") => &["continuous", "folded"],
+        (viewport::SOURCE, "orientationType") => &exact_plan::orientation::ORIENTATIONS,
         (viewport::SOURCE, "gpuTier") => &page::GPU_TIERS,
         (page::SOURCE, "navigationType") => &page::NAVIGATION_TYPES,
         (page::SOURCE, "visibilityState") => &["visible", "hidden"],

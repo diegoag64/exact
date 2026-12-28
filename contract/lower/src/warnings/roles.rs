@@ -87,15 +87,27 @@ fn unplaced(value: &Expr) -> Expr {
     value
 }
 
-/// Whether `nodes` hold a `key` or `keycapture` handler, through `if`, `for`
-/// and `match`. The check runs on the expanded root, where a use and a slot's
-/// fill are already inlined; one met unexpanded is given the benefit of the
-/// doubt, as what it holds may handle the keys.
+/// Whether `nodes` hold a `keydown` or `keycapture` handler that can move the focus in the group
+/// around them, through `if`, `for` and `match`. A text field handles its own editing keys, unless
+/// `aria-activedescendant` says that the focus stays in it while it moves through the group. The
+/// check runs on the expanded root, where a use and a slot's fill are already inlined; one met
+/// unexpanded is given the benefit of the doubt, as what it holds may handle the keys.
 fn keyed(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element {
-            attrs, children, ..
-        } => has(attrs, "keydown") || has(attrs, "keycapture") || keyed(children),
+            tag,
+            attrs,
+            children,
+            ..
+        } => {
+            let field = matches!(
+                super::names::kind(tag, attrs),
+                Some(("text field" | "textbox" | "searchbox", _))
+            );
+            (!field || has(attrs, "aria-activedescendant"))
+                && (has(attrs, "keydown") || has(attrs, "keycapture"))
+                || keyed(children)
+        }
         Node::Use { .. } | Node::Children { .. } => true,
         other => other.child_lists().any(keyed),
     })
@@ -372,7 +384,7 @@ pub(super) fn dialog_role(tag: &str, attrs: &[Attr], span: Span) -> Option<Lower
     Some(LowerError {
         id: "lower-dialog-role",
         message: format!(
-            "`role=\"{role}\"` on a `{tag}` names a dialog without making one: the box is drawn as written, with no Escape, no focus kept inside it (Tab reaches the page behind) and no iOS sheet. A modal you lay out (a form, an editor) is a sheet, a route with `navigationPresentation=\"modal\"`: UIKit's sheet on iOS, closed by Escape on the web, the page under it inert. A confirmation of text and buttons is `dialog role=\"alertdialog\"`, opened with `showModal(id)` (docs/recipes/navigation-stack.md)"
+            "`role=\"{role}\"` on a `{tag}` names a dialog without making one: the box is drawn as written, with no Escape, no focus kept inside it (Tab reaches the page behind) and no iOS sheet. A modal you lay out (a form, an editor) is a sheet, a route with `navigationPresentation=\"modal\"`: UIKit's sheet on iOS, closed by Escape on the web, the page under it inert. A confirmation of text and buttons is `dialog role=\"alertdialog\"`, opened with `showModal(id)` (`contract vocab navigation-stack`)"
         ),
         span,
     })

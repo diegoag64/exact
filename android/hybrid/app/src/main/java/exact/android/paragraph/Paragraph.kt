@@ -7,6 +7,7 @@ import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
+import android.text.style.LineHeightSpan
 import android.text.style.MetricAffectingSpan
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -29,6 +30,32 @@ internal fun CharSequence.inlinePaintAt(at: Int): TextPaint? =
 
 internal fun CharSequence.nextInlineChange(at: Int): Int =
     (this as? Spanned)?.nextSpanTransition(at, length, InlineStyle::class.java) ?: length
+
+/** Whether a run has a font of another height than [strut], the text's own. */
+internal fun CharSequence.mixesHeights(strut: TextPaint): Boolean {
+    val own = strut.fontMetricsInt
+    return this is Spanned && getSpans(0, length, InlineStyle::class.java).any {
+        val run = it.style.fontMetricsInt
+        run.ascent != own.ascent || run.descent != own.descent
+    }
+}
+
+/** Gives the line at [index], the last that shows, its height in [whole], the same text without an ellipsis. */
+internal fun Spannable.keepLastLine(whole: Layout, index: Int) {
+    if (whole.lineCount <= index + 1) return
+    val first = whole.getLineStart(index)
+    val ascent = whole.getLineAscent(index)
+    val descent = whole.getLineDescent(index)
+    val height = LineHeightSpan { _, start, _, _, _, metrics ->
+        if (start == first) {
+            metrics.ascent = ascent
+            metrics.descent = descent
+            metrics.top = ascent
+            metrics.bottom = descent
+        }
+    }
+    setSpan(height, 0, length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+}
 
 /** The room of a run's language tag, which zeros fill (`exact_schema::Language`). */
 private const val LANGUAGE_BYTES = 11
@@ -99,7 +126,7 @@ internal class InlineStyle(val style: LabelPaint, private val background: Int = 
 
     companion object {
         /** Draw the backgrounds of the runs, then what [between] draws, then their letters. */
-        fun drawApart(layout: Layout, canvas: Canvas, between: () -> Unit) {
+        fun drawApart(layout: Layout, canvas: Canvas, letters: (() -> Unit)? = null, between: () -> Unit) {
             val text = layout.text as Spanned
             val runs = text.getSpans(0, text.length, InlineStyle::class.java)
             fun show(backgrounds: Boolean, letters: Boolean) {
@@ -113,7 +140,7 @@ internal class InlineStyle(val style: LabelPaint, private val background: Int = 
             layout.draw(canvas)
             between()
             show(backgrounds = false, letters = true)
-            layout.draw(canvas)
+            if (letters == null) layout.draw(canvas) else letters()
             show(backgrounds = true, letters = true)
         }
     }
@@ -201,9 +228,12 @@ internal fun CanvasPrimitives.drawParagraph(
         val text = SpannableStringBuilder()
         scene.textRuns(node, accessible = false) { run, background ->
             val letters = run.paragraphInk(color)
-            if (INLINE_ATOMS && appendAtoms(text, node, run, letters, background, width)) return@textRuns
-            val paint = measurer.drawPaintFor(run, letters)
-            text.append(node.layoutText(run.text), InlineStyle(paint, background), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val start = text.length
+            if (!INLINE_ATOMS || !appendAtoms(text, node, run, letters, background, width)) {
+                val paint = measurer.drawPaintFor(run, letters)
+                text.append(node.layoutText(run.text), InlineStyle(paint, background), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (LINE_INKS) text.inkLines(run, start, background)
         }
         text
     }
@@ -212,9 +242,11 @@ internal fun CanvasPrimitives.drawParagraph(
     if (TEXT_SELECTION && view != null) {
         // The platform draws the background of a run together with its letters, above any highlight.
         if (scene.highlights(view, node) && scene.paintsRuns(node)) {
-            return InlineStyle.drawApart(layout, canvas) { scene.drawHighlight(view, canvas, node, shaped = false) }
+            return InlineStyle.drawApart(layout, canvas, letters = { layout.drawInked(canvas) }) {
+                scene.drawHighlight(view, canvas, node, shaped = false)
+            }
         }
         scene.drawHighlight(view, canvas, node, shaped = false)
     }
-    layout.draw(canvas)
+    layout.drawInked(canvas)
 }

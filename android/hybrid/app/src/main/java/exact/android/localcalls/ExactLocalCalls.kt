@@ -66,10 +66,13 @@ class ExactPromptSlot internal constructor(
 /** The worker can outlive the activity until an SDK resumes. Only the owner can deliver a reply. */
 internal class LocalCalls(context: Activity) {
     private val presentation = ExactPresentationGate()
-    private var permissionReply: Continuation<Boolean>? = null
+    private var permissionReply: Continuation<Map<String, Boolean>>? = null
     private var activityReply: Continuation<ExactActivityResult>? = null
     /** Owns what the module's calls, streams and views share. */
-    val moduleContext = ExactModuleContext(androidContext = context).also { it.stopped = true }
+    val moduleContext = ExactModuleContext(androidContext = context).also {
+        it.stopped = true
+        it.onPause()
+    }
     private val leases = ConcurrentHashMap<Long, ExactModuleContext>()
     private val worker = Executors.newSingleThreadExecutor()
     private val provider = lazy {
@@ -103,18 +106,20 @@ internal class LocalCalls(context: Activity) {
     }
 
     fun permissionResult(code: Int, names: Array<out String>, grants: IntArray): Boolean {
+        val returned = names.toSet()
         val matched = if (names.isEmpty()) presentation.cancelPermission(code)
-            else names.size == 1 && presentation.take(code, names[0])
+            else returned.size == names.size && presentation.take(code, returned)
         if (!matched) return false
-        val granted = names.size == 1 && grants.singleOrNull() == PackageManager.PERMISSION_GRANTED
+        // Android can answer in a different order, or interrupt the prompt without an answer.
+        val result = if (names.isEmpty() || grants.size != names.size) {
+            Result.failure(SecurityException("Permission request interrupted"))
+        } else {
+            Result.success(names.indices.associate { names[it] to (grants[it] == PackageManager.PERMISSION_GRANTED) })
+        }
         presentation.deliverWhenResumed(leases) {
             val reply = permissionReply
             permissionReply = null
-            // Android answers a request it interrupted with an empty list.
-            reply?.resumeWith(
-                if (names.isEmpty()) Result.failure(SecurityException("Permission request interrupted"))
-                else Result.success(granted),
-            )
+            reply?.resumeWith(result)
         }
         return true
     }
@@ -140,15 +145,15 @@ internal class LocalCalls(context: Activity) {
             throw SecurityException("Cannot present without a foreground activation")
         }
         lease.onStop { releasePresentation(id, activity) }
-        lease.permission = { name ->
-            check(name in permissions) { "Undeclared Android permission" }
+        lease.permissions = { requested ->
+            check(permissions.containsAll(requested)) { "Undeclared Android permission" }
             suspendCoroutine { callback ->
                 lease.postMain {
                     runCatching {
                         check(leases[id] === lease)
-                        val code = presentation.begin(id, name)
+                        val code = presentation.begin(id, requested)
                         permissionReply = callback
-                        activity.requestPermissions(arrayOf(name), code)
+                        activity.requestPermissions(requested.toTypedArray(), code)
                     }.onFailure {
                         if (permissionReply === callback) releasePresentation(id, activity)
                         else callback.resumeWith(Result.failure(it))
@@ -183,7 +188,7 @@ internal class LocalCalls(context: Activity) {
     internal fun permit(
         id: Long, activation: Long, observed: Long, lease: ExactModuleContext, names: Set<String>,
     ) {
-        lease.permission = { name ->
+        lease.permissions = { requested ->
             val activity = lease.requireAndroidContext() as Activity
             suspendCoroutine { ready ->
                 lease.postMain {
@@ -191,15 +196,17 @@ internal class LocalCalls(context: Activity) {
                 }
             }
             // Every reply arrives on the main thread.
-            try { checkNotNull(lease.permission)(name) } finally { releasePresentation(id, activity) }
+            try { checkNotNull(lease.permissions)(requested) } finally { releasePresentation(id, activity) }
         }
     }
 
     fun pauseCalls() {
         presentation.pause()
+        moduleContext.onPause()
         for (lease in leases.values) lease.onPause()
     }
     fun resumeCalls() {
+        moduleContext.onResume()
         for (lease in leases.values) lease.onResume()
         presentation.resume()
     }

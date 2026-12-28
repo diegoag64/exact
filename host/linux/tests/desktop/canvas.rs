@@ -571,7 +571,7 @@ fn seeded_canvas_reports_the_displayed_image_and_reflows_once() {
         let (photos, sizes) = cache.resolve(app.provider(), &app.scene, rows, 16.);
         assert!(photos.contains_key(&logo));
         assert_eq!((sizes[0].width, sizes[0].height), (320., 120.));
-        let results = cache.outcomes(&app.scene, rows, &Default::default());
+        let results = cache.outcomes(&app.scene, rows, &Default::default(), 16.);
         assert_eq!(results.len(), usize::from(frame == 0));
         let painted = crate::paint::paint(&surface.view);
         app.hold();

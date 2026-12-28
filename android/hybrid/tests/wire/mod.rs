@@ -47,6 +47,7 @@ pub struct Node {
     pub windowed: bool,
     pub reports_scroll_x: bool,
     pub requested_scroll: [Option<f32>; 2],
+    pub snap_runs: Option<String>,
     pub snap_port: Option<(u8, u8, [f32; 4])>,
     pub snap_area: Option<(u32, [u8; 2], u8, [f32; 4])>,
     pub ax_value: u32,
@@ -56,11 +57,14 @@ pub struct Node {
     pub max_zoom: Option<f32>,
     pub background: u32,
     pub light_icons: Option<bool>,
+    pub glyph_shadow: Option<([f32; 4], u32)>,
     /// Whether each layer is inset, its lengths and its ink. The first layer is on top.
     pub shadows: Vec<(bool, [f32; 4], u32)>,
     /// One pattern tag a byte: the top side in the lowest, then clockwise.
     pub border_patterns: u32,
     pub image_blur: Option<f32>,
+    /// The fade in milliseconds and the source of an image's stand-in.
+    pub stand_in: Option<(f32, String)>,
     pub hit_slop: Option<[f32; 4]>,
     /// Whether a long press runs an action, and the menu it opens or zero.
     pub context: Option<(bool, u32)>,
@@ -96,6 +100,8 @@ pub struct Node {
     pub font_size: f32,
     pub letter_spacing: f32,
     pub language: String,
+    /// The colours of the underline and of the line through a text.
+    pub line_inks: Option<[u32; 2]>,
     /// How far a scroller draws past its edges, sideways and up and down.
     pub clip_past: Option<[f32; 2]>,
     /// Whether a line that is too long keeps both of its ends.
@@ -114,6 +120,8 @@ pub struct Node {
     pub interest: u32,
     pub description: String,
     pub picker: Option<(u8, i32, i32)>,
+    /// The flags of a file input. Its text is the `accept`.
+    pub file: Option<u32>,
     /// Whether a time has a date, its bounds and its step.
     pub time: Option<(bool, [i64; 2], i32)>,
     /// A select's chosen index, then the row, title, value and state of each option.
@@ -126,6 +134,7 @@ pub struct Node {
     pub field_insets: [f32; 4],
     pub field_margins: [f32; 2],
     pub field_dark: bool,
+    pub markdown: bool,
     pub caret_color: Option<u32>,
     pub max_length: Option<u32>,
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
@@ -174,6 +183,7 @@ pub struct Applied {
     pub picture: Option<u32>,
     /// The canvases to save, each with its file, its clip and whether it has a surface.
     pub captures: Vec<(u32, String, Option<[f32; 4]>, bool)>,
+    pub pickers: Vec<u32>,
     pub still: bool,
 }
 
@@ -190,6 +200,8 @@ pub struct Mirror {
     pub leaving: Vec<(Node, String)>,
     pub entries: Vec<Entry>,
     pub reveals: Vec<[u32; 6]>,
+    /// The command and argument of each `format`, whose row names the bytes.
+    pub formats: Vec<String>,
     pub glyph_lines: HashMap<u32, String>,
     #[cfg(all(exact_native, exact_gradients))]
     pub gradients: Option<gradients::GradientTail>,
@@ -334,6 +346,7 @@ impl Mirror {
                 seeks: Vec::new(),
                 picture: None,
                 captures: Vec::new(),
+                pickers: Vec::new(),
                 still: false,
             };
         }
@@ -394,6 +407,11 @@ impl Mirror {
                 node.requested_scroll = [4, 8].map(|bit| (geometry & bit != 0).then(|| r.f32()));
                 node.snap_port = (geometry & 32 != 0)
                     .then(|| (r.u8(), r.u8(), std::array::from_fn(|_| r.f32())));
+                node.snap_runs = node.snap_port.as_mut().and_then(|(_, flags, _)| {
+                    let present = *flags & 2 != 0;
+                    *flags &= !2;
+                    present.then(|| r.string())
+                });
                 node.snap_area = (geometry & 64 != 0).then(|| {
                     let owner = r.u32();
                     let align = [r.u8(), r.u8()];
@@ -424,7 +442,7 @@ impl Mirror {
                 node.font_size = r.f32();
                 r.take(2 + 4);
                 let alignment = r.u8();
-                node.text_align = alignment & 0x1f;
+                node.text_align = alignment & 0xf;
                 node.cuts_middle = alignment & 0x40 != 0;
                 node.text_flags = r.u8();
                 node.has_text_color = (node.text_flags & 16) != 0;
@@ -443,6 +461,7 @@ impl Mirror {
                 } else {
                     String::new()
                 };
+                node.line_inks = (alignment & 0x10 != 0).then(|| [r.u32(), r.u32()]);
             }
             if mask & MASK_CLIP != 0 {
                 let bits = r.u8();
@@ -491,6 +510,12 @@ impl Mirror {
                     node.shadows.push((has_hints == 0x81, lengths, r.u32()));
                     has_hints = r.u8();
                 }
+                node.glyph_shadow = (has_hints == 0x82).then(|| {
+                    let lengths = std::array::from_fn(|_| r.f32());
+                    let color = r.u32();
+                    has_hints = r.u8();
+                    (lengths, color)
+                });
                 node.border_patterns = 0;
                 if has_hints == 0x21 {
                     node.border_patterns = r.u32();
@@ -500,6 +525,11 @@ impl Mirror {
                     let radius = r.f32();
                     has_hints = r.u8();
                     radius
+                });
+                node.stand_in = (has_hints == 0x2e).then(|| {
+                    let stand_in = (r.f32(), r.string());
+                    has_hints = r.u8();
+                    stand_in
                 });
                 node.hit_slop = (has_hints == 0x20).then(|| {
                     let edges = std::array::from_fn(|_| r.f32());
@@ -570,10 +600,12 @@ impl Mirror {
                     has_hints -= 8;
                 }
                 node.picker = None;
+                node.file = None;
                 node.time = None;
                 node.choices = None;
                 node.range = None;
                 node.field_dark = false;
+                node.markdown = false;
                 node.caret_color = None;
                 node.field_hints = match has_hints {
                     0 | 4 => None,
@@ -581,8 +613,13 @@ impl Mirror {
                         let traits = r.u32();
                         let hints = exact_android::fields::unpack_traits(traits, r.u32());
                         node.field_dark = traits & (1 << 21) != 0;
+                        node.markdown = traits & (1 << 24) != 0;
                         node.caret_color = (traits & CARET_COLOURED_BIT != 0).then(|| r.u32());
                         Some(hints)
+                    }
+                    15 => {
+                        node.file = Some(r.u32());
+                        None
                     }
                     2 => {
                         node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
@@ -700,6 +737,20 @@ impl Mirror {
                 // Without the Android canvas the engine pairs shared elements here too.
                 let page = self.entries.iter().any(|entry| entry.node == node);
                 assert!(page || !self.nodes[&node].shared_element.is_empty());
+            }
+        }
+        #[cfg(exact_native)]
+        if bytes[r.at..]
+            .starts_with(&exact_android::page_motion::PAGE_MOTION_TAIL_MAGIC.to_le_bytes())
+        {
+            r.u32();
+            for _ in 0..r.u32() {
+                let node = r.u32();
+                assert!(self.entries.iter().any(|entry| entry.node == node));
+                for _ in 0..2 {
+                    let (_length, size) = (r.f32(), r.u32() as usize);
+                    r.at += size;
+                }
             }
         }
         let mut seen_valued: HashSet<u32> = HashSet::new();
@@ -839,6 +890,13 @@ impl Mirror {
                 captures.push((node, path, clip, flags & 2 != 0));
             }
         }
+        let mut pickers = Vec::new();
+        if bytes[r.at..].starts_with(b"PSXE") {
+            let _ = r.u32();
+            let count = r.u32();
+            assert!(count > 0, "the EXSP tail has an input");
+            pickers.extend((0..count).map(|_| r.u32()));
+        }
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == VECTOR_TAIL_MAGIC
         {
@@ -931,12 +989,19 @@ impl Mirror {
             r.u32();
         }
         self.reveals.clear();
+        self.formats.clear();
         if bytes[r.at..].starts_with(&0x4558_5256_u32.to_le_bytes()) {
             r.u32();
             let count = r.u32();
             assert!(count > 0);
+            let rows = r.at;
             for _ in 0..count {
                 self.reveals.push(std::array::from_fn(|_| r.u32()));
+            }
+            for row in self.reveals.iter().filter(|row| row[1] == 7) {
+                assert_eq!(row[2] as usize, r.at - rows);
+                let text = String::from_utf8(r.take(row[3] as usize).to_vec());
+                self.formats.push(text.unwrap());
             }
         }
         #[cfg(all(exact_native, exact_android_placement))]
@@ -990,6 +1055,7 @@ impl Mirror {
             seeks,
             picture,
             captures,
+            pickers,
             still,
         }
     }

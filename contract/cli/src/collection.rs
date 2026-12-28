@@ -29,18 +29,16 @@ pub(crate) fn grid_refusal(target: &str, span: Span) -> contract_lower::LowerErr
     }
 }
 
-/// The preview takes every app but one that drags tiles on a mounted grid or has
-/// a run-time dial.
+/// The preview cannot drag tiles on a mounted grid.
 pub(crate) fn check_preview(app: PortCompiled) -> Result<PortCompiled, Vec<CompileError>> {
-    let (plan, map) = match &app {
-        PortCompiled::Ordinary(plan, map) => (plan, map),
-        PortCompiled::Collection(app) => (app.plan.plan(), &app.map),
+    let map = match &app {
+        PortCompiled::Ordinary(_, map) => map,
+        PortCompiled::Collection(app) => &app.map,
     };
     let (sites, _) = map.unpruned().map_or(map, |(_, full)| full).parts();
     let grids = sites.grid_reorder.iter();
     let errors: Vec<_> = grids
         .map(|&span| grid_refusal("preview", span).into())
-        .chain(crate::dials::refusals(plan, "preview", Some(map)))
         .map(|error| map.parts().1.resolve(error))
         .collect();
     if errors.is_empty() {
@@ -146,6 +144,27 @@ pub(crate) fn compile_in(
             })
         }
     })
+}
+
+/// Whether the Android host keeps this collection. It stores what the app writes itself.
+pub fn check_android_collection(app: &CollectionPlan) -> Result<(), String> {
+    let plan = app.plan();
+    let refused = if app.account_partition().is_some() {
+        "a collection per signed-in account. Remove `partition account keep-sealed`"
+    } else if app.declaration().authority != exact_plan::collection::ORIGIN {
+        "a collection that a source serves. Declare it `origin`"
+    } else if plan.app_id.is_empty() {
+        "a collection without the app's id. Set `app.id` in app.json"
+    } else if let Some(source) = plan.account_call() {
+        return Err(format!(
+            "An Android collection belongs to the installation. Remove `{source}` and other account calls, or build for a host with account partitions."
+        ));
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "Android does not support {refused}, or build for macOS or Linux."
+    ))
 }
 
 fn ported(

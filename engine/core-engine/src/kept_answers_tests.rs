@@ -973,10 +973,230 @@ fn a_reset_in_a_second_window_ends_the_kept_answers_of_the_app() {
             main.engine.deliver(&ask.capability, response(FIRST));
         }
         assert_eq!(main.engine.take_kept(), Some(vec![]), "{case}");
+        if !guards {
+            // This window asks again, perhaps before the server knows of the sign-out.
+            main.answer(FIRST);
+            let kept = main.kept(&plan);
+            assert!(kept.is_none_or(|(image, _)| image.is_empty()), "{case}");
+        }
         main.press(ENTER);
         main.answer(r#"{"admin":true,"signedIn":true,"title":"next"}"#);
         let (next, names) = main.kept(&plan).unwrap();
         assert_eq!(names.iter().any(|name| name == "session"), guards, "{case}");
         assert_ne!(next, image, "{case}");
     }
+}
+
+/// A server whose routes are POSTs that carry the person's token, where the second read needs
+/// the scope that the first one answered.
+const SIGNED_IN: &str = r#"type Opened = { kind: string, scope: string = "" }
+type Job = { title: string }
+type Jobs = { kind: string, rows: Job[]? }
+
+api jobs:
+  url "https://api.example"
+  body json
+  header "Authorization" "Bearer {token}"
+  source open(token: string) -> Opened:
+    post "/open"
+    readonly
+  source list(scope: string, token: string) -> Jobs:
+    post "/jobs"
+    readonly
+
+component App:
+  state token = "alice" persist
+  resource opened = jobs.open(token) when token != "" keep
+  resource listed = jobs.list(opened.scope, token) when opened.scope != "" keep
+  view:
+    column:
+      for job in listed.rows ?? [] key=job.title:
+        text job.title
+"#;
+
+const VIEWPORT: Viewport = Viewport {
+    width: 390.,
+    height: 844.,
+    font: 16.,
+};
+
+/// Launch as `token`, which stands for the `persist` state that a host restores.
+fn launched(session: u64, token: &str, image: &[u8]) -> (CoreEngine, Vec<String>) {
+    let source = SIGNED_IN.replace("\"alice\"", &format!("\"{token}\""));
+    let plan = contract::compile(&source).unwrap();
+    let mut engine = CoreEngine::new(&plan, session, test_host(VIEWPORT)).unwrap();
+    engine.open_kept("/", image).unwrap();
+    let (texts, _) = apply_and_texts(&mut engine, &mut exact_scene::Snapshot::default());
+    (engine, texts)
+}
+
+/// Answer the request to `path` with a reply that says `cache`.
+fn answer(engine: &mut CoreEngine, path: &str, cache: &str, body: &str) {
+    let work = engine.take_work();
+    let asked = work.iter().find(|w| w.url.ends_with(path)).unwrap();
+    let reply = Reply::Response {
+        status: 200,
+        headers: vec![("Cache-Control".into(), cache.into())],
+        body: body.into(),
+    };
+    assert_eq!(engine.deliver(&asked.capability, reply), Verdict::Accepted);
+}
+
+const KEEP: &str = "private, no-cache";
+const OPENED: &str = r#"{"kind":"Opened","scope":"s1"}"#;
+
+#[test]
+fn a_kept_answer_feeds_the_next_kept_request_and_only_for_the_same_person() {
+    let (mut first, texts) = launched(1, "alice", b"");
+    assert!(texts.is_empty(), "{texts:?}");
+    answer(&mut first, "/open", KEEP, OPENED);
+    let page = r#"{"kind":"Page","rows":[{"title":"Oak table"}]}"#;
+    answer(&mut first, "/jobs", KEEP, page);
+    let image = first.take_kept().unwrap();
+
+    // Without a connection the first frame has the rows.
+    let (mut offline, texts) = launched(2, "alice", &image);
+    assert_eq!(texts, ["Oak table"]);
+
+    // Another person, or nobody, sees none of them.
+    for token in ["bob", ""] {
+        let (_, texts) = launched(3, token, &image);
+        assert!(texts.is_empty(), "{token}: {texts:?}");
+    }
+
+    // The person lost access meanwhile. The server's answer replaces the rows on screen, and
+    // `no-store` deletes the stored ones.
+    let gone = r#"{"kind":"Unavailable"}"#;
+    answer(&mut offline, "/jobs", "no-store", gone);
+    let image = offline.take_kept().unwrap();
+    let (_, texts) = launched(4, "alice", &image);
+    assert!(texts.is_empty(), "{texts:?}");
+}
+
+/// `SIGNED_IN` with a button that closes and opens the list's gate.
+fn board(session: u64, image: &[u8]) -> SignOut {
+    let gate = "state token = \"alice\" persist\n  state open = true persist";
+    let source = SIGNED_IN
+        .replace("state token = \"alice\" persist", gate)
+        .replace("when opened", "when open && opened")
+        .replace("  view:", "  action toggle:\n    open = !open\n  view:")
+        .replace(
+            "    column:\n",
+            "    column:\n      button \"Board\" press=toggle\n",
+        );
+    let plan = contract::compile(&source).unwrap();
+    let mut engine = CoreEngine::new(&plan, session, test_host(VIEWPORT)).unwrap();
+    engine.open_kept("/", image).unwrap();
+    let scene = exact_scene::Snapshot::default();
+    SignOut { engine, scene }
+}
+
+/// The list had `reply` in a launch with an earlier one. Then its gate closed and opened again
+/// without a connection. What this launch shows, and what the next one does.
+#[track_caller]
+fn reopened(status: u16, cache: &str, body: &str) -> [Vec<String>; 2] {
+    let mut first = board(1, b"");
+    answer(&mut first.engine, "/open", KEEP, OPENED);
+    let page = r#"{"kind":"Page","rows":[{"title":"Oak table"}]}"#;
+    answer(&mut first.engine, "/jobs", KEEP, page);
+    let image = first.engine.take_kept().unwrap();
+
+    let mut app = board(2, &image);
+    assert_eq!(app.texts(), ["Board", "Oak table"]);
+    let work = app.engine.take_work();
+    let list = work.iter().find(|w| w.url.ends_with("/jobs")).unwrap();
+    let reply = Reply::Response {
+        status,
+        headers: vec![("Cache-Control".into(), cache.into())],
+        body: body.into(),
+    };
+    app.engine.deliver(&list.capability, reply);
+    let image = app.engine.take_kept();
+    app.press(0);
+    assert_eq!(app.texts(), ["Board"], "the closed gate shows none");
+    app.press(0);
+    let mut next = board(3, &image.expect("the reply changed what is stored"));
+    [app.texts(), next.texts()]
+}
+
+#[test]
+fn a_withdrawn_answer_does_not_come_back_from_the_launch() {
+    let none = [["Board"]; 2];
+    let gone = r#"{"kind":"Unavailable"}"#;
+    assert_eq!(reopened(200, "no-store", gone), none);
+    assert_eq!(reopened(401, "no-store", "{}"), none);
+    // The server withdraws the answer also with a body that this app cannot read.
+    assert_eq!(reopened(200, "no-store", "<p>Closed</p>"), none);
+}
+
+/// The gate waits for its answer. The rows of the launch are older than those that it showed last.
+#[test]
+fn a_gate_that_opens_again_shows_no_older_rows() {
+    let page = r#"{"kind":"Page","rows":[{"title":"Pine shelf"}]}"#;
+    let [here, next] = reopened(200, KEEP, page);
+    assert_eq!(here, ["Board"]);
+    assert_eq!(next, ["Board", "Pine shelf"]);
+}
+
+/// The 401 closes the `when` of the list, whose own ask then ends without an answer.
+#[test]
+fn a_refusal_deletes_the_rows_that_waited_for_the_refused_answer() {
+    for status in [401, 403] {
+        let mut app = board(1, b"");
+        answer(&mut app.engine, "/open", KEEP, OPENED);
+        let page = r#"{"kind":"Page","rows":[{"title":"Oak table"}]}"#;
+        answer(&mut app.engine, "/jobs", KEEP, page);
+        let image = app.engine.take_kept().unwrap();
+        let mut app = board(2, &image);
+        let work = app.engine.take_work();
+        let open = work.iter().find(|w| w.url.ends_with("/open")).unwrap();
+        let reply = Reply::Response {
+            status,
+            headers: vec![],
+            body: b"{}".to_vec(),
+        };
+        app.engine.deliver(&open.capability, reply);
+        assert_eq!(app.engine.take_kept(), Some(vec![]), "{status}");
+    }
+}
+
+/// The second window opened without the stored image, and its first request is refused.
+#[test]
+fn a_refusal_in_a_second_window_deletes_what_the_first_one_stored() {
+    let mut main = board(1, b"");
+    let mut other = board(2, b"");
+    let app = ExactApp::new(&main.engine.plan);
+    main.engine.attach_app(app.clone(), true, || {});
+    other.engine.attach_app(app, false, || {});
+    answer(&mut main.engine, "/open", KEEP, OPENED);
+    assert!(!main.engine.take_kept().unwrap().is_empty());
+    let work = other.engine.take_work();
+    let refused = Reply::Response {
+        status: 401,
+        headers: vec![],
+        body: b"{}".to_vec(),
+    };
+    other.engine.deliver(&work[0].capability, refused);
+    assert_eq!(other.engine.take_kept(), Some(vec![]));
+}
+
+/// RFC 9110 13.1.2: a met `If-None-Match` gives a `POST` 412, which is a failure.
+#[test]
+fn only_a_get_asks_whether_the_stored_answer_still_holds() {
+    let mut first = board(1, b"");
+    let work = first.engine.take_work();
+    let reply = Reply::Response {
+        status: 200,
+        headers: vec![("ETag".into(), "\"1\"".into())],
+        body: OPENED.into(),
+    };
+    first.engine.deliver(&work[0].capability, reply);
+    let image = first.engine.take_kept().unwrap();
+    let work = board(2, &image).engine.take_work();
+    let headers = &work[0].headers;
+    assert!(work[0].url.ends_with("/open"));
+    assert!(
+        headers.iter().all(|(k, _)| k != "If-None-Match"),
+        "{headers:?}"
+    );
 }

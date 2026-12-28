@@ -575,6 +575,10 @@ mod inset_work;
 #[path = "navigation/late_scroll.rs"]
 mod late_scroll;
 
+#[path = "navigation/large_title.rs"]
+mod large_title;
+#[path = "navigation/text_limits.rs"]
+mod text_limits;
 #[path = "navigation/title_growth.rs"]
 mod title_growth;
 
@@ -904,6 +908,20 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
     }
     let named = include_str!("navigation/pushed_scroll.contract");
     check_scroll_clearance("pushed-scroll", named, "--pushed-scroll", check)
+}
+
+#[test]
+#[ignore = "checks status bar eligibility on a pushed page with two scrollers"]
+fn pushed_scroll_reader() -> Result<()> {
+    let named = include_str!("navigation/pushed_scroll.contract")
+        .replace("preview = false", "preview = true");
+    check_scroll_clearance("pushed-preview", &named, "--pushed-scroll", |row| {
+        let read = |key: &str| row["geometry"][0][key].as_f64().unwrap();
+        assert!(read("height") > read("window"), "{row}");
+        assert!(read("offset").abs() <= 0.5, "{row}");
+        assert!(read("bar") > 0. && read("heading") >= read("bar"), "{row}");
+        Ok(())
+    })
 }
 
 #[test]

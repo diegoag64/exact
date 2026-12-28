@@ -124,7 +124,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let clip = clip.split_once("\n\"#").unwrap().0;
     let completion = &reports[..reports.find("struct ScrollReport").unwrap()];
     let axis =
-        format!("typealias ReportingScrollBase = UIScrollView\n\n{completion}\n{clip}\n{axis}");
+        format!("typealias ReportingScrollBase = EndRevealScroll\n\n{completion}\n{clip}\n{axis}");
     let backing = axis.replace("stripClipWidth(s as UIView, port.width)", "port.width");
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");
@@ -133,8 +133,13 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let chain = concat!(
         include_str!("navigation/BackTransition.swift"),
         include_str!("navigation/NativeChain.swift"),
+        include_str!("navigation/ScrollPhases.swift"),
         include_str!("../../keyboard/KeyboardEdges.swift"),
         include_str!("../../swift/ScrollGeometry.swift"),
+        include_str!("../../scroll/ScrollPhase.swift"),
+        "extension SessionView: UIScrollViewDelegate {}\ntypealias EndRevealScrollBase = GeometryScroll\n",
+        include_str!("../../reveal/EndReveal.swift"),
+        include_str!("../../scroll/StatusBar.swift"),
     );
     let anim = include_str!("navigation/FoldLayoutAnimation.swift");
     let (geometry, _) = include_str!("../../motion/ReorderGesture.swift")
@@ -142,6 +147,9 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         .unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
+    let classes = include_str!("../../swift/SizeClasses.swift");
+    let classes_path = tmp.path().join("SizeClasses.swift");
+    fs::write(&classes_path, classes).unwrap();
     let app_path = tmp.path().join("App.swift");
     let fold_path = tmp.path().join("FoldHost.swift");
     let vp_path = tmp.path().join("Viewport.swift");
@@ -176,6 +184,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\nclass MountedScroll: ViewportScroll {{{bounds}}}\n{STRIPS}\n{CLOCK}\n{sheets}\n{title}\n{short}\n{chain}\n{sidebar}\n{anim}\nprivate let hasHingeSDK = {hinge}\n"),
     )
     .unwrap();
+    let visibility = exact_apple_tool::build::wakelock::visibility_sources();
     let compile = |fold: &Path, out: &Path| {
         compile_with_bridge(
             tmp.path(),
@@ -185,12 +194,15 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
                 &app_path,
                 fold,
                 &vp_path,
+                &visibility[0],
+                &visibility[1],
                 &owner_path,
                 &pane_path,
                 &root.join("apple/swift/SessionChain.swift"),
                 &root.join("apple/swift/NativeChain.swift"),
                 &root.join("apple/panes/AdjacentBar.swift"),
                 &root.join("apple/swift/ViewGeometry.swift"),
+                &classes_path,
                 &root.join("apple/swift/ViewMargins.swift"),
                 &root.join("apple/swift/ControllerMargins.swift"),
                 &harness_path,
@@ -398,6 +410,23 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         ]
         .map(|(n, o, r, e)| (seed(&app_path, &app_src, n, o, r), e, false, None)),
     );
+    for (name, target, replacement, message) in [
+        (
+            "missing_class",
+            "traits.horizontalSizeClass.rawValue",
+            "0",
+            "wrong initial size classes",
+        ),
+        (
+            "unobserved_flattened_box",
+            "if #available(iOS 17, *) {",
+            "if #available(iOS 17, *), host.views[node] != nil {",
+            "stale horizontal size class",
+        ),
+    ] {
+        let path = seed(&classes_path, classes, name, target, replacement);
+        inline_seeds.push((path, message, false, None));
+    }
     let viewport_seeds = fold_seeds::viewport_seeds(&viewport_seed);
     let animated = fold_seeds::animated_scroll_seeds(&viewport_seed);
 
@@ -445,7 +474,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         );
         stdout.into_owned()
     };
-    let stdout = check(&bin, &["S1_FOLD_HOST_SIM_PASSED"]);
+    let stdout = check(&bin, &["S1_FOLD_HOST_SIM_PASSED", "COMPACT_SPLIT_PASSED"]);
     eprintln!("s1_fold_host stdout:\n{stdout}");
     let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
     if stdout.contains("ANIMATED_SCROLL_EXECUTED") {
@@ -512,4 +541,69 @@ fn configured_hatched_buttons_stay_stable_across_fold_and_reversal() {
             res.status
         );
     }
+}
+
+#[test]
+fn resource_preference_follows_trait_changes_at_fixed_size() {
+    let sdk = Command::new("xcrun")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-version"])
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let version = String::from_utf8(sdk.stdout).unwrap();
+    if version
+        .trim()
+        .split('.')
+        .next()
+        .unwrap()
+        .parse::<u32>()
+        .unwrap()
+        < 27
+    {
+        eprintln!("the resource usage trait requires the iOS 27 SDK");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let binary = tmp.path().join("ResourceUsageProbe");
+    let compiled = Command::new("xcrun")
+        .current_dir(repo_root().join("apple"))
+        .args(["--sdk", "iphonesimulator", "swiftc", "-parse-as-library"])
+        .args(["-swift-version", "5", "-target", &sim_target()])
+        .args([
+            "swift/ViewportPreferences.swift",
+            "resource-usage/ResourceUsage.swift",
+            "tool/tests/navigation/ResourceUsageProbe.swift",
+            "-o",
+        ])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let owned;
+    let id = match std::env::var("EXACT_TEST_BOOTED_SIMULATOR") {
+        Ok(id) => id,
+        Err(_) => {
+            let Some(device) = own_simulator::create(Path::new("xcrun"), "iPhone 18 Pro") else {
+                eprintln!("no iOS simulator runtime available, verified compilation only");
+                return;
+            };
+            owned = device;
+            owned.udid.clone()
+        }
+    };
+    let result = exact_apple_tool::simulator::simctl_output(
+        &["spawn", &id, binary.to_str().unwrap()],
+        std::time::Duration::from_secs(60),
+    )
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("Reduced resource usage passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }

@@ -174,6 +174,7 @@ impl CoreLayoutDriver {
 
     fn padding_lengths(
         &mut self,
+        kind: LayoutKind,
         values: [StyleValue; 4],
         limits: &mut [Option<i32>; 4],
     ) -> Result<[LengthValue; 4], CoreFault> {
@@ -186,6 +187,16 @@ impl CoreLayoutDriver {
             if let Some(input) = value.math_input() {
                 (padding[edge], limits[edge]) =
                     self.resolve_before_extension(input, false, initial, Some(edge), [0; 4])?;
+            } else if let StyleValue::ControllerMargin(part) = value {
+                // A compact section takes its share of the opening gap first.
+                // The list supplies the rest, even when the controller clears both.
+                padding[edge] = self.grouped_length(value, |[_, _, top]| {
+                    if kind == LayoutKind::Scroll {
+                        (top - (exact_core::layout_seam::OwnerBlock::GROUPED_GAP - part)).max(0)
+                    } else {
+                        top.min(part)
+                    }
+                })?;
             } else if matches!(
                 value,
                 StyleValue::ControllerPadding(..) | StyleValue::ReadableInset(_)
@@ -300,7 +311,7 @@ impl CoreLayoutDriver {
             } else {
                 BoxSizing::ContentBox
             },
-            padding: self.padding_lengths(style.padding, &mut limits)?,
+            padding: self.padding_lengths(kind, style.padding, &mut limits)?,
             border,
             overflow: [pick(&OVERFLOW, ov[0])?, pick(&OVERFLOW, ov[1])?],
             flex_direction: match style.flex_direction {
@@ -328,12 +339,24 @@ impl CoreLayoutDriver {
                 Align::Stretch => AlignItems::Stretch,
                 Align::FlexStart => AlignItems::FlexStart,
                 Align::FlexEnd => AlignItems::FlexEnd,
-                Align::Baseline => AlignItems::Baseline,
+                Align::SafeCenter if SAFE_ALIGNMENT => AlignItems::SafeCenter,
+                Align::SafeEnd if SAFE_ALIGNMENT => AlignItems::SafeEnd,
+                Align::SafeFlexStart if SAFE_ALIGNMENT => AlignItems::SafeFlexStart,
+                Align::SafeFlexEnd if SAFE_ALIGNMENT => AlignItems::SafeFlexEnd,
+                // A product without the link reads no `safe` value.
+                _ => AlignItems::Baseline,
             },
-            align_self: pick(&SELF_ALIGNMENT, style.align_self)?,
+            align_self: self_alignment(style.align_self)?.0,
             order: style.order(),
-            justify_content: pick(&CONTENT, style.justify)?.0,
-            align_content: pick(&CONTENT, style.align_content)?.1,
+            justify_content: match split_overflow(style.justify) {
+                (code, SAFE) => pick(&CONTENT, code)?.0.safe(),
+                (code, _) => pick(&CONTENT, code)?.0,
+            },
+            align_content: match split_overflow(style.align_content) {
+                (code, SAFE) => pick(&CONTENT, code)?.1.safe(),
+                (code, UNSAFE) => pick(&CONTENT, code)?.1.allow_overflow(),
+                (code, _) => pick(&CONTENT, code)?.1,
+            },
             writing,
             leaf_sizing,
             aspect_ratio,
@@ -392,8 +415,7 @@ impl CoreLayoutDriver {
         }
         // A declared template with no linked resolver is refused, never laid out as none.
         if let Some(code) = style.justify_items() {
-            out.grid_container.justify_items =
-                GridAlignment::Standard(pick(&SELF_ALIGNMENT, code)?);
+            out.grid_container.justify_items = self_alignment(code)?.1;
         }
         let resolve = |id| {
             let tracks = self.tracks.as_ref().ok_or(CoreFault::MalformedStyle)?;
@@ -406,7 +428,7 @@ impl CoreLayoutDriver {
             (out.grid.rows, out.grid_container.auto_repeat[1]) = resolve(id)?;
         }
         // The block solver reads a positioned box's own alignment from the item's.
-        out.grid_item.align_self = GridAlignment::Standard(out.align_self);
+        out.grid_item.align_self = self_alignment(style.align_self)?.1;
         let decode_grid_line = |code: u32| -> GridLine {
             match code >> 30 {
                 1 => GridLine::Line(i32::from((code & 0xffff) as i16)),
@@ -532,6 +554,30 @@ const INTRINSIC: [(SizeKeyword, IntrinsicSizeKeyword); 3] = [
     (SizeKeyword::MaxContent, IntrinsicSizeKeyword::MaxContent),
     (SizeKeyword::FitContent, IntrinsicSizeKeyword::FitContent),
 ];
+
+/// What `exact_core` adds to an alignment keyword, in sixteens, for its `safe` and `unsafe` form.
+const SAFE: u16 = 1;
+const UNSAFE: u16 = 2;
+
+/// Splits an alignment keyword into its position and `SAFE`, `UNSAFE` or 0.
+fn split_overflow(code: u16) -> (u16, u16) {
+    if SAFE_ALIGNMENT {
+        (code & 15, code >> 4)
+    } else {
+        (code, 0)
+    }
+}
+
+/// The alignment of a flex item, and that of a grid item or a positioned box.
+fn self_alignment(code: u16) -> Result<(AlignSelf, GridAlignment), CoreFault> {
+    let (code, overflow) = split_overflow(code);
+    let align = pick(&SELF_ALIGNMENT, code)?;
+    Ok(match overflow {
+        SAFE => (align.safe(), GridAlignment::Safe(align)),
+        UNSAFE => (align, GridAlignment::Unsafe(align)),
+        _ => (align, GridAlignment::Standard(align)),
+    })
+}
 
 const SELF_ALIGNMENT: [AlignSelf; 9] = [
     AlignSelf::Auto,

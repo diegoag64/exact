@@ -133,19 +133,24 @@ keywords! {
         Normal => "normal", FlexStart => "flex-start", FlexEnd => "flex-end", Start => "start", End => "end",
         Center => "center", SpaceBetween => "space-between", SpaceAround => "space-around",
         SpaceEvenly => "space-evenly", Stretch => "stretch",
+        SafeCenter => "safe center", SafeEnd => "safe end", SafeFlexStart => "safe flex-start", SafeFlexEnd => "safe flex-end",
     }
     AlignItems {
         Normal => "normal", Stretch => "stretch", Start => "start", End => "end", FlexStart => "flex-start",
         FlexEnd => "flex-end", Center => "center", Baseline => "baseline", LastBaseline => "last baseline",
+        SafeCenter => "safe center", SafeEnd => "safe end", SafeFlexStart => "safe flex-start", SafeFlexEnd => "safe flex-end",
     }
     AlignSelf {
         Auto => "auto", Normal => "normal", Stretch => "stretch", Start => "start", End => "end",
         FlexStart => "flex-start", FlexEnd => "flex-end", Center => "center", Baseline => "baseline", LastBaseline => "last baseline",
+        SafeCenter => "safe center", SafeEnd => "safe end", SafeFlexStart => "safe flex-start", SafeFlexEnd => "safe flex-end",
     }
     AlignContent {
         Normal => "normal", Stretch => "stretch", Start => "start", End => "end", FlexStart => "flex-start",
         FlexEnd => "flex-end", Center => "center", SpaceBetween => "space-between", SpaceAround => "space-around",
         SpaceEvenly => "space-evenly", Baseline => "baseline", LastBaseline => "last baseline",
+        SafeCenter => "safe center", SafeEnd => "safe end", SafeFlexStart => "safe flex-start", SafeFlexEnd => "safe flex-end",
+        UnsafeCenter => "unsafe center", UnsafeEnd => "unsafe end", UnsafeFlexEnd => "unsafe flex-end",
     }
     WhiteSpace {
         Normal => "normal", Nowrap => "nowrap", Pre => "pre", PreWrap => "pre-wrap",
@@ -824,6 +829,10 @@ fn item_alignment(align: AlignItems) -> AlignSelf {
         AlignItems::Center => AlignSelf::Center,
         AlignItems::Baseline => AlignSelf::Baseline,
         AlignItems::LastBaseline => AlignSelf::LastBaseline,
+        AlignItems::SafeCenter => AlignSelf::SafeCenter,
+        AlignItems::SafeEnd => AlignSelf::SafeEnd,
+        AlignItems::SafeFlexStart => AlignSelf::SafeFlexStart,
+        AlignItems::SafeFlexEnd => AlignSelf::SafeFlexEnd,
     }
 }
 
@@ -1006,12 +1015,12 @@ properties! {
         JustifyContent::SpaceEvenly => "space-evenly", |b, _t| b.justify_content == JustifyContent::SpaceEvenly;
     AlignItems(AlignItems) "align-items", |v, b, _t| {
         b.align_items = *v;
-        b.grid_container.align_items = GridAlignment::Standard(item_alignment(*v));
+        b.grid_container.align_items = item_alignment(*v).into();
     }, AlignItems::Baseline => "baseline", |b, _t| b.align_items == AlignItems::Baseline
         && b.grid_container.align_items == GridAlignment::Standard(AlignSelf::Baseline);
     AlignSelf(AlignSelf) "align-self", |v, b, _t| {
         b.align_self = *v;
-        b.grid_item.align_self = GridAlignment::Standard(*v);
+        b.grid_item.align_self = (*v).into();
     }, AlignSelf::Center => "center", |b, _t| b.align_self == AlignSelf::Center
         && b.grid_item.align_self == GridAlignment::Standard(AlignSelf::Center);
     AlignContent(AlignContent) "align-content", |v, b, _t| { b.align_content = *v; },

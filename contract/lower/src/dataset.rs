@@ -511,6 +511,16 @@ pub const PAINT_PARTS: &[(&str, &str, &str)] = &[
         "exact-backdrop-filter",
         "backdrop-filter",
     ),
+    (
+        crate::route_parts::NEW,
+        "exact-view-transition-new",
+        "animation",
+    ),
+    (
+        crate::route_parts::OLD,
+        "exact-view-transition-old",
+        "animation",
+    ),
 ];
 
 pub(crate) fn part_key(name: &str) -> Option<&'static str> {
@@ -551,6 +561,7 @@ pub fn part_value(property: &str, value: &str) -> bool {
             let pixels = value.strip_suffix("px").unwrap_or(value);
             pixels.bytes().all(|b| b.is_ascii_digit()) && pixels.parse::<u16>().is_ok()
         }
+        "animation" => exact_motion::Animations::parse(value).is_ok(),
         "backdrop-filter" => value
             .strip_prefix("blur(")
             .and_then(|s| s.strip_suffix("px)"))
@@ -598,6 +609,7 @@ pub(crate) fn paint_part(name: &str) -> bool {
         || name.starts_with("::slider-")
         || name.starts_with(":hover::slider-thumb ")
         || name.starts_with(":active::slider-thumb ")
+        || crate::route_parts::declares(name)
 }
 
 impl Lowerer<'_> {
@@ -756,6 +768,11 @@ impl Lowerer<'_> {
                     }
                     words.push(a);
                 }
+                continue;
+            }
+            // `check_route_parts` has read these.
+            if crate::route_parts::declares(&a.name) {
+                words.push(a);
                 continue;
             }
             if a.name == PAN_START {

@@ -1,4 +1,5 @@
 import AppKit
+import CoreSpotlight
 import CoreText
 import Foundation
 
@@ -20,6 +21,11 @@ func CTFontDrawGlyphs(
 
 // Exercises the launch order in `App.swift`.
 let macAccessory = false
+let macAutomatic = false
+extension ExactMacAppDelegate {
+  func watchMacActivation() { fatalError() }
+  func updateMacActivation() { fatalError() }
+}
 let macosHasHiddenTitle = false
 let macosHasWindowBackground = false
 let macosUsesOrigin = false
@@ -227,6 +233,11 @@ final class ExactWindow: NSWindow {
     super.displayIfNeeded()
   }
 
+  override var isMiniaturized: Bool {
+    lifecycleEvents.first == "minimize" && !lifecycleEvents.contains("restore")
+  }
+  override func deminiaturize(_ sender: Any?) { lifecycleEvents.append("restore") }
+
   override func makeKeyAndOrderFront(_ sender: Any?) {
     lifecycleEvents.append("show")
     // Stay offscreen in tests; do not activate or flash on screen.
@@ -246,6 +257,7 @@ final class SessionView: NSView {
     planData: Data, startURL: String, frame: NSRect, appHandle: UnsafeMutableRawPointer?,
     sessionId: UInt64, isPrimary: Bool, rooted: Bool
   ) {
+    if CommandLine.arguments.contains("--spotlight") { precondition(startURL == "/article/7") }
     // A rooted window starts with one tab.
     precondition(isPrimary && !rooted, "the first window has only the tab it opened at")
     super.init(frame: frame)
@@ -263,6 +275,16 @@ final class SessionView: NSView {
   func teardownForTermination() {}
 }
 
+@MainActor func appSpotlightRoute(_ id: String) -> String {
+  lifecycleEvents.append(id)
+  return id == "a:7/notes?x=%20#café" ? "/article/7" : "/"
+}
+
+@MainActor func openMacProtocol(_ app: ExactMacAppDelegate, _ route: String) {
+  precondition(app.started)
+  lifecycleEvents.append(route)
+}
+
 extension ExactMacAppDelegate {
   @MainActor func runLaunchChecks() {
     let args = ProcessInfo.processInfo.arguments
@@ -276,12 +298,25 @@ extension ExactMacAppDelegate {
       exit(0)
     }
     precondition(menuGlyphs.wait(timeout: .now() + 30) == .success, "missing menu glyph")
-    let waits = args.contains("--waits")
+    let spotlight = args.contains("--spotlight")
+    let waits = args.contains("--waits") || spotlight
+    let saved = "a:7/notes?x=%20#café"
+    func send(_ id: Any, type: String = CSSearchableItemActionType) -> Bool {
+      let activity = NSUserActivity(activityType: type)
+      activity.userInfo = [CSSearchableItemActivityIdentifier: id]
+      let delegate: NSApplicationDelegate = self
+      return delegate.application!(NSApp, continue: activity) { _ in fatalError() }
+    }
 
     applicationWillFinishLaunching(
       Notification(name: NSApplication.willFinishLaunchingNotification))
     if waits {
-      precondition(!started, "an app that opens links or documents started before they arrive")
+      precondition(!started, "the session started before its opening event arrived")
+      if spotlight {
+        precondition(!send(saved, type: "other") && !send(17))
+        precondition(send(saved) && started)
+        precondition(lifecycleEvents.filter { $0 == saved }.count == 1)
+      }
       applicationDidFinishLaunching(
         Notification(name: NSApplication.didFinishLaunchingNotification))
     }
@@ -296,6 +331,14 @@ extension ExactMacAppDelegate {
       firstStart != nil && firstLayout != nil && firstDraw != nil && firstShow != nil
         && firstStart! < firstLayout! && firstLayout! < firstDraw! && firstDraw! < firstShow!,
       "wrong launch order: \(lifecycleEvents)")
+    if spotlight {
+      lifecycleEvents = ["minimize"]
+      precondition(send("deleted") && send(saved))
+      precondition(
+        lifecycleEvents == [
+          "minimize", "deleted", "/", "restore", "show", saved, "/article/7", "show",
+        ], "\(lifecycleEvents)")
+    }
     exit(0)
   }
 }

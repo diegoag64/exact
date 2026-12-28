@@ -36,7 +36,7 @@ fn simulator_embeds_one_keychain_group_for_modules_and_account_origins() {
 }
 
 #[test]
-fn simulator_embeds_push_or_mail_alone_without_modules() {
+fn simulator_embeds_push_mail_or_health_alone_without_modules() {
     if !Path::new("/usr/bin/derq").exists() {
         eprintln!("skipped: /usr/bin/derq not present on this host");
         return;
@@ -46,6 +46,8 @@ fn simulator_embeds_push_or_mail_alone_without_modules() {
     let push = requirements(&packages, false);
     let mut mail = requirements(&local::Packages::default(), false);
     mail.mail_client = true;
+    let mut health = requirements(&local::Packages::default(), false);
+    health.enable_device("device.health-write", None, false);
     let out = tempfile::tempdir().unwrap();
     let bundle = out.path().join("Fast.app");
     for (required, entry) in [
@@ -54,6 +56,7 @@ fn simulator_embeds_push_or_mail_alone_without_modules() {
             "<key>aps-environment</key><string>development</string>",
         ),
         (mail, "<key>com.apple.developer.mail-client</key><true/>"),
+        (health, "<key>com.apple.developer.healthkit</key><true/>"),
     ] {
         let mut args = Vec::new();
         let files = entitle_simulator(&mut args, &bundle, true, &required).unwrap();

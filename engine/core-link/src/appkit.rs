@@ -173,7 +173,20 @@ pub fn appkit_presenter_refusals(plan: &Plan, is_origin: bool) -> (Vec<Presenter
     let mut wheels = BTreeSet::new();
     let mut menus = BTreeSet::new();
     let mut submits = BTreeSet::new();
+    let mut one_way = BTreeSet::new();
     for (index, node) in (0..).zip(plan.nodes.iter()) {
+        // A mouse drag scrolls nothing, so the value counts only for a `pan` and on a surface.
+        let canvas = node.node_type == NodeType::Canvas as u8;
+        let pans = (node.handlers.iter()).any(|id| plan.handler(id).event == EventKind::Pan);
+        one_way.extend(node.bindings.iter().filter_map(|id| {
+            let binding = plan.binding(id);
+            let action = binding
+                .direct_text(plan)
+                .filter(|_| binding.is_style(StyleId::TouchAction) && (canvas || pans))?;
+            let open = exact_core_plan::presentation::open_pans(action)?;
+            let obeyed = matches!(action, "pan-x" | "pan-y") || open == 15 && !canvas;
+            (!obeyed).then_some(AdmissionSite::Binding(id))
+        }));
         for id in node.handlers.iter() {
             let handler = plan.handler(id);
             let site = AdmissionSite::Handler(exact_plan::NodesId(index), id);
@@ -195,6 +208,12 @@ pub fn appkit_presenter_refusals(plan: &Plan, is_origin: bool) -> (Vec<Presenter
             }
         }
     }
+    report(
+        one_way,
+        "host.macos.touch-action",
+        "macOS does not obey this `touch-action` on an element with `pan` or on a `canvas`.",
+        "Use \"auto\", \"none\", \"pan-x\" or \"pan-y\" there. Other elements can keep the value, because a mouse drag does not scroll the page.",
+    );
     report(
         submits,
         "host.macos.field-submit",

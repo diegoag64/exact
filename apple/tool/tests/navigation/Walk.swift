@@ -1,4 +1,5 @@
 import UIKit
+import WebKit
 
 #if APPEARANCE && DEVELOPMENT
   extension SessionView {
@@ -41,9 +42,13 @@ extension FrameObserver {
       lazy var nav = h.navigation.values.first {
         $0.viewIfLoaded?.window === window && !$0.view.isHidden
       }
+      let pageID = steps.first?["wait-for-page"]
+      let hostedPage = pageID.flatMap { id in
+        h.views.first { h.testIdentifier($0.key) == id }?.value.subviews.first as? WKWebView
+      }
       lazy var port = nav?.topViewController?.contentScrollView(for: .top)
       lazy var scroll =
-        port
+        hostedPage?.scrollView ?? port
         ?? h.views.values.lazy.compactMap { $0 as? UIScrollView }.first
       // A drag runs while XCTest holds the checkpoint. A tap runs after its release.
       let awaitingDrag = walk.count > walkNext && steps[walkNext]["sheet-drag"] != nil
@@ -75,6 +80,10 @@ extension FrameObserver {
         try drive(step, controller, h, window)
         if let name = step["press-bar"] { try pressBarItem(name, nav) }
         moveWalkScroll(step, scroll, h)
+        // The collapsed bar's inset stops short of the expanded top.
+        if step["page-top"] != nil, walk.count > 1, let top = walk[1]["pageTop"] as? CGFloat {
+          hostedPage?.scrollView.contentOffset.y = top
+        }
         if let id = step["check-safe-frame"] {
           let checkpoint = walkNext - 1
           var positions: [[[Double]]] = []
@@ -143,6 +152,15 @@ extension FrameObserver {
       {
         if CACurrentMediaTime() - walkStart < 5 { return true }
         throw NSError(domain: "walk label did not appear: \(label)", code: 1)
+      }
+      // WebKit can finish loading before it publishes the document height.
+      if walkNext == 1, let pageID {
+        guard let page = hostedPage, !page.isLoading,
+          page.scrollView.contentSize.height > page.bounds.height, port === page.scrollView
+        else {
+          if CACurrentMediaTime() - walkStart < 10 { return true }
+          throw NSError(domain: "page did not become the active scroller: \(pageID)", code: 1)
+        }
       }
       // Drive the next operation only after UIKit hands control back to the new top.
       if walkNext > 0, CACurrentMediaTime() - walkStart < 3,
@@ -310,8 +328,18 @@ extension FrameObserver {
         {
           if let presentation = stack.sheetPresentationController {
             reading["undimmed"] = presentation.largestUndimmedDetentIdentifier?.rawValue
+            if #available(iOS 27.0, *) {
+              reading["trailingSheet"] = presentation.preferredPlacement == .trailing
+            }
             reading["firstStop"] = presentation.detents.first?.identifier.rawValue
             reading["largeFirst"] = presentation.detents.first?.identifier == .large
+            reading["stop"] = presentation.selectedDetentIdentifier?.rawValue
+            // UIKit makes one container for each presentation. A freed address can come back.
+            if let container = presentation.containerView?.layer {
+              let mark = container.value(forKey: "walkFirstSeen") ?? CACurrentMediaTime()
+              container.setValue(mark, forKey: "walkFirstSeen")
+              reading["sheetPresentation"] = mark
+            }
             reading["stopCount"] = presentation.detents.count
             reading["hasGrabber"] = presentation.prefersGrabberVisible
             reading["edgeAttached"] = presentation.prefersEdgeAttachedInCompactHeight
@@ -321,6 +349,7 @@ extension FrameObserver {
           reading["sheetGuide"] = rect(page.safeAreaLayoutGuide.layoutFrame)
           reading["sheetBounds"] = rect(page.bounds)
           reading["sheetIdentity"] = String(describing: ObjectIdentifier(stack))
+          reading["sheetVisit"] = h.modalEntryGroups().last?.entries.first?.visit
           reading["sheetFrame"] = rect(page.convert(page.bounds, to: window))
           reading["windowBounds"] = rect(window.bounds)
           reading["windowGuide"] = rect(window.safeAreaLayoutGuide.layoutFrame)
@@ -373,6 +402,11 @@ extension FrameObserver {
       #endif
       if let nav, let parent = nav.view.superview, let top = nav.topViewController?.view {
         if let page = nav.topViewController { reading["barPolicy"] = barPolicy(page) }
+        if let page = hostedPage, page.window === window {
+          reading["pageTop"] = -page.scrollView.adjustedContentInset.top
+          reading["pageScroll"] = String(describing: ObjectIdentifier(page.scrollView))
+          reading["followsPage"] = port === page.scrollView
+        }
         if let port {
           let adjusted = port.adjustedContentInset
           let track = port.verticalScrollIndicatorInsets

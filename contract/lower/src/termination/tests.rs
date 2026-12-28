@@ -362,6 +362,9 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("mutation_failures", "mutation action"),
         ("send_keys", "mutation ty"),
         ("dials", "name value initial"),
+        ("surface_colors", "arg"),
+        ("restoration_state", "slot"),
+        ("route_sheet_placements", "route placement"),
         ("sources", "name params ty"),
         ("modules", "source extension package declared send live request sync substitute"),
         ("fetch_parts", "name value"),
@@ -670,6 +673,169 @@ fn a_page_read_ends_at_the_same_offset_plus_a_fixed_width() {
             "{i}: {:?}",
             steps(i)
         );
+    }
+}
+
+/// The steps of each action of a plan, in order.
+fn action_steps(source: &str) -> Vec<Bound> {
+    let plan = compile(source);
+    let (sites, _) = Pass::new(&plan).run();
+    (0..plan.actions.len() as u32)
+        .map(|i| {
+            let site = |s: &&SiteBound| s.site == Site::Action(ActionsId(i));
+            sites.iter().find(site).unwrap().steps.clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_page_read_ends_at_a_start_that_was_named_or_worked_out_twice() {
+    let steps = action_steps(
+        r#"fn paged(rows: number[], start: number) -> number = rows.slice(start, start + 20).length
+fn local(rows: number[], page: number) -> number:
+  let start = page * 20 + rows.length % 3
+  rows.slice(start, start + 20).length
+fn joined(rows: number[], page: number) -> number:
+  let start = page > 2 ? page : 0
+  rows.slice(start, start + 20).length
+fn width() -> number = 20
+component App:
+  state offset = 0
+  state page = 0
+  state rows: number[] = []
+  state count = 0
+  derive settled = page * 20
+  action slot:
+    count = rows.slice(offset, offset + 20).length
+  action parameter(start: number):
+    count = rows.slice(start, start + 20).length
+  action functionParameter:
+    count = paged(rows, page * 7)
+  action functionLocal:
+    count = local(rows, page)
+  action joinedLocal:
+    count = joined(rows, page)
+  action settledDerive:
+    count = rows.slice(settled, settled + 20).length
+  action product:
+    count = rows.slice(page * 20, page * 20 + 20).length
+  action call:
+    count = rows.slice(floor(page / 3), width() + floor(page / 3)).length
+  action items:
+    count = [1, 2].map(i => rows.slice(i, i + 20).length).length
+  view:
+    text `${count}`
+"#,
+    );
+    let (items, pages) = steps.split_last().unwrap();
+    assert_eq!(pages, vec![Bound::AtMost(21); 8]);
+    assert!(matches!(items, Bound::AtMost(2..=66)), "{items:?}");
+}
+
+#[test]
+fn a_page_read_between_two_different_starts_has_no_bound_of_its_own() {
+    let steps = action_steps(
+        r#"fn local(rows: number[], a: number, b: number) -> number = rows.slice(a, b + 20).length
+component App:
+  state page = 0
+  state other = 0
+  state rows: number[] = []
+  state count = 0
+  derive settled = page * 20
+  derive elsewhere = other * 20
+  action parameters(a: number, b: number):
+    count = rows.slice(a, b + 20).length
+  action functionParameters:
+    count = local(rows, page, other)
+  action derives:
+    count = rows.slice(settled, elsewhere + 20).length
+  action products:
+    count = rows.slice(page * 20, page * 21 + 20).length
+  action swapped:
+    count = rows.slice(page - other, other - page + 20).length
+  action clock:
+    count = rows.slice(performanceNow(), performanceNow() + 20).length
+  action clockUnderACall:
+    count = rows.slice(floor(performanceNow()), floor(performanceNow()) + 20).length
+  action subtracted:
+    count = rows.slice(settled, settled - 20).length
+  action items:
+    count = rows.map(i => rows.at(0) ?? 0).slice(rows.at(0) ?? 0, (rows.at(1) ?? 0) + 20).length
+  view:
+    text `${count}`
+"#,
+    );
+    for (i, steps) in steps.iter().enumerate() {
+        assert!(!matches!(steps, Bound::AtMost(_)), "{i}: {steps:?}");
+    }
+}
+
+/// A component's prop is worked out each time it is read.
+#[test]
+fn a_page_read_from_a_prop_is_bounded_where_each_reading_answers_the_same() {
+    let bound = |start: &str| {
+        let source = format!(
+            r#"component App:
+  state page = 0
+  state rows: number[] = []
+  view:
+    column:
+      Page(rows=rows, start={start})
+      Page(rows=rows, start=page)
+component Page(rows: number[], start: number):
+  view:
+    text `${{rows.slice(start, start + 20).length}}`
+"#
+        );
+        let file = contract_syntax::parse(&source).unwrap();
+        let checked = contract_types::check(&file, crate::tags::style).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        let tier = crate::ComponentTier::Frames;
+        let plan = crate::lower_at_tier(&checked, &analysis, None, tier).unwrap();
+        assert!(plan.derives.iter().any(|d| d.unsettled), "{start}");
+        termination_bounds(&plan)
+            .iter()
+            .all(|site| site.holds_for_all_admitted_values())
+    };
+    assert!(bound("page * 20"));
+    assert!(!bound("performanceNow()"));
+}
+
+/// The components are lowered in the order of their names, not in the order of their uses.
+#[test]
+fn a_page_read_from_a_prop_is_bounded_through_every_component_that_hands_it_on() {
+    let bound = |outer: &str, inner: &str, start: &str| {
+        let source = format!(
+            r#"component App:
+  state page = 0
+  state rows: number[] = []
+  view:
+    column:
+      {outer}(rows=rows, start={start})
+      {outer}(rows=rows, start=page)
+component {outer}(rows: number[], start: number):
+  view:
+    column:
+      {inner}(rows=rows, start=start)
+      {inner}(rows=rows, start=start + 1)
+component {inner}(rows: number[], start: number):
+  view:
+    text `${{rows.slice(start, start + 20).length}}`
+"#
+        );
+        let file = contract_syntax::parse(&source).unwrap();
+        let checked = contract_types::check(&file, crate::tags::style).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        let tier = crate::ComponentTier::Frames;
+        let plan = crate::lower_at_tier(&checked, &analysis, None, tier).unwrap();
+        assert_eq!(plan.derives.iter().filter(|d| d.unsettled).count(), 4);
+        termination_bounds(&plan)
+            .iter()
+            .all(|site| site.holds_for_all_admitted_values())
+    };
+    for (outer, inner) in [("Page", "Rows"), ("Rows", "Page")] {
+        assert!(bound(outer, inner, "page * 20"), "{outer} uses {inner}");
+        assert!(!bound(outer, inner, "performanceNow()"), "{outer}");
     }
 }
 

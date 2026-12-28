@@ -1,0 +1,8 @@
+{
+  "app": {"id": "org.example.books", "name": "Books"},
+  "host": {"macos": {}},
+  "packages": ["local/book"],
+  "file_handlers": [{"action": "/read", "accept": {"application/epub+zip": [".epub"]}}],
+  "launch_handler": {"client_mode": "navigate-new"},
+  "grants": ["fs.read doc:/"]
+}

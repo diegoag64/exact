@@ -155,6 +155,12 @@ fn render(
         }
     };
     flag(&mut xml, "LSUIElement", config.accessory, "  ");
+    flag(
+        &mut xml,
+        "ExactAutomaticActivation",
+        config.automatic_activation,
+        "  ",
+    );
     let otp = "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac";
     flag(&mut xml, otp, config.explicit_otp_autofill, "  ");
     if has_bundled_fonts {
@@ -163,10 +169,12 @@ fn render(
     if let Some(workspace) = &config.workspace {
         let json = serde_json::to_string(workspace).map_err(|e| e.to_string())?;
         string_entry(&mut xml, "ExactWorkspace", &json);
-        xml.push_str(
-            r#"  <key>CFBundleDocumentTypes</key>
-  <array>
-    <dict>
+    }
+    if config.workspace.is_some() || !config.viewers.is_empty() {
+        xml.push_str("  <key>CFBundleDocumentTypes</key>\n  <array>\n");
+        if config.workspace.is_some() {
+            xml.push_str(
+                r#"    <dict>
       <key>CFBundleTypeName</key>
       <string>UTF-8 Text</string>
       <key>CFBundleTypeRole</key>
@@ -178,9 +186,25 @@ fn render(
       <key>LSItemContentTypes</key>
       <array><string>public.plain-text</string><string>net.daringfireball.markdown</string></array>
     </dict>
-  </array>
 "#,
-        );
+            );
+        }
+        for (ext, viewer) in &config.viewers {
+            xml.push_str("    <dict>\n");
+            string_entry(&mut xml, "CFBundleTypeName", &viewer.name);
+            string_entry(&mut xml, "CFBundleTypeRole", "Viewer");
+            string_entry(&mut xml, "LSHandlerRank", "Alternate");
+            writeln!(
+                xml,
+                "      <key>LSItemContentTypes</key><array><string>{}</string></array>",
+                xml_escape(&viewer.identifier)
+            )
+            .unwrap();
+            string_entry(&mut xml, "ExactFileExtension", ext);
+            string_entry(&mut xml, "ExactFileAction", &viewer.action);
+            xml.push_str("    </dict>\n");
+        }
+        xml.push_str("  </array>\n");
     }
     if let Some(document) = &config.document {
         document.declare(&mut xml);
@@ -214,6 +238,17 @@ fn render(
     if let Some([light, dark]) = window.background {
         writeln!(xml, "    <key>background</key>\n    <array><integer>{light}</integer><integer>{dark}</integer></array>").unwrap();
     }
+    if !config.named_windows.is_empty() {
+        xml.push_str("    <key>named</key><dict>\n");
+        for (name, sizes) in &config.named_windows {
+            writeln!(xml, "      <key>{}</key><dict>", xml_escape(name)).unwrap();
+            for (key, value) in sizes.dimensions() {
+                writeln!(xml, "        <key>{key}</key><real>{value}</real>").unwrap();
+            }
+            xml.push_str("      </dict>\n");
+        }
+        xml.push_str("    </dict>\n");
+    }
     for (key, value) in window.dimensions() {
         writeln!(xml, "    <key>{key}</key>\n    <real>{value}</real>").unwrap();
     }
@@ -221,13 +256,25 @@ fn render(
     Ok(xml)
 }
 
-pub(crate) fn module_entitlements(packages: &Packages, id: &str, development: bool) -> String {
+pub(crate) fn module_entitlements(
+    packages: &Packages,
+    id: &str,
+    development: bool,
+    groups: &[&str],
+) -> String {
     let mut xml =
         String::from(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>"#);
     for name in &packages.entitlements {
         write!(xml, "<key>{name}</key><true/>").unwrap();
     }
     write_info_keys(&mut xml, &packages.macos_icloud(id, development));
+    if !groups.is_empty() {
+        xml.push_str("<key>com.apple.security.application-groups</key><array>");
+        for group in groups {
+            write!(xml, "<string>{}</string>", xml_escape(group)).unwrap();
+        }
+        xml.push_str("</array>");
+    }
     if packages.apple_sign_in {
         xml.push_str(
             "<key>com.apple.developer.applesignin</key><array><string>Default</string></array>",

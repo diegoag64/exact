@@ -252,7 +252,7 @@ pub(crate) fn bind(
         }
         // A role crosses to the hosts once, for the surfaces they draw
         // (LLP 1095 D4's reach): it has one value, whatever the modes.
-        if role.is_some() && !slices.is_empty() {
+        if role.is_some() && (!slices.is_empty() || open.iter().any(|v| *v != open[0])) {
             sink.push(LowerError {
                 id: "forma-role-axis",
                 message: format!("`{name}` overrides a role and varies by an app axis: a role has one value, which the hosts' own surfaces read; vary a token the rows name instead"),
@@ -432,6 +432,7 @@ impl Sink for Lowering<'_, '_> {
         // bindings, D12) every token, or those its `exports` block lists;
         // and each synthetic token its rows write. The design server's
         // `propose` asks the same `Retention` (LLP 1121 stage 5).
+        let live = self.l.has_dials();
         for e in entries.iter().filter(|e| !e.inherited) {
             let Some(code) = kind_code(e.kind) else {
                 continue;
@@ -443,8 +444,10 @@ impl Sink for Lowering<'_, '_> {
                     .keeps(&folding.design, &e.name, e.role.as_deref(), e.kind)
             {
                 // A colour that follows a dial can vary by the modes and
-                // have one value at the dial's default.
-                let (value, slices) = match e.open.as_slice() {
+                // have one value at the dial's default. A snapshot has no
+                // dial, and shows that value.
+                let open = if live { e.open.as_slice() } else { &[] };
+                let (value, slices) = match open {
                     [] => (&e.value, e.slices.as_slice()),
                     [one, rest @ ..] if rest.iter().all(|v| v == one) => (one, &[][..]),
                     all => (&all[0], all),

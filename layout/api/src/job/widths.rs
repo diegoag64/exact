@@ -30,6 +30,19 @@ impl WidthMemos {
     pub(crate) fn remove(&mut self, node: &NodeKey) {
         self.pages.remove(node);
     }
+    /// Drops the widths that a turn that only changes `root` can change: its own, and if it has
+    /// another style, which can give its items a height, those of the items with a ratio in them.
+    pub(crate) fn forget_root(&mut self, tree: &SimpleTree, root: NodeKey) {
+        self.remove(&root);
+        if tree.style_epoch(root) != tree.turn() {
+            return;
+        }
+        for item in tree.children(root) {
+            if tree.hints(*item).intrinsic_depends_on_block != 0 {
+                self.remove(item);
+            }
+        }
+    }
     /// Keeps what is known of a box around an edited leaf only for `before_edit`.
     pub(crate) fn set_aside(&mut self, node: NodeKey) {
         match self.pages.get_mut(&node) {

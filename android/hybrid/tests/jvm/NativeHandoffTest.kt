@@ -112,6 +112,26 @@ internal object NativeHandoffTest {
             check(drag(0f, -45f, afterDown = { child.motion = shifted }) == scrolled)
             check(drag(0f, -45f, afterDown = { child.motion = null }) == scrolled)
         }
+        // `touch-action="pan-left pan-y"` on the view or on an element around it. A finger that moves right scrolls left.
+        for (around in listOf(false, true)) with(Fixture(Context())) {
+            pane.contentWidth = 600f
+            pane.motion = null
+            (if (around) pane else child).motion = CanvasMotion(0, 0, 259, 0f, 0f, 1f, null)
+            check(drag(45f, 0f) == scrolled) { "The open way stayed with the view" }
+            check(drag(0f, 45f) == scrolled && drag(0f, -45f) == scrolled)
+            check(drag(-45f, 0f) == retained) { "The closed way left the view" }
+            val down = MotionEvent.obtain(1L, 1L, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            route.begin(down)
+            check(route.axes(-45f, 0f) == 0 && route.axes(90f, 0f) == 0 && route.axes(0f, 90f) == 0) {
+                "The scroller took a finger that turned back"
+            }
+            route.begin(down)
+            check(route.axes(45f, 0f) != 0) { "The next finger has the last one's way" }
+            pane.contentWidth = 0f
+            route.begin(down)
+            check(route.axes(-45f, 0f) == 0 && route.axes(-45f, 90f) == 0) { "A list took a finger that turned down" }
+            down.recycle()
+        }
         check(Fixture(Context()).drag(3f) == retained)
         check(Fixture(Context()).drag { it.requestDisallowInterceptTouchEvent(true) } == retained)
         with(Fixture(Context())) {

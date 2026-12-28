@@ -95,13 +95,13 @@ fn every_line_has_the_height_that_its_fonts_give() {
         ),
         (
             LABELS,
-            "strutted(paragraph, strut())",
+            "strutted(paragraph, platformFont(id))",
             "paragraph",
             "FAIL: mixed line",
         ),
         (
             LABELS,
-            "if line == nil { content = strutted(content, trimmed ? nil : label.font) }",
+            "if line == nil { content = strutted(content, label.font) }",
             "",
             "FAIL: mixed line",
         ),
@@ -149,15 +149,15 @@ fn every_line_has_the_height_that_its_fonts_give() {
         ),
         (
             MEASURE,
-            "p.field != 0 || p.trim != 0",
-            "p.trim != 0",
+            "let own = p.field != 0",
+            "let own = false",
             "FAIL: field 1",
         ),
         (
-            MEASURE,
-            "p.field != 0 || p.trim != 0",
-            "p.field != 0",
-            "FAIL: trimmed lines of an emoji",
+            WORKER,
+            "return trimWorkerMetrics(paragraph, metrics, resolveFont(paragraph.strut))",
+            "return metrics",
+            "FAIL: worker trim",
         ),
         (
             LABELS,
@@ -165,18 +165,6 @@ fn every_line_has_the_height_that_its_fonts_give() {
             "(label.attributedText, label.numberOfLines) = (content, numberOfLines)
              label.lineBreakMode = .byTruncatingTail",
             "FAIL: projected lines",
-        ),
-        (
-            LABELS,
-            "let trimmed = (row?.trim ?? 0) != 0",
-            "let trimmed = false",
-            "FAIL: trimmed lines of an emoji",
-        ),
-        (
-            LABELS,
-            "(trimmed ? 1 << 58 : 0)",
-            "0",
-            "FAIL: trimmed lines of an emoji",
         ),
         (
             WORKER,
@@ -192,7 +180,7 @@ fn every_line_has_the_height_that_its_fonts_give() {
         ),
         (
             MEASURE,
-            "paragraph = strutted(paragraph, strut())",
+            "paragraph = strutted(paragraph, resolveFont(p.strut))",
             "",
             "FAIL: mixed line",
         ),

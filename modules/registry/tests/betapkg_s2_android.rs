@@ -42,12 +42,6 @@ const SLICES: &[Slice] = &[
         kotlin: &["android/ExactNotifications.kt"],
     },
     Slice {
-        dir: "photos",
-        slice: "picker",
-        schema: exact_pkg_photos::schema,
-        kotlin: &[],
-    },
-    Slice {
         dir: "webview",
         slice: "embed",
         schema: exact_pkg_webview::schema,
@@ -107,16 +101,6 @@ const KOTLIN_TESTS: &[(&str, &str, &str)] = &[
         "notifications",
         "android/test/ExactNotificationsGroupTest.kt",
         "exact.modules.exact_notifications.ExactNotificationsGroupTest",
-    ),
-    (
-        "photos",
-        "android/test/ExactPhotosDestroyDuringDeliveryTest.kt",
-        "exact.modules.exact_photos.ExactPhotosDestroyDuringDeliveryTest",
-    ),
-    (
-        "photos",
-        "android/test/ExactPhotosDestroyOffMainTest.kt",
-        "exact.modules.exact_photos.ExactPhotosDestroyOffMainTest",
     ),
     (
         "webview",
@@ -410,7 +394,7 @@ fn kotlin_slices_compile_alone_from_their_declared_sources() {
             .unwrap_or_else(|err| panic!("{tag} ({sources:?}):\n{err}"));
         println!("{tag}: compiled with -Werror from {sources:?}");
     }
-    let partitioned = &SLICES[4];
+    let partitioned = &SLICES[3];
     assert_eq!(
         declared_sources(partitioned),
         exact_pkg_webview::ANDROID_PARTITIONED_SOURCES
@@ -421,7 +405,7 @@ fn kotlin_slices_compile_alone_from_their_declared_sources() {
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, the Android platform library and AndroidX"]
 fn seeded_partitioned_slice_without_its_declared_helpers_fails_to_compile() {
-    let partitioned = &SLICES[4];
+    let partitioned = &SLICES[3];
     let sources: Vec<String> = declared_sources(partitioned)
         .into_iter()
         .filter(|s| !s.ends_with("ExactWebViewProfileHelpers.kt"))
@@ -492,7 +476,7 @@ fn mutated(mut source: String, edits: &[(&str, &str)]) -> String {
     source
 }
 
-const KOTLIN_TEST_COUNT: usize = 45;
+const KOTLIN_TEST_COUNT: usize = 41;
 
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, Robolectric and Android 15's instrumented platform"]
@@ -629,24 +613,6 @@ const SEEDS: &[Seed] = &[
         )],
         test: "theDefaultLauncherStartsANewTaskFromTheApplicationContext",
         message: "outside of an Activity context requires the FLAG_ACTIVITY_NEW_TASK flag",
-        failures: 1,
-    },
-    // Launchers unregister on whichever thread destroy() came from.
-    Seed {
-        tag: "photos-off-main",
-        dir: "photos",
-        edits: &[("            unregisterOnMain(single, multi)\n", "            single?.unregister()\n            multi?.unregister()\n")],
-        test: "destroyOffTheMainThreadSettlesThePickAndUnregisters",
-        message: "destroy() off the main thread threw",
-        failures: 1,
-    },
-    // Removing launcher unregistration entirely leaks both registrations.
-    Seed {
-        tag: "photos-skip-unregister",
-        dir: "photos",
-        edits: &[("            unregisterOnMain(single, multi)\n", "")],
-        test: "destroyOffTheMainThreadSettlesThePickAndUnregisters",
-        message: "both launchers must unregister during destroy()",
         failures: 1,
     },
     // destroy() leaves a sign-in the provider never answers suspended.
@@ -880,50 +846,6 @@ const SEEDS: &[Seed] = &[
         failures: 1,
     },
     Seed {
-        tag: "photos-await",
-        dir: "photos",
-        edits: &[("        inFlight?.done?.await()\n", "")],
-        test: "destroyWaitsUntilAClaimedPickIsDelivered",
-        message: "destroy() returned while a claimed pick was being delivered",
-        // The two-destroy race relies on the same wait.
-        failures: 2,
-    },
-    // The pick a `destroy()` won belongs to that call alone, so a teardown by another call
-    // drops it.
-    Seed {
-        tag: "photos-claim",
-        dir: "photos",
-        edits: &[
-            (
-                "    fun destroy() {\n        val inFlight = synchronized(stateMonitor) {",
-                "    fun destroy() {\n        var mine: PendingPick? = null\n        val inFlight = synchronized(stateMonitor) {",
-            ),
-            (
-                "                destroyClaimed = pending?.let { claimLocked(it.id) }\n",
-                "                mine = pending?.let { claimLocked(it.id) }\n",
-            ),
-            (
-                "        inFlight?.done?.await()\n        tearDown()\n",
-                "        inFlight?.done?.await()\n        synchronized(stateMonitor) { destroyClaimed = mine }\n        tearDown()\n",
-            ),
-        ],
-        test: "aPickPendingWhenTwoDestroysRaceIsSettledExactlyOnce",
-        message: "a pick pending across two destroys was settled 0 times",
-        failures: 1,
-    },
-    // A `destroy()` inside the callback tears down at once.
-    Seed {
-        tag: "photos-reentrant",
-        dir: "photos",
-        edits: &[(
-            "                teardownDeferred = true\n                return\n",
-            "                return tearDown()\n",
-        )],
-        test: "destroyInsideTheSuccessCallbackDeletesFilesOnlyAfterItReturns",
-        message: "destroy() inside the callback deleted the file it was reading",
-        failures: 1,
-    },
-    Seed {
         tag: "background-restore",
         dir: "background",
         edits: &[(
@@ -1028,7 +950,7 @@ const SEEDS: &[Seed] = &[
         dir: "background",
         edits: &[(
             "            scheduler.enqueueUniqueOneTimeWork(\n                ExactBackgroundSession.uniqueOneShotWorkName(taskId),\n                ExistingWorkPolicy.REPLACE,\n                next.work,\n            )\n",
-            "            clearSuccessorLocked(taskId)\n            scheduler.enqueueUniqueOneTimeWork(\n                ExactBackgroundSession.uniqueOneShotWorkName(taskId),\n                ExistingWorkPolicy.REPLACE,\n                next.work,\n            )\n",
+            "            owners.edit().also { removeSuccessorKeys(it, taskId) }.commitPreservingInterrupt()\n            scheduler.enqueueUniqueOneTimeWork(\n                ExactBackgroundSession.uniqueOneShotWorkName(taskId),\n                ExistingWorkPolicy.REPLACE,\n                next.work,\n            )\n",
         )],
         test: "aFailedSuccessorEnqueuePreservesDurableSuccessorDemand",
         message: "failed follow-up enqueue dropped durable successor demand",
@@ -1116,5 +1038,95 @@ fn seeded_teardown_races_fail_their_kotlin_tests() {
                 println!("{tag}: refused by {}", seed.test);
             }
         });
+    }
+}
+
+#[test]
+#[ignore = "needs a JDK and a Kotlin compiler"]
+fn photo_provider() {
+    let package = modules_root().join("packages/photos");
+    let out = scratch("photos-provider");
+    let stdlib = jar(&kotlin_lib(), "kotlin-stdlib-");
+    for (tag, from, to, failure) in [
+        ("pass", "", "", ""),
+        (
+            "cancel",
+            "ExactCallFailure(\"Cancelled\"",
+            "ExactCallFailure(\"Unavailable\"",
+            "cancel",
+        ),
+        (
+            "copy",
+            "app:/tmp/${file.name}",
+            "app:/wrong/${file.name}",
+            "copies",
+        ),
+        (
+            "retry",
+            "ArrayBlockingQueue(64)",
+            "java.util.concurrent.SynchronousQueue()",
+            "retry succeeds",
+        ),
+        (
+            "partial",
+            "READ_MEDIA_VISUAL_USER_SELECTED) -> \"limited\"",
+            "READ_MEDIA_VISUAL_USER_SELECTED) -> \"granted\"",
+            "limited",
+        ),
+        ("row limit", "size < limit && ", "", "row limit"),
+        ("bounds", "DATE_TAKEN} < ?", "DATE_TAKEN} <= ?", "bounds"),
+        ("limit", "checkSize(total)", "", "limit"),
+        (
+            "session end",
+            "throw if (current()) it else cancelled()",
+            "throw it",
+            "session end",
+        ),
+        (
+            "late call",
+            "if (current()) busy else cancelled()",
+            "busy",
+            "call after the session",
+        ),
+        (
+            "fallback",
+            "picker.resolveActivity(context.packageManager) != null",
+            "true",
+            "fallback",
+        ),
+    ] {
+        let mut sources = entries(&package.join("tests/android"));
+        for file in [
+            "Library.kt",
+            "PhotoFiles.kt",
+            "Picker.kt",
+            "PhotoSelection.kt",
+        ] {
+            let path = out.join(file);
+            let src = std::fs::read_to_string(package.join("android").join(file)).unwrap();
+            std::fs::write(&path, src.replace(from, to)).unwrap();
+            sources.push(path);
+        }
+        let classes = out.join(tag);
+        let built = kotlinc(
+            std::slice::from_ref(&stdlib),
+            &["-Werror"],
+            &classes,
+            &sources,
+        );
+        assert!(built.status.success(), "{}", report(&built));
+        let ran = Command::new(java())
+            .arg("-cp")
+            .arg(join_paths(&[classes, stdlib.clone()]))
+            .arg("exact.modules.exact_photos.PhotoTestKt")
+            .output()
+            .unwrap();
+        assert_eq!(
+            ran.status.success(),
+            failure.is_empty(),
+            "{tag}: {}",
+            report(&ran)
+        );
+        assert!(report(&ran).contains(failure), "{tag}: {}", report(&ran));
     }
 }

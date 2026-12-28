@@ -62,7 +62,7 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
         )
         .unwrap();
         if c.meta.has_gesture {
-            gesture::attach(c, &native.widget, tx.clone(), receipt.clone()).unwrap();
+            gesture::attach(c, &native.widget, tx.clone(), receipt.clone(), None).unwrap();
         }
         native.apply(c, 0, &mut Default::default());
         let parent = c.parent.map_or(&fixed, |p| mounted[&p].container());

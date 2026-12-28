@@ -82,6 +82,7 @@ internal inline fun SceneNode.atomPicture(url: String, density: Float) = 0
 internal inline val SceneNode.hasPills get() = false
 internal inline fun SceneState.atomAround(node: SceneNode, offset: Int): IntRange? = null
 internal inline fun Spanned.showPills(fills: Boolean, labels: Boolean) {}
+internal inline fun Spanned.hidePills(hidden: Boolean) {}
 internal inline fun ExactCanvasView.drawSelectedPills(canvas: Canvas, node: SceneNode) = false
 internal inline fun ExactCanvasView.readyPills(layout: StaticLayout) {}
 internal inline fun ExactCanvasView.pressAtom(id: Int, atom: Atom, metaState: Int) {}

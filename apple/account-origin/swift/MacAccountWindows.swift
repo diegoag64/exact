@@ -3,12 +3,14 @@ import AppKit
 extension ExactWindow: AccountWindow {
   var page: SessionView? { sessionView.flatMap { $0.retired ? nil : $0 } }
 
-  func replace(at url: String, with raw: UnsafeMutableRawPointer?) {
+  func replace(
+    at url: String, with raw: UnsafeMutableRawPointer?, pictures: ((AnyObject) -> Void)?
+  ) {
     guard let page else {
       if let raw { exact_session_free(raw) }
       return
     }
-    MacAccountStartup.replace(page, in: self, at: url, with: raw)
+    MacAccountStartup.replace(page, in: self, at: url, with: raw, pictures: pictures)
   }
 
   /// A window that has shown no page yet was asked for under the old login, so it closes.
@@ -16,7 +18,7 @@ extension ExactWindow: AccountWindow {
     guard let page else { return }
     if !opened && !page.isPrimaryWindow { return close() }
     sheets.forEach(endSheet)
-    replace(at: "/", with: nil)
+    replace(at: "/", with: nil, pictures: nil)
     title = macAppName
     undoManager?.removeAllActions()
     // A menu that is tracking has the page on its stack until the run loop leaves its mode.

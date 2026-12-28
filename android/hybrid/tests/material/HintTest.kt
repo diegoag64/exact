@@ -12,6 +12,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import exact.android.images.ImageStore
+import exact.android.power.WindowRequestActivity
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -42,7 +43,7 @@ internal fun tooltip(words: String): WindowManager.LayoutParams? {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29, 36, 37], manifest = Config.NONE, qualifiers = "w400dp-h800dp-mdpi")
 class HintTest {
-    private val controller = Robolectric.buildActivity(Activity::class.java)
+    private val controller = Robolectric.buildActivity(WindowRequestActivity::class.java)
         .also { it.get().setTheme(android.R.style.Theme_DeviceDefault_NoActionBar) }.setup()
     private val activity = controller.get()
     private val scene = SceneState()
@@ -157,6 +158,22 @@ class HintTest {
         rest(long())
         assertNull(shown())
         assertEquals(listOf(REPORT), pressed)
+    }
+
+    @Test fun aTooltipOverAPrivatePageIsPrivate() {
+        fun secure() = checkNotNull(shown()).flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+        for (private in listOf(0, 1)) {
+            activity.applyCapture(private)
+            hold(420f)
+            assertEquals(private == 1, secure())
+            touch(MotionEvent.ACTION_UP, 420f)
+            rest(HIDDEN_AFTER_LIFT + 100)
+            hover(220f)
+            rest(1000)
+            assertEquals(private == 1, secure())
+            hover(420f, x = 300f)
+            rest(1000)
+        }
     }
 
     @Test fun aHoverCanFollowALongPressOnTheSameButton() {

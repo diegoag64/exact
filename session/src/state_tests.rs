@@ -793,6 +793,9 @@ fn cli_command(
         args.insert("by", None);
         args.insert("drag-ms", None);
     }
+    if verb == "press" {
+        args.insert("action", None);
+    }
     let request = exact_op::Request {
         verb,
         host: None,

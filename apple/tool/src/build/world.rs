@@ -37,53 +37,68 @@ pub(crate) fn manifest_range(app_dir: &Path, pointer: &str) -> Option<Range> {
     Some(Range::in_text(file, &text, span.start, span.end))
 }
 
-fn contact_finding(app_dir: &Path, (index, message): (usize, String)) -> Diagnostic {
-    let mut finding = Diagnostic::new(ids::CHECK_FINDING, message).actual("apple.twoFingerWorlds");
-    finding.range = manifest_range(app_dir, &format!("/apple/twoFingerWorlds/{index}"));
-    finding
-}
-
-/// Resolve the world packages and the subset that receive two contacts on iOS.
+/// Resolve the world packages and the surfaces that receive logical contacts on iOS.
 pub fn check_worlds(
     app_dir: &Path,
     manifest: &serde_json::Value,
 ) -> std::result::Result<(BTreeMap<String, String>, Vec<String>), Diagnostic> {
+    let (worlds, contacts) = checked_contacts(app_dir, manifest)?;
+    Ok((worlds, contacts.into_keys().collect()))
+}
+
+type WorldContacts = (BTreeMap<String, String>, BTreeMap<String, u8>);
+
+pub(super) fn checked_contacts(
+    app_dir: &Path,
+    manifest: &serde_json::Value,
+) -> std::result::Result<WorldContacts, Diagnostic> {
     let worlds = worlds(manifest)
         .map_err(|why| Diagnostic::new(ids::CHECK_FINDING, why.to_string()).actual("worlds"))?;
-    let contacts =
-        contact_surfaces(manifest, &worlds).map_err(|error| contact_finding(app_dir, error))?;
+    let contacts = contact_surfaces(app_dir, manifest, &worlds)?;
     Ok((worlds, contacts))
 }
 
 fn contact_surfaces(
+    app_dir: &Path,
     manifest: &serde_json::Value,
     worlds: &BTreeMap<String, String>,
-) -> std::result::Result<Vec<String>, (usize, String)> {
-    let_or_return!(Some(value) = manifest.pointer("/apple/twoFingerWorlds") => Ok(vec![]));
-    let names = value.as_array().ok_or_else(|| {
-        (
-            0,
-            "apple.twoFingerWorlds requires an array of world surface names".into(),
-        )
-    })?;
-    let mut surfaces = BTreeSet::new();
-    for (index, name) in names.iter().enumerate() {
-        let Some(surface) = name.as_str().filter(|name| {
-            worlds
-                .get(*name)
-                .is_some_and(|row| surface::drawer(row).is_none())
-        }) else {
-            return Err((
-                index,
-                format!("Declare {name} in worlds or remove it from apple.twoFingerWorlds."),
-            ));
+) -> std::result::Result<BTreeMap<String, u8>, Diagnostic> {
+    let mut surfaces = BTreeMap::new();
+    for (path, limit) in [("/apple/twoFingerWorlds", 2), ("/multiTouchWorlds", 16)] {
+        let Some(value) = manifest.pointer(path) else {
+            continue;
         };
-        reject_if!(!surfaces.insert(surface.to_owned()) => (
-            index,
-            format!("Declare {name} only once in apple.twoFingerWorlds."),
-        ));
+        let key = path[1..].replace('/', ".");
+        let finding = |index: usize, message: String| {
+            let mut finding = Diagnostic::new(ids::CHECK_FINDING, message).actual(&key);
+            finding.range = manifest_range(app_dir, &format!("{path}/{index}"));
+            finding
+        };
+        let names = value
+            .as_array()
+            .ok_or_else(|| finding(0, format!("{key} requires an array of world surface names")))?;
+        for (index, name) in names.iter().enumerate() {
+            let Some(surface) = name.as_str().filter(|name| {
+                worlds
+                    .get(*name)
+                    .is_some_and(|row| surface::drawer(row).is_none())
+            }) else {
+                return Err(finding(
+                    index,
+                    format!("Declare {name} in worlds or remove it from {key}."),
+                ));
+            };
+            if surfaces.insert(surface.to_owned(), limit).is_some() {
+                return Err(finding(
+                    index,
+                    format!(
+                        "List {name} only once across apple.twoFingerWorlds and multiTouchWorlds."
+                    ),
+                ));
+            }
+        }
     }
-    Ok(surfaces.into_iter().collect())
+    Ok(surfaces)
 }
 
 fn contact_header() -> &'static str {
@@ -155,18 +170,33 @@ pub(super) fn link(archive: &Path, args: &mut Vec<String>) {
     ));
 }
 
+/// Each canvas declaration's site, and the surface it names.
+fn canvases(plan: &exact_plan::Plan) -> impl Iterator<Item = (usize, Option<&str>)> {
+    let canvas = exact_schema::NodeType::Canvas as u8;
+    let nodes = plan.nodes.iter().enumerate();
+    let nodes = nodes.filter(move |(_, node)| node.node_type == canvas);
+    nodes.map(|(site, node)| (site, node.surface.map(|id| plan.str(plan.surface(id).name))))
+}
+
+/// The digest of what [`world_surface_selector`] holds by number, or nothing without a canvas.
+pub(super) fn canvas_digest(plan: &exact_plan::Plan) -> Option<String> {
+    let rows: Vec<_> = canvases(plan).collect();
+    (!rows.is_empty()).then(|| delivery::digest(format!("{rows:?}")))
+}
+
+/// An app with worlds lists this name, which begins with `prefix`. An update cannot change which
+/// world a canvas shows.
+pub fn world_table_name(prefix: &str, plan: &exact_plan::Plan, default: &str) -> Option<String> {
+    canvas_digest(plan).map(|digest| format!("{prefix}{default}#{digest}"))
+}
+
 /// Scene nodes can be repeated or renumbered. Each keeps its canvas declaration's site.
 pub fn world_surface_selector(plan: &exact_plan::Plan, default: &str) -> String {
     let mut out = String::from(
         "func worldSurface(_ row: ExactSceneSite?) -> String? {\n  switch row?.site {\n",
     );
-    for (site, node) in plan.nodes.iter().enumerate() {
-        if node.node_type != exact_schema::NodeType::Canvas as u8 {
-            continue;
-        }
-        let name = node
-            .surface
-            .map_or(default, |id| plan.str(plan.surface(id).name));
+    for (site, name) in canvases(plan) {
+        let name = name.unwrap_or(default);
         let _ = writeln!(out, "  case {site}: return {name:?}");
     }
     out.push_str("  default: return nil\n  }\n}\n");
@@ -222,7 +252,7 @@ pub(super) fn emit_swift_hooks(
     out: &mut String,
     worlds: bool,
     selector: &str,
-    contacts: &[String],
+    contacts: &[(String, u8)],
     surfaces: bool,
 ) {
     if !worlds {
@@ -243,21 +273,29 @@ pub(super) fn emit_swift_hooks(
 "#,
     );
     if !contacts.is_empty() {
-        out.push_str("      (world as? TwoContactWorldView)?.twoContactInput = [");
-        for (i, name) in contacts.iter().enumerate() {
+        out.push_str("      (world as? TwoContactWorldView)?.contactLimit = [");
+        for (i, (name, limit)) in contacts.iter().enumerate() {
             if i > 0 {
                 out.push_str(", ");
             }
             let _ = write!(
                 out,
-                "String(decoding: {:?}, as: UTF8.self)",
+                "String(decoding: {:?}, as: UTF8.self): {limit}",
                 name.as_bytes()
             );
         }
-        out.push_str("].contains(surface)\n");
+        out.push_str("][surface] ?? 0\n");
     }
     if surfaces {
-        out.push_str("      (world as? SurfaceView)?.attach(to: self, id)\n");
+        // WorldView starts opaque. A surface can clear to transparent even in
+        // a build that omits the appearance code.
+        out.push_str(
+            r#"      if let view = world as? SurfaceView {
+        view.isOpaque = false
+        view.attach(to: self, id)
+      }
+"#,
+        );
     }
     out.push_str(
         r#"
@@ -829,6 +867,33 @@ pub(super) struct ArchiveOptions {
     pub keep: bool,
 }
 
+fn archive_flags(
+    app_dir: &Path,
+    worlds: &BTreeMap<String, String>,
+    target: &str,
+    snapshot_capture: bool,
+) -> Result<(Vec<&'static str>, bool)> {
+    let contacts = if target.contains("apple-ios") {
+        let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
+        contact_surfaces(app_dir, &manifest.json, worlds)
+            .map_err(|error| Failure::Admission(vec![error]))?
+    } else {
+        BTreeMap::new()
+    };
+    let mut extra_flags = vec!["--cfg=exact_baked_shaders"];
+    if snapshot_capture {
+        extra_flags.push("--cfg=exact_world_snapshot");
+    }
+    let two_contacts = !contacts.is_empty();
+    if two_contacts {
+        extra_flags.push("--cfg=exact_game_two_contacts");
+    }
+    if contacts.values().any(|&limit| limit == 16) {
+        extra_flags.push("--cfg=exact_game_multi_touch");
+    }
+    Ok((extra_flags, two_contacts))
+}
+
 pub(super) fn build_archive_with_options(
     root: &Path,
     app_dir: &Path,
@@ -863,25 +928,7 @@ pub(super) fn build_archive_with_options(
             table_source_with_shaders(worlds, &baked, &baked_assets)?,
         )?;
     }
-    let manifest_path = app_dir.join("app.json");
-    let two_contacts = if target.contains("apple-ios") && manifest_path.is_file() {
-        let bytes = fs::read(&manifest_path)
-            .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
-        let json = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("cannot parse {}: {e}", manifest_path.display()))?;
-        !contact_surfaces(&json, worlds)
-            .map_err(|error| Failure::Admission(vec![contact_finding(app_dir, error)]))?
-            .is_empty()
-    } else {
-        false
-    };
-    let mut extra_flags = vec!["--cfg=exact_baked_shaders"];
-    if snapshot_capture {
-        extra_flags.push("--cfg=exact_world_snapshot");
-    }
-    if two_contacts {
-        extra_flags.push("--cfg=exact_game_two_contacts");
-    }
+    let (extra_flags, two_contacts) = archive_flags(app_dir, worlds, target, snapshot_capture)?;
     let rustflags = world_audit::merged_encoded_rustflags(
         std::env::var("CARGO_ENCODED_RUSTFLAGS").ok().as_deref(),
         std::env::var("RUSTFLAGS").ok().as_deref(),
@@ -958,7 +1005,9 @@ pub fn link_swift_product(
     executable: &Path,
     worlds: bool,
 ) -> Result<()> {
-    return_if!(cfg!(target_os = "macos") || !worlds => run_swift(args, out).map(drop));
+    if cfg!(target_os = "macos") || !worlds {
+        return native_views::link_with_runtime(args, executable, |args| run_swift(args, out));
+    }
     set_world_exports(args);
     run_swift(args, out)?;
     let globals = xcrun(&["llvm-nm", "-gU", "-j"], &[executable])?;

@@ -497,7 +497,7 @@ final class SessionView: UIView {
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func syncReorderScene() { finishedLayout = true }
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
   func canvasViewType(_ id: UInt32) -> UIView.Type? { nil }
   func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
@@ -513,6 +513,8 @@ final class SessionView: UIView {
   func frameView(_ view: UIView, _ frame: CGRect) { view.frame = frame }
   func locateScrollInset(_ id: UInt32, under target: UIView) {}
   func isStructure(_ id: UInt32) -> Bool { false }
+  func scroller(_ id: UInt32) -> UIScrollView? { nil }
+  func listScroller(_ view: UIScrollView, _ id: UInt32) {}
   @objc func press(_ sender: UIControl) {}
 }
 

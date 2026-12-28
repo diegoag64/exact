@@ -3,9 +3,17 @@ enum ModuleCallError: Error { case declaredRefusal(reason: String) }
 @MainActor protocol ExactPlaybackLevels: AnyObject {
   func playbackLevels(_ id: String) -> AsyncThrowingStream<Double, any Error>
 }
-final class SessionView: UIView {
+#if os(macOS)
+  typealias LevelView = NSView
+  final class SceneAudioView: NSView {
+    let audio = AudioPlayer()
+  }
+#else
+  typealias LevelView = UIView
+#endif
+final class SessionView: LevelView {
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer(bitPattern: 1)
-  var views: [UInt32: UIView] = [:]
+  var views: [UInt32: LevelView] = [:]
 }
 @MainActor private var looks = 0
 @MainActor private var names = [(1, "spare"), (2, "note"), (3, "none"), (1, "both"), (2, "both")]
@@ -73,6 +81,7 @@ extension AudioPeaks {
   /// A slot that a later part of the file takes over forgets the earlier peak.
   fileprivate static func checkLaterPart() {
     let peaks = AudioPeaks()
+    precondition(!peaks.state.withLock { $0.floats })
     peaks.state.withLock { $0.floats = true }
     let list = AudioBufferList.allocate(maximumBuffers: 1)
     let samples = UnsafeMutableBufferPointer<Float>.allocate(capacity: 800)
@@ -88,6 +97,41 @@ extension AudioPeaks {
     precondition(peaks.level(at: 0.09, rate: 1) == 0)
   }
 }
+
+#if compiler(>=6.4)
+  @available(iOS 27, macOS 27, *)
+  extension PlaylistOutput {
+    @MainActor fileprivate static func checkPackets() {
+      let output = PlaylistOutput()
+      let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+      let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256)!
+      pcm.frameLength = 256
+      pcm.floatChannelData![0].initialize(repeating: 0.5, count: 256)
+      var frame: Int64 = 0
+      func packet() -> CMSampleBuffer? {
+        let start = CMTime(value: frame, timescale: 48000)
+        frame += 256
+        var sample: CMSampleBuffer?
+        precondition(
+          CMAudioSampleBufferCreateWithPacketDescriptions(
+            allocator: nil, dataBuffer: nil, dataReady: false, makeDataReadyCallback: nil,
+            refcon: nil, formatDescription: format.formatDescription, sampleCount: 256,
+            presentationTimeStamp: start, packetDescriptions: nil, sampleBufferOut: &sample)
+            == noErr)
+        precondition(
+          CMSampleBufferSetDataBufferFromAudioBufferList(
+            sample!,
+            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil, flags: 0,
+            bufferList: pcm.audioBufferList) == noErr)
+        return sample
+      }
+      precondition(output.level(at: 0, rate: 2, next: packet) == 0.5)
+      precondition(output.level(at: 0.8, rate: 2, next: packet) == 0.5, "short packets")
+      precondition(output.level(at: 20.8, rate: 2, next: packet) == 0.5, "long gap")
+      precondition(output.peaks.level(at: 0, rate: 2) == 0, "stale peak")
+    }
+  }
+#endif
 
 extension AudioPlayer {
   /// Plays a file to its end and compares each level with the file.
@@ -146,6 +190,37 @@ struct AudioLevel {
     view.views = [1: spare, 2: sound]
     let audio = sound.audio
     audio.resume()
+    #if compiler(>=6.4)
+      if #available(iOS 27, macOS 27, *) {
+        PlaylistOutput.checkPackets()
+        let url = "PLAYLIST_URL"
+        let stream = Heard()
+        let reader = Task { await stream.read(view.playbackLevels("note")) }
+        func set(_ flags: UInt32) {
+          audio.configure(source: url, flags: flags, volume: 1, rate: 1)
+        }
+        set(0)
+        wait("playlist did not start") { audio.player!.timeControlStatus == .playing }
+        // Start after the player's initial fade. The reader and player have separate clocks.
+        for second in 2..<7 {
+          wait("playlist stalled") {
+            precondition(stream.failure == nil)
+            let elapsed = audio.player!.currentTime().seconds - Double(second)
+            guard elapsed >= 0.3, let peak = stream.levels.last else { return false }
+            precondition(elapsed < 0.9, "playlist peak \(peak) in second \(second)")
+            return second.isMultiple(of: 2) ? abs(peak - 0.5) < 0.05 : peak < 0.01
+          }
+        }
+        set(4)
+        wait("muted playlist") { stream.levels.last == 0 }
+        set(0)
+        wait("unmuted playlist") { stream.levels.last! > 0.2 }
+        set(1)
+        wait("paused playlist") { stream.levels.last == 0 }
+        reader.cancel()
+        audio.stop()
+      }
+    #endif
     audio.configure(source: first, flags: 1, volume: 1, rate: 1, bundle: bundle)
     try audio.check(wide, source: first, flags: 0, rate: 1, volume: 1)
     audio.configure(source: second, flags: 1, volume: 1, rate: 1, bundle: bundle)
@@ -201,7 +276,7 @@ struct AudioLevel {
     turn(0.3)
     precondition(audio.player!.rate != 0 && either.levels == [0], "a level in the background")
     audio.resume()
-    NotificationCenter.default.post(name: UIScene.didActivateNotification, object: nil)
+    NotificationCenter.default.post(name: playbackActivation, object: nil)
     wait("no level after the return") { either.levels.contains { $0 > 0 } }
 
     let renamed = Heard()

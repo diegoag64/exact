@@ -38,6 +38,7 @@ struct WorkerCapability {
     ticket: Ticket,
     info: CapabilityInfo,
     limit: u32,
+    picture: Option<exact_apple_session::Picture>,
     #[cfg(exact_mac_calls)]
     app_call: Option<<CoreEngine as Engine>::Capability>,
     #[cfg(exact_mac_modules)]
@@ -575,12 +576,18 @@ impl Engine for WorkerCore {
             let info = work.capability.info();
             let ticket = info.ticket;
             let limit = exact_apple_session::request_limit(&self.loaded, &work.capability);
+            let picture = self
+                .loaded
+                .loader
+                .asker(&work.capability)
+                .and_then(|c| c.picture.clone());
             self.live_exchanges.insert(ticket, work.capability);
             out.push(Work {
                 capability: WorkerCapability {
                     ticket,
                     info,
                     limit,
+                    picture,
                     #[cfg(exact_mac_calls)]
                     app_call: None,
                     #[cfg(exact_mac_modules)]
@@ -854,6 +861,8 @@ impl WorkerSession {
         }
         #[cfg(not(all(exact_host_appkit, exact_native)))]
         worker.drain_into(&mut self.drained);
+        #[cfg(exact_mac_modules)]
+        self.wake_for_late_calls();
         let work = std::mem::take(&mut self.drained.work);
         let cancelled = std::mem::take(&mut self.drained.cancelled);
         self.receive_requests(work, cancelled);

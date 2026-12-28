@@ -153,7 +153,10 @@ struct TabKeyboardMain {
       slot.addChild(hidden)
       slot.view.addSubview(hidden.view)
       hidden.view.frame = slot.view.bounds
-      settle(floor - 300)
+      UIView.animate(withDuration: 0.2) { settle(floor - 300) }
+      func animations(_ view: UIView) -> CGFloat { CGFloat(view.layer.animationKeys()?.count ?? 0) }
+      expect(min(animations(nav.view), 1), 1, "animations that move the shown page")
+      expect(animations(hidden.view), 0, "animations that move a hidden tab")
       expect(bottom(of: tabs.tabBar), bar, "behind the keyboard the bar ends at")
       expect(bottom(of: page), floor - 300, "above the keyboard the page ends at")
       expect(content(), floor - 300, "above the keyboard the content ends at")

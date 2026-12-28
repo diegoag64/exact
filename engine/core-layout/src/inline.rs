@@ -189,6 +189,9 @@ pub fn driver_all_with_inline(shaper: Rc<RefCell<dyn Shaper>>) -> Box<dyn Layout
 /// custom plan font stacks (`family >= 8`) map onto `FontId::custom_stack(...)`.
 fn face_font_id(face: exact_core::style_ir::TextFace, size: f32) -> FontId {
     let italic = face.slant != 0;
+    if face.family == exact_core::style_ir::TITLE_FAMILY {
+        return FontId::generic(4, italic).at_size(size);
+    }
     if face.family >= 8 {
         return FontId::custom_stack(face.family, italic).at_size(size);
     }
@@ -223,6 +226,17 @@ fn white_space(code: u8) -> WhiteSpace {
 fn letter_spacing(px: f32) -> LayoutUnit {
     let finite = Some(px).filter(|px| px.is_finite());
     finite.and_then(px_unit).unwrap_or(LayoutUnit::ZERO)
+}
+
+/// `numeric` is a face's options for digits and capitals, whose first bit is `tabular-nums`.
+fn features(letter_spacing: LayoutUnit, numeric: u8) -> FeatureSetId {
+    let spaced = letter_spacing != LayoutUnit::ZERO;
+    let asked = [
+        (spaced, FeatureSetId::SPACED),
+        (numeric & 1 != 0, FeatureSetId::TABULAR),
+    ];
+    let asked = asked.into_iter().filter(|(asked, _)| *asked);
+    asked.fold(FeatureSetId(0), |all, (_, one)| all.with(one))
 }
 
 fn overflow_wrap(code: u8) -> OverflowWrap {
@@ -262,18 +276,19 @@ pub(crate) fn text_style(kind: LayoutKind, style: &ComputedStyle, lang: Lang) ->
     } else {
         TextWrap::Wrap
     };
+    let letter_spacing = letter_spacing(f32::from_bits(typo.spacing));
     TextStyle {
         font: FontStyle {
             font: face_font_id(style.text.face, size),
             size,
             weight,
-            features: FeatureSetId(0),
+            features: features(letter_spacing, style.text.face.numeric),
         },
         white_space,
         text_wrap,
         overflow_wrap: overflow_wrap(typo.overflow_wrap),
         text_align,
-        letter_spacing: letter_spacing(f32::from_bits(typo.spacing)),
+        letter_spacing,
         line_height,
         lang,
         ..TextStyle::default()
@@ -293,16 +308,17 @@ fn run_text_style(base: &TextStyle, run: &OwnedTextRun, lang: Lang) -> TextStyle
         .leading
         .filter(|h| h.is_finite() && *h > 0.0)
         .and_then(px_unit);
+    let letter_spacing = letter_spacing(run.letter_spacing);
     TextStyle {
         font: FontStyle {
             font,
             size,
             weight: run.weight,
-            features: base.font.features,
+            features: features(letter_spacing, run.face.numeric),
         },
         white_space: white_space(run.whitespace),
         overflow_wrap: overflow_wrap(run.overflow_wrap),
-        letter_spacing: letter_spacing(run.letter_spacing),
+        letter_spacing,
         line_height,
         lang,
         ..base.clone()
@@ -882,8 +898,11 @@ impl CoreLayoutDriver {
             let ellipsis = (clamped_truncated || single_line_overflow).then(|| {
                 let lang = self.language(meta.style.typography().language);
                 let style = text_style(meta.kind, &meta.style, lang);
-                let input = exact_text::shaping::block_ellipsis(&style, env_rev);
-                let run = shaper_rc.borrow_mut().shape(&input.request());
+                let mut input = exact_text::shaping::block_ellipsis(&style, env_rev);
+                let mut shaper = shaper_rc.borrow_mut();
+                // The style can name a family and a weight that only the shaper knows the face of.
+                input.font = shaper.primary(&style.font);
+                let run = shaper.shape(&input.request());
                 run.glyphs.first().map(|g| ClampedEllipsis {
                     face: run.font.0,
                     gid: u16::try_from(g.id).unwrap_or(0),

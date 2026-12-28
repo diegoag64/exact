@@ -70,6 +70,45 @@ fn refusals(host: Host, plan: &exact_plan::Plan) -> Vec<(String, String)> {
 }
 
 #[test]
+fn only_wrapping_inputs_request_the_axis_from_the_embedded_archive() {
+    for (field, vertical) in [
+        (
+            r#"input -exact-text-axis="vertical" field-sizing="content""#,
+            true,
+        ),
+        (r#"textarea field-sizing="content""#, false),
+    ] {
+        let plan = plan(&format!(r#"{field} bind=text aria-label="Address""#));
+        let bindings = host_without("").emit(&plan).unwrap();
+        assert_eq!(
+            bindings.required_cfgs.contains(&"exact_vertical_input"),
+            vertical
+        );
+    }
+}
+
+#[test]
+fn a_wrapping_input_needs_no_single_line_editor() {
+    use crate::selection::{appkit::uses_shared_editor, bare_field, spaced_field};
+    let metrics = |view: &str| {
+        let plan = plan(view);
+        (
+            spaced_field(&plan),
+            bare_field(&plan),
+            uses_shared_editor(&plan),
+        )
+    };
+    let input = r#"input aria-label="Address" letter-spacing=2 appearance="none" outline="none""#;
+    assert_eq!(metrics(input), (true, true, true));
+    assert_eq!(
+        metrics(&format!(
+            r#"{input} -exact-text-axis="vertical" field-sizing="content""#
+        )),
+        (false, false, false)
+    );
+}
+
+#[test]
 fn letter_spacing_links_only_the_editor_that_draws_it() {
     use crate::selection::{growing_textarea, spaced_field};
     for (view, editors) in [
@@ -407,6 +446,22 @@ fn seeded_a_field_without_submit_keeps_the_delivery_stubs() {
 
 #[test]
 fn seeded_button_hosts_link_the_configuration_and_read_overrides_with_native_hints() {
+    for (attrs, enabled) in [("", false), (" destructive=true", true)] {
+        let app = plan(&format!("button \"Save\"{attrs}"));
+        let b = Host::default()
+            .button()
+            .heading()
+            .native_hints()
+            .emit(&app)
+            .unwrap();
+        assert_eq!(b.swift.contains("button.role ="), enabled);
+        assert_eq!(
+            b.required_cfgs
+                .iter()
+                .any(|v| *v == "exact_destructive_button"),
+            enabled
+        );
+    }
     let plan = plan("button \"Save\"");
     let config = crate::root().join("apple/glass/ButtonConfiguration.swift");
     let button = || Host::default().button().heading();
@@ -619,6 +674,18 @@ fn seeded_editor_commands_bring_their_sources() {
     ] {
         let path = crate::root().join(file);
         assert!(bindings.required_sources.contains(&path), "{file}");
+    }
+}
+
+#[test]
+fn embedded_access_disabled_follows_the_plan() {
+    for (attr, expected) in [("", false), (" aria-disabled=open", true)] {
+        let plan = plan(&format!("button \"More\" press=go{attr}"));
+        let bindings = host_without("").emit(&plan).unwrap();
+        assert_eq!(
+            bindings.required_cfgs.contains(&"exact_access_disabled"),
+            expected
+        );
     }
 }
 
@@ -988,4 +1055,135 @@ fn embedded_layout_joins_link_their_presenter() {
             "{view}"
         );
     }
+}
+
+#[test]
+fn only_a_plan_with_a_text_size_limit_links_it_and_captures_its_categories() {
+    let page = |limit: &str| {
+        plan(&format!(
+            "button \"1x\" appearance=\"auto\" -exact-control-size=\"large\"{limit}"
+        ))
+    };
+    for (limit, sizes) in [
+        ("", vec![]),
+        (" -exact-max-text-size=\"none\"", vec![]),
+        (" -exact-max-text-size=\"xxx-large\"", vec![7]),
+        (
+            r#" -exact-max-text-size=(open ? "accessibility-5" : "none")"#,
+            vec![12],
+        ),
+        (" -exact-max-text-size=text", (1..=12).collect()),
+    ] {
+        let page = page(limit);
+        let linked = !limit.is_empty();
+        let host = host_without("").emit(&page).unwrap();
+        assert_eq!(host.swift.contains("limitTextSize(id)"), linked, "{limit}");
+        assert_eq!(host.header.contains("text_size_limit"), linked, "{limit}");
+        let cfg = host.required_cfgs.contains(&"exact_text_size_limit");
+        assert_eq!(cfg, linked, "{limit}");
+        let source = |path: &std::path::PathBuf| path.ends_with("text-size/TextSizeLimit.swift");
+        assert_eq!(host.required_sources.iter().any(source), linked, "{limit}");
+        let found: Vec<_> = super::super::button_metrics::limits(&page)
+            .into_iter()
+            .collect();
+        assert_eq!(found, sizes, "{limit}");
+    }
+}
+
+#[test]
+fn title_sizing_is_opt_in() {
+    let plan = plan(r#"text "The next train to the city leaves in ten minutes""#);
+
+    for (host, expected) in [
+        (Host::default(), false),
+        (Host::default().title_sizing(), true),
+    ] {
+        let bindings = host.emit(&plan).unwrap();
+        for source in [
+            "embedding/TitleSurface",
+            "embedding/TitleFit",
+            "swift/FittingWidth",
+        ] {
+            let file = crate::root().join(format!("apple/{source}.swift"));
+            assert_eq!(bindings.required_sources.contains(&file), expected);
+        }
+    }
+}
+
+#[test]
+fn inset_clip_links_only_for_a_clipped_leaf() {
+    for (style, selected) in [("", false), (r#" clip-path="inset(50%)""#, true)] {
+        let plan = plan(&format!(r#"button "Previous day" press=go{style}"#));
+        let app = tempfile::tempdir().unwrap();
+        crate::admit::admit_ios_plan(&plan, app.path(), false).unwrap();
+        let bindings = host_without("").emit(&plan).unwrap();
+        assert_eq!(
+            bindings.required_cfgs.contains(&"exact_inset_clip"),
+            selected
+        );
+        assert_eq!(bindings.header.contains("snapshot_inset_clip"), selected);
+        for source in ["clip/InsetClip.swift", "clip/ButtonClip.swift"] {
+            assert_eq!(
+                bindings
+                    .required_sources
+                    .iter()
+                    .any(|p| p.ends_with(source)),
+                selected
+            );
+        }
+    }
+}
+
+#[test]
+fn share_answers_select_the_matching_archive_and_observer() {
+    for (call, answers, html) in [
+        (r#"share(text="Review")"#, false, false),
+        (
+            r#"send outcome = share(text="Review") key="word""#,
+            true,
+            false,
+        ),
+        (
+            r#"send outcome = share(text="Review", html="<b>Review</b>") key="word""#,
+            true,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  mutation outcome as shape string parallel
+  action send:
+    {call}
+  view:
+    button "Share" press=send
+"#
+        ))
+        .unwrap();
+        let bindings = host_without("").emit(&plan).unwrap();
+        let links = |file: &str| bindings.required_sources.iter().any(|p| p.ends_with(file));
+        assert_eq!(links("ActivityResult.swift"), answers);
+        assert_eq!(links("Excerpt.swift"), html);
+        assert_eq!(
+            bindings.required_cfgs.contains(&"exact_share_results"),
+            answers
+        );
+        assert_eq!(bindings.required_cfgs.contains(&"exact_share_html"), html);
+    }
+}
+
+#[test]
+fn embedded_keyboard_context_links_the_reader_and_override() {
+    let plan = plan(r#"input aria-label="Word" -exact-keyboard-context="word""#);
+    let bindings = Host::default()
+        .field()
+        .native_hints()
+        .command_drain()
+        .emit(&plan)
+        .unwrap();
+    assert!(bindings.required_cfgs.contains(&"exact_keyboard_context"));
+    assert!(bindings.header.contains("exact_snapshot_keyboard_context"));
+    assert!(bindings.swift.contains("func keyboardContext("));
+    assert!(bindings
+        .swift
+        .contains("override var textInputContextIdentifier"));
 }

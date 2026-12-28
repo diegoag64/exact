@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 mod host_checks;
 mod selected;
 pub(crate) use host_checks::word;
-use host_checks::{alternates, icon_rows, multiple_selects, selection_actions, sidebar_tabs};
+use host_checks::{alternates, multiple_selects, selection_actions, sidebar_tabs};
 use selected::{compile_loaded_lowered_with_holes, declare_inferred_types};
 pub(crate) use selected::{infer_selected_types, CheckedSelection};
 
@@ -331,6 +331,8 @@ pub(crate) fn compile_loaded(
     warned: Option<&mut Vec<CompileError>>,
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
+    let host = sources.watch_entry.then_some("watchos");
+    cx.page_target = host.map(str::to_owned);
     let mut refused = sources::Refused::default();
     let target = (
         capture,
@@ -338,7 +340,7 @@ pub(crate) fn compile_loaded(
         profile,
         false,
         ComponentTier::Frames,
-        None,
+        host,
     );
     let compiled = compile_loaded_lowered(
         &mut cx,
@@ -395,10 +397,26 @@ fn compile_loaded_once(
     // Arms of different platforms can use different packages of one short name.
     let every_arm = cx.selected.is_some();
     crate::search_controls::check(&file, host)
+        .and_then(|()| {
+            if host.is_some_and(|host| !crate::module_targets::restores(host)) {
+                if let Some(p) = file
+                    .components
+                    .iter()
+                    .flat_map(|c| &c.persist)
+                    .find(|p| p.restore)
+                {
+                    return Err(contract_lower::LowerError {
+                        id: "lower-window-restore",
+                        message: crate::module_targets::RESTORE_REMEDY.into(),
+                        span: p.span,
+                    });
+                }
+            }
+            Ok(())
+        })
         .and_then(|()| selection_actions(&file, host))
         .and_then(|()| sidebar_tabs(&file, host))
         .and_then(|()| multiple_selects(&file, host))
-        .and_then(|()| icon_rows(&file, host))
         .and_then(|()| alternates(&file))
         .and_then(|()| crate::text_ranges::refuse(&file, host))
         .map_err(|e| vec![sources.resolve(e.into())])?;
@@ -457,8 +475,8 @@ fn compile_loaded_once(
     if manifest.json["quiet_push_when_shown"] == true {
         let problem = if file.routes.is_none() {
             Some("Declare routes or remove quiet_push_when_shown from app.json.")
-        } else if host.is_some_and(|h| h != "ios") || sources.allow_web_options {
-            Some("Only iOS supports quiet_push_when_shown. Remove it from this target's app.json.")
+        } else if host.is_some_and(|h| !matches!(h, "ios" | "android")) {
+            Some("Only iOS and Android support quiet_push_when_shown. Remove it from this target's app.json.")
         } else {
             None
         };
@@ -476,11 +494,6 @@ fn compile_loaded_once(
     if sources.allow_web_options {
         manifest::admit_external_paths(&mut file, &manifest.json)
             .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
-    } else if host.is_some() && manifest.json["web_routes"].get("transition").is_some() {
-        return Err(invalid_manifest(
-            "web_routes.transition requires the web publisher. Remove it from this target's app.json.".into(),
-            &app_root.join("app.json"),
-        ));
     }
     if manifest.json.get("ndjson_posts").is_some() {
         return Err(vec![CompileError {
@@ -492,20 +505,22 @@ fn compile_loaded_once(
             related: Box::new([]),
         }]);
     }
-    if let Err(error) = manifest.check_sockets(&file, host, sources.allow_web_options) {
+    // The whole program still has a stream target before platform branches are selected.
+    let stream_host = host.or(cx.page_target.as_deref());
+    if let Err(error) = manifest.check_sockets(&file, stream_host, sources.allow_web_options) {
         return Err(vec![sources.resolve(error.into())]);
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
     let streams = manifest.json.get("event_streams").is_some();
     let native = matches!(
-        host,
+        stream_host,
         Some("ios" | "macos" | "android" | "linux" | "windows")
     );
-    let draws = matches!(host, Some("ios" | "macos"));
-    let other = native && !draws || sources.allow_web_options;
-    if manifest.json["renderer"] == "canonical" && other {
+    if manifest.json["renderer"] == "uniform"
+        && !matches!(host, None | Some("android" | "ios" | "macos"))
+    {
         return Err(invalid_manifest(
-            "Only the Mac and iOS hosts draw with the canonical renderer yet. Remove `renderer` from app.json."
+            "Only the Mac, iOS and Android hosts draw with the uniform renderer yet. Remove `renderer` from app.json."
                 .into(),
             &app_root.join("app.json"),
         ));
@@ -641,6 +656,8 @@ fn compile_loaded_once(
     picker::check_manifest(&file, manifest)
         .and(orientationlock::check_manifest(&file, manifest))
         .and(reminders::check_manifest(&file, manifest))
+        .and(pins::check_manifest(&file, manifest))
+        .and(app_icons::check_manifest(&file, manifest))
         .map_err(|all| {
             all.into_iter()
                 .map(|e| sources.resolve(e))
@@ -776,18 +793,19 @@ fn compile_loaded_once(
                 return Err(vec![sources.resolve(err.into())]);
             }
         }
-        if let Some(target) = host.filter(|target| *target != "ios") {
+        if let Some(target) = host.filter(|target| !matches!(*target, "ios" | "android")) {
             if plan
                 .resources
                 .iter()
                 .any(|row| plan.str(row.source) == exact_plan::PLACED_WIDGETS)
             {
                 return Err(vec![crate::placed::refusal(
-                    format!("`placedWidgets` is unavailable on {target}. Remove the resource or build for iOS."),
+                    format!("`placedWidgets` is unavailable on {target}. Remove the resource or build for iOS or Android."),
                     Default::default(),
                 )]);
             }
         }
+        crate::frames::check(&file, plan).map_err(|e| vec![sources.resolve(e)])?;
         if let Some(target) = answers {
             plan.bind_page_target(target)
                 .map_err(|why| invalid_manifest(why.to_owned(), path))?;
@@ -848,8 +866,16 @@ fn compile_loaded_once(
             ));
             let ships_ios = || manifest.json.pointer("/host/ios").is_some();
             if host.map_or_else(ships_ios, |host| host == "ios") {
-                let layouts = &exact_core_plan::presentation::PANE_LAYOUTS;
-                let panes = contract_analyze::check_arranged_panes(&file, layouts);
+                use exact_core_plan::presentation::{native_pane_layout, PANE_LAYOUTS};
+                let panes = contract_analyze::check_arranged_panes(
+                    &file,
+                    &PANE_LAYOUTS,
+                    native_pane_layout,
+                    |tag| {
+                        contract_lower::tags::tag(tag)
+                            .is_some_and(|t| t.node_type == exact_kernel_style::NodeType::View)
+                    },
+                );
                 own.extend(panes.into_iter().map(|e| CompileError {
                     pass: "warning",
                     ..e.into()
@@ -942,7 +968,9 @@ fn compile_loaded_once(
         }
         account => account,
     };
-    if let (true, Some(sites), Some(warnings)) = (checking, &sites, warned) {
+    // A web build counts the warnings that `exact check web` shows.
+    let grouped = checking || matches!(capture, CaptureSites::Publication { .. });
+    if let (true, Some(sites), Some(warnings)) = (grouped, &sites, warned) {
         let plan = match &lowered {
             LoweredPlan::Ordinary(plan) => plan,
             LoweredPlan::Collection(plan, _) => plan.plan(),
@@ -1387,7 +1415,7 @@ fn compile_file_as_shared<'a>(
     let included = |mut error: CompileError| {
         if let (Some(element), Some(calls)) = (
             contract_lower::undescribed(&error.id),
-            calls.get(&error.span),
+            calls.get(&(error.span, error.message.clone())),
         ) {
             let call = |&span| RelatedLocation {
                 span,

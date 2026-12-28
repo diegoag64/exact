@@ -80,6 +80,10 @@ final class ProbeScroll: UICollectionView {
   override var horizontalScrollIndicatorInsets: UIEdgeInsets { didSet { indicatorWrites += 1 } }
 }
 
+extension ProbeSheets {
+  var presentedWindow: UIWindow? { nil }
+}
+
 struct ProbeEntry {
   var column: UInt32 = 0
   var modal_group: UInt32 = 0
@@ -94,6 +98,7 @@ struct ProbeEntry {
 @MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }
 @MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool { route == 1 }
 func bindLinkDestination(_: SessionView, _: UIView) {}
+private func uniformScrollHook(_: some UIView) {}
 @MainActor func refreshScrollTerms(_ view: SessionView, within owner: UIView? = nil) {
   view.refreshes += 1
   view.onOwnerRefresh?(probe_owner().safe_area.top)
@@ -243,6 +248,15 @@ struct FoldHostProbeMain {
     print("SIM_OS=\(os)")
 
     let changing = SessionView(frame: CGRect(x: 0, y: 0, width: 382, height: 600))
+    var deliveries: [Bool] = []
+    let observer = WindowVisibility(
+      update: { _, visible, changed in
+        if changed { deliveries.append(visible) }
+      }, detach: { _ in }, commit: {})
+    observer.sync(changing)
+    observer.sync(changing)
+    observer.close(changing)
+    check(deliveries == [false], "detached session must report hidden once")
     changing.viewport = changing.bounds.size
     changing.viewportInsets.top = 58
     changing.scheduleViewportUpdate()
@@ -295,6 +309,17 @@ struct FoldHostProbeMain {
     check(!hinge.needsRetry(active: true), "stop rechecking on activation")
     hinge.bent = nil
     check(!hinge.needsRetry(active: true), "detached hinge must not poll")
+
+    let compact = CGRect(x: 0, y: 0, width: 500, height: 700)
+    let band = CGRect(x: 240, y: 0, width: 20, height: 700)
+    let single = FoldHost.computeFold(bounds: compact, divisions: [], hingeFolded: false)
+    let split = FoldHost.computeFold(
+      bounds: compact, divisions: [(frame: band, active: true)], hingeFolded: true)
+    check(single.cols == 1 && split.cols == 2 && split.segment_count == 2, "lost compact split")
+    check(
+      split.segments.0.width == 240 && split.segments.1.x == 260
+        && split.segments.1.width == 240, "wrong compact panes")
+    print("COMPACT_SPLIT_PASSED")
 
     // 2. Vertical iPhone Duo fold 2x1 with fractional 455.5pt segments and 40pt hinge band.
     let duo = FoldHost.computeFold(

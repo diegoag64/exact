@@ -44,6 +44,7 @@ class EndRevealScroll: EndRevealScrollBase {
     let frame = CADisplayLink(target: self, selector: #selector(tick(_:)))
     frame.add(to: .main, forMode: .common)
     link = frame
+    revealPhaseChanged(self)
   }
 
   @objc private func tick(_ frame: CADisplayLink) {
@@ -88,9 +89,11 @@ class EndRevealScroll: EndRevealScrollBase {
   var revealing: Bool { link != nil }
 
   func cancelEndReveal() {
-    link?.invalidate()
-    link = nil
     pinnedAt = nil
+    guard let link else { return }
+    link.invalidate()
+    self.link = nil
+    revealPhaseChanged(self)
   }
 
   // No other offset follows, so this one is the last.
@@ -135,6 +138,8 @@ class EndRevealScroll: EndRevealScrollBase {
     super.scrollRectToVisible(rect, animated: animated)
   }
 }
+
+@inline(__always) private func revealPhaseChanged(_: some UIScrollView) {}
 
 extension SessionView {
   fileprivate func acceptScrollPosition(

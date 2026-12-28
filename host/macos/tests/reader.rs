@@ -123,13 +123,93 @@ fn seeded_reader_reports_load_without_granting_guest_messages() {
         let plan = contract::compile(&app).unwrap();
         assert!(admit_plan(&plan, dir.path(), false).is_err());
     }
-    for handler in ["navigateerror", "navigatesuccess"] {
+    for handler in ["currententrychange", "navigatesuccess"] {
         let app = source.replace("load=reveal", &format!("load=reveal {handler}=reveal"));
         let plan = contract::compile(&app).unwrap();
         let errors = admit_plan(&plan, dir.path(), false).unwrap_err();
         let message = &errors[0].message;
         assert!(message.contains(&format!("`{handler}=`")), "{message}");
         assert!(!message.contains("data:text/html"), "{message}");
+    }
+}
+
+#[test]
+fn a_document_reports_its_lost_process_only_to_an_app_that_listens() {
+    let source = r#"component App
+  state broken = false
+  action lost(e: FrameNavigation)
+    broken = e.error == "crashed"
+  action retry
+    reload("chapter")
+  action heard(data: string)
+    broken = data == ""
+  view
+    column
+      iframe id="chapter" "data:text/html,Hello" sandbox="" LOST height=300
+      iframe "data:text/html,Other" sandbox="" height=300
+      if broken
+        button "Retry" press=retry
+"#;
+    let dir = std::path::Path::new(".");
+    let cfg = MacosAppConfig::defaults_for("reader");
+    for (word, listens) in [("navigateerror=lost", true), ("", false)] {
+        let plan = contract::compile(&source.replace("LOST", word)).unwrap();
+        admit_plan(&plan, dir, false).unwrap();
+        for release in [false, true] {
+            let (selected, args) =
+                exact_macos::build::preview_recipe_args(&plan, &cfg, release).unwrap();
+            let (_, swift) = emit_links(&selected);
+            assert_eq!(selected.reader_losses.len(), usize::from(listens));
+            assert_eq!(swift.contains("    lost: lost,"), listens);
+            assert_eq!(swift.contains("\"crashed\""), listens);
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_reader_lost")),
+                listens
+            );
+        }
+    }
+    let scripted = source
+        .replace("LOST", "navigateerror=lost message=heard")
+        .replacen("sandbox=\"\"", "sandbox=\"allow-scripts\"", 1);
+    let errors = admit_plan(&contract::compile(&scripted).unwrap(), dir, false).unwrap_err();
+    let message = &errors[0].message;
+    assert!(message.contains("remove `navigateerror=`"), "{message}");
+}
+
+#[test]
+fn a_document_has_covered_edges_only_where_the_app_says_so() {
+    let source = r#"component App
+  state bar = 80
+  action find
+    openFind("chapter")
+  view
+    column
+      scroll scroll-padding-bottom=20 height=100
+        button "Find" press=find
+      iframe id="chapter" "data:text/html,Hello" sandbox="" COVER height=300
+"#;
+    let cfg = MacosAppConfig::defaults_for("reader");
+    for (cover, covered) in [
+        ("", false),
+        ("scroll-padding-bottom=bar", true),
+        ("scroll-padding=8", true),
+    ] {
+        for find in [true, false] {
+            let mut source = source.replace("COVER", cover);
+            if !find {
+                source = source.replace("openFind(\"chapter\")", "bar = 34");
+            }
+            let plan = contract::compile(&source).unwrap();
+            admit_plan(&plan, std::path::Path::new("."), false).unwrap();
+            let (selected, args) =
+                exact_macos::build::preview_recipe_args(&plan, &cfg, true).unwrap();
+            let (_, swift) = emit_links(&selected);
+            assert_eq!(swift.contains("class EdgeReader"), covered, "{cover}");
+            assert_eq!(swift.contains(".scrollpolicy"), covered, "{cover}");
+            assert_eq!(swift.contains("class FindReader"), find, "{cover}");
+            let flag = args.iter().any(|a| a.contains("exact_reader_edges"));
+            assert_eq!(flag, covered, "{cover}");
+        }
     }
 }
 
@@ -239,7 +319,7 @@ fn scripted_reader_needs_an_explicit_message_channel_and_a_local_source() {
   view:
     column:
       text note
-      iframe src=body sandbox="allow-scripts" message=receive close=closed
+      iframe src=body sandbox="allow-scripts" message=receive close=closed scroll-padding-top=40
       iframe "data:text/html,Passive" sandbox=""
 "#;
     let plan = contract::compile(source).unwrap();
@@ -250,6 +330,7 @@ fn scripted_reader_needs_an_explicit_message_channel_and_a_local_source() {
     assert!(selected.native_hints);
     assert!(swift.contains("SceneNativeEvent.message"));
     assert!(swift.contains("SceneNativeEvent.close"));
+    assert!(swift.contains("class EdgeReader"));
     assert!(!swift.contains("SceneNativeEvent.load"));
     let (_, passive) = emit_links(&select_for_plan(
         &frame(r#""data:text/html,Passive" sandbox="""#),
@@ -415,6 +496,79 @@ fn run_reader(program: &str, others: &[&str], (from, to): (&str, &str)) -> bool 
 fn seeded_local_policy_is_single_use_and_drops_stale_decisions() {
     let others = ["../../apple/reader/ReaderLinkGate.swift"];
     assert!(run_reader("tests/ReaderPolicy.swift", &others, ("", "")));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles and follows the links of a document"]
+fn seeded_a_link_scrolls_to_its_place_and_loads_nothing() {
+    let program = "tests/reader/Links.swift";
+    let others = ["../../apple/reader/ReaderLinkGate.swift"];
+    assert!(run_reader(program, &others, ("", "")));
+    for fault in [
+        // A citation after the first note is still a link of this document.
+        (
+            "rest.isEmpty || rest.first == \"#\" ? rest : nil",
+            "rest.isEmpty ? rest : nil",
+        ),
+        // A link to the empty page itself replaces the document.
+        (
+            "Self.fragment(url)?.isEmpty == false",
+            "Self.fragment(url) != nil",
+        ),
+        (
+            "webView.scrollToVisible(NSRect(x: 0, y: top, width: 1, height: page.height))",
+            "_ = (top, page)",
+        ),
+        ("place.removingPercentEncoding", "String(place)"),
+    ] {
+        assert!(!run_reader(program, &others, fault), "{fault:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles a reader and ends the processes of its documents"]
+fn seeded_a_document_tells_once_that_its_process_ended() {
+    let program = "tests/reader/Lost.swift";
+    let others = ["../../apple/reader/ReaderLinkGate.swift"];
+    assert!(run_reader(program, &others, ("", "")));
+    for fault in [
+        ("self.lose(resized, lost)", "_ = lost"),
+        // The next turn of the app opens the document, or `reload` does nothing.
+        ("(current, self.again) = (key, again)", "_ = (key, again)"),
+        ("(current, self.again) = (key, again)", "current = key"),
+        ("lost: lost, receive: receive", "receive: receive"),
+        // A new width drops a report that a busy app has not taken.
+        ("guard gate != nil || refusal != nil else { return }", ""),
+        ("deliver(lost)", "_ = lost()"),
+        ("else { refuse(resized) }", ""),
+    ] {
+        assert!(!run_reader(program, &others, fault), "{fault:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles a reader and covers the edges of its document"]
+fn seeded_the_end_of_a_document_clears_a_bar_over_it() {
+    let program = "tests/reader/Covers.swift";
+    let others = ["swift/ReaderEdges.swift", "swift/ReaderFind.swift"];
+    assert!(run_reader(program, &others, ("", "")));
+    // The path of an earlier system, on this one.
+    assert!(run_reader(program, &others, ("macOS 26.0", "macOS 99.0")));
+    for fault in [
+        // The safe area counts twice, or the bar hides it.
+        (
+            "max(safe.bottom, covered.bottom)",
+            "safe.bottom + covered.bottom",
+        ),
+        ("max(safe.bottom, covered.bottom)", "covered.bottom"),
+        // The bar changes and the document does not hear of it.
+        ("oldValue) { needsLayout = true }", "oldValue) {}"),
+    ] {
+        assert!(!run_reader(program, &others, fault), "{fault:?}");
+    }
 }
 
 #[cfg(target_os = "macos")]

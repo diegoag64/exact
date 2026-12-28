@@ -147,6 +147,15 @@ impl ActionRefusal {
 
     /// Format the recorded failure only when the host asks to display it.
     pub fn message(&self, plan: &Plan) -> String {
+        let mut why = self.cause(plan);
+        // The engine and its own plan disagree, so nothing in the app's source explains it.
+        if cfg!(any(feature = "development", exact_names_issuers)) && why.contains("Malformed {") {
+            why.push_str(". This is a fault in Exact, not in the app: report it");
+        }
+        why
+    }
+
+    fn cause(&self, plan: &Plan) -> String {
         if self.retry {
             return self.action.map_or_else(
                 || "The waiting send remains due. Retry when a turn can be reserved.".into(),

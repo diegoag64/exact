@@ -488,6 +488,55 @@ fn a_refused_focus_change_retries_only_the_listeners_still_waiting() {
 
 #[cfg(exact_access_focus)]
 #[test]
+fn a_refused_frame_moves_no_accessibility_focus() {
+    use exact_engine_api::ShownInputs;
+    let plan = contract::compile(
+        r#"component App:
+  state n = 0
+  state log = ""
+  action next:
+    n = n + 1
+  action visit(within: bool):
+    log = `${log}${within ? "+" : "-"}`
+  view:
+    column:
+      column accessibilityfocuschange=visit:
+        button "Next" press=next testId="inside"
+      text log testId="log"
+      text `${n}`
+"#,
+    )
+    .unwrap();
+    let (mut engine, mut scene, ids) = mount(plan, &["inside", "log"]);
+    let identity = engine.shown_identity();
+    assert_eq!(engine.post(Event::Press { node: ids[0] }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let refused = engine.take_revision().unwrap().unwrap().header;
+    let receipt = Acknowledgement::new(refused.session, refused.revision, refused.generation);
+    assert_eq!(engine.refuse(receipt), Verdict::Accepted);
+    apply_next(&mut engine, &mut scene);
+    let generation = scene.item(ids[0]).unwrap().node.generation;
+    for (revision, verdict, heard) in [
+        (refused.revision, Verdict::Dropped, ""),
+        (scene.header.revision, Verdict::Accepted, "+"),
+    ] {
+        let event = Event::Native {
+            target: Target::new(revision, ids[0], generation),
+            kind: NativeEvent::AccessibilityFocus,
+            request: 0,
+            value: "".into(),
+        };
+        assert_eq!(
+            engine.post_shown(identity, revision, generation, event),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), verdict);
+        assert_eq!(engine.slot_by_name("log").unwrap().as_str(), Some(heard));
+    }
+}
+
+#[cfg(exact_access_focus)]
+#[test]
 fn a_sibling_fence_forgets_the_accessibility_cursor() {
     let plan = contract::compile(include_str!(
         "../../../../apple/tool/tests/accessibility/access-focus.contract"

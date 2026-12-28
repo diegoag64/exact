@@ -233,6 +233,16 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     destroy();
   });
 
+  test("a photo from a view settles as soon as it is cancelled", async () => {
+    const camera = createCameraMediaSession(makeMediaEnv({ now: 0 }).env), call = new AbortController();
+    // The browser is asking for the camera.
+    camera.finders.add({ visible: () => true, photo: () => new Promise(() => {}) });
+    const photo = camera.takePhoto({}, call.signal).catch((error) => error.code);
+    call.abort();
+    expect(await Promise.race([photo, Bun.sleep(100)])).toBe("Cancelled");
+    camera.destroy();
+  });
+
   test("a photo cancelled while the camera delivers it closes the camera and leaves no URL", async () => {
     const harness = makeMediaEnv({ now: 0 }, { delayPhoto: true });
     const camera = createCameraMediaSession(harness.env), call = new AbortController();

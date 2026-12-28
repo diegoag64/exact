@@ -133,6 +133,15 @@ fn flex_line(
         }
         return Some(());
     }
+    if m.a == 1 {
+        // An item over its basis of zero is frozen from the start, so its factor does not count
+        // (CSS Flexbox 1 §9.7 step 2). Here its base size is its content's height.
+        for it in items.iter_mut().filter(|it| it.base > ZERO) {
+            if holds_zero_basis(core::slice::from_ref(it), ctx.tree) {
+                it.shrink = 0.;
+            }
+        }
+    }
     reveal_held_bases(items, m, env, ctx, cold, budget)?;
     if m.a == 1 {
         return resolve_line_flex(items, capacity, false, 1);

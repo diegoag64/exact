@@ -37,6 +37,7 @@ component App:
     assert!(manifest.contains("android.permission.POST_NOTIFICATIONS"));
     // The provider posts at once and needs no alarm.
     assert!(!manifest.contains("<receiver"), "{manifest}");
+    assert!(!manifest.contains("EXACT_ALARM"), "{manifest}");
     let calls = read("calls.kt");
     assert!(calls.contains("reminders.close()"));
     for channel in [
@@ -136,7 +137,108 @@ fn push_names_what_is_missing_in_the_firebase_settings() {
             .unwrap()
     };
     let other = good.replace("alarm-key-for-tests", "alarm-key-changed");
-    assert_ne!(record(&good), record(&other));
+    let default = record(&good);
+    assert_ne!(default, record(&other));
+    let mut config = crate::hybrid_verify::app_config(app).unwrap();
+    for quiet in [false, true] {
+        config["quiet_push_when_shown"] = quiet.into();
+        std::fs::write(app.join("app.json"), config.to_string()).unwrap();
+        assert_eq!(record(&good) != default, quiet);
+    }
+}
+
+#[test]
+fn only_an_app_that_sends_its_live_activity_carries_one() {
+    let slots: String = ["compactLeading", "compactTrailing", "minimal"]
+        .map(|slot| format!("    view slot=\"{slot}\":\n      text place\n"))
+        .concat();
+    let regions: String = ["leading", "trailing", "center", "bottom"]
+        .map(|slot| format!("      view slot=\"{slot}\":\n        text place\n"))
+        .concat();
+    let source = |action: &str| {
+        format!(
+            r#"routes nav:
+  home "/":
+    order "/orders/:id"
+type State = {{ place: string, done: number }}
+type Started = {{ id: string }}
+component App:
+  state pressed = false
+  mutation sent as shape Started
+  action start:
+    {action}
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      button "Start" press=start
+component Card:
+  props:
+    place: string
+    done: number
+  view:
+    view slot="lockScreen":
+      link place href=path("order", place)
+{slots}    view slot="expanded":
+{regions}"#
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    let declare = |progress: &str| {
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.live", "name": "Live"},
+            "host": {"android": {"notificationChannels": [
+                {"id": "other", "name": "Other"}, {"id": "ride", "name": "Rides $1", "importance": "high"}]}},
+            "live_activities": [
+                {"kind": "ride", "title": "Ride", "component": "Card", "state": "State",
+                    "preview": {"place": "Here", "done": 0.5},
+                    "android": {"channel": "ride", "title": "place", "progress": progress}},
+                {"kind": "plain", "component": "Card", "state": "State", "preview": {"place": "Here", "done": 0.5}}]
+        });
+        std::fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    };
+    let write = |action: &str| {
+        std::fs::write(app.join("app.contract"), source(action)).unwrap();
+        super::android_plan(&app)
+    };
+    let send = r#"send sent = startActivity("ride", State(place="Here", done=0))"#;
+    declare("done");
+    let plan = write(send);
+    let out = dir.path().join("out");
+    super::stage_android_native_views(&plan, &app, &out).unwrap();
+    let table = std::fs::read_to_string(out.join("activities/Declared.kt")).unwrap();
+    for row in [
+        r#"LiveUpdate("ride", "State", LiveChannel("ride", "Rides \$1", 4), "Ride", "place", null, "done", null, null, false, listOf("/orders/" to false, "place" to true))"#,
+        r#"LiveUpdate("plain", "State", LiveChannel("exact.activity.plain", null, 2), null, null, null, null, null, null, false, listOf("/orders/" to false, "place" to true))"#,
+        "Int = android.R.drawable.ic_popup_reminder",
+    ] {
+        assert!(table.contains(row), "{row}: {table}");
+    }
+    let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    for permission in crate::native_views::activities::PERMISSIONS {
+        assert_eq!(manifest.matches(permission).count(), 1, "{manifest}");
+    }
+    // A tap reaches the running app without a launcher of its own, so windows need no other activity.
+    let window = write("openWindow(\"/\", reuse=false)\n    send sent = startActivity(\"ride\", State(place=\"Here\", done=0))");
+    assert!(exact_core_link::plan_opens_android_windows(&window));
+    assert!(!crate::native_views::protocol::validate(&window, &Default::default()).unwrap());
+
+    // The Windows builder links no generated host code.
+    assert!(crate::native_views::stage_or_check(&plan, &app, None, None, false).is_err());
+
+    declare("place");
+    let refused = dir.path().join("refused");
+    let error = super::stage_android_native_views(&plan, &app, &refused).unwrap_err();
+    assert!(
+        error.contains("`android.progress` takes a number from 0 to 1"),
+        "{error}"
+    );
+    assert!(!refused.exists());
+
+    // An app that declares an activity and never sends it stages nothing.
+    let quiet = write("pressed = true");
+    super::stage_android_native_views(&quiet, &app, &refused).unwrap();
+    assert!(!refused.exists());
 }
 
 #[test]
@@ -186,6 +288,15 @@ component App:
     let out = dir.path().join("out");
     stage_package(app, &out);
     let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    let offline = dir.path().join("offline");
+    let refusal =
+        crate::native_views::stage_or_check(&android_plan(app), app, Some(&offline), None, true)
+            .unwrap_err();
+    assert!(
+        refusal.contains("ACCESS_NETWORK_STATE") && refusal.contains("--offline"),
+        "{refusal}"
+    );
+    assert!(!offline.exists());
     for permission in ["ACCESS_NETWORK_STATE", "RECORD_AUDIO"] {
         assert!(manifest.contains(permission), "{manifest}");
     }
@@ -197,6 +308,75 @@ component App:
     assert_eq!(copies, 1);
     let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
     assert!(calls.contains("override fun close() { device.close(); recorder.close() }"));
+}
+
+#[test]
+fn an_app_links_only_the_part_of_the_device_that_it_reads() {
+    let exits = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/device/tests/exits");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("exits");
+    // The app explains no permission, which the calls of the network need.
+    stage_package(&exits, &out);
+    assert!(out.join("ExitReasons.kt").exists());
+    for unused in ["ExactDevice.kt", "DeviceProvider.kt", "ModuleRuntime.kt"] {
+        assert!(!out.join(unused).exists(), "{unused}");
+    }
+
+    let network = exits.with_file_name("reconnect");
+    let out = dir.path().join("network");
+    stage_package(&network, &out);
+    assert!(!out.join("ExitReasons.kt").exists());
+
+    let both = dir.path().join("both-app");
+    std::fs::create_dir(&both).unwrap();
+    std::fs::copy(network.join("app.json"), both.join("app.json")).unwrap();
+    std::fs::write(
+        both.join("app.contract"),
+        r#"use exitReasons, networkChanges, ExitReason, NetworkState from "@exact/device"
+component App:
+  resource exits = exitReasons() as shape ExitReason[] else empty()
+  resource link = networkChanges() as shape NetworkState
+  view:
+    text `${exits.length} ${link.connection}`
+"#,
+    )
+    .unwrap();
+    let out = dir.path().join("both");
+    stage_package(&both, &out);
+    let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
+    assert!(calls
+        .contains(r#"if (operation == "exitReasons") exact.modules.exact_device.invokeExact("#));
+    assert!(calls.contains("else device.invokeExact("));
+}
+
+#[test]
+fn an_app_that_offers_a_widget_links_only_that_call() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/device/tests/pin");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("pin");
+    stage_package(&app, &out);
+    assert!(out.join("PinWidget.kt").exists());
+    for unused in ["ExitReasons.kt", "ExactDevice.kt", "DeviceProvider.kt"] {
+        assert!(!out.join(unused).exists(), "{unused}");
+    }
+    // The host runs it only for a press in the foreground.
+    let press = r#""local/@exact/device/requestPinWidget" -> setOf<String>()"#;
+    let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
+    assert!(calls.contains(press), "{calls}");
+}
+
+#[test]
+fn a_plan_that_sends_a_read_is_refused() {
+    let exits = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/device/tests/exits");
+    let mut plan = android_plan(&exits);
+    let dir = tempfile::tempdir().unwrap();
+    plan.modules[0].send = true;
+    let out = dir.path().join("exits");
+    let refusal = crate::stage_android_native_views(&plan, &exits, &out).unwrap_err();
+    assert!(refusal.contains("Recompile"), "{refusal}");
 }
 
 #[test]
@@ -255,6 +435,70 @@ component App:
     }
     let calls = std::fs::read_to_string(out.join("bindings_0.kt")).unwrap();
     assert!(calls.contains("`writeText`(") && !calls.contains("`writeHtml`("));
+}
+
+#[test]
+fn choosing_a_photo_needs_no_library_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/photos/tests/choose");
+    let out = dir.path().join("picked");
+    stage_package(&app, &out);
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    assert!(!manifest.contains("READ_MEDIA_"), "{manifest}");
+    assert!(!manifest.contains("EXTERNAL_STORAGE"), "{manifest}");
+    let calls = read("calls.kt");
+    let pick = r#""local/@exact/photos/pickMedia" -> setOf<String>()"#;
+    assert!(calls.contains(pick), "{calls}");
+    assert!(!calls.contains("queryLibrary"), "{calls}");
+    let bindings = read("bindings_0.kt");
+    assert!(bindings.contains("PhotoAsset"), "{bindings}");
+    for unused in ["LibraryPhoto", "PhotoLibrary"] {
+        assert!(!bindings.contains(unused), "{bindings}");
+    }
+    assert!(manifest.contains("android.provider.action.PICK_IMAGES"));
+    assert!(manifest.contains("android.intent.action.PICK"));
+    assert!(out.join("Picker.kt").is_file());
+    assert!(out.join("PhotoSelection.kt").is_file());
+}
+
+#[test]
+fn finding_a_photo_asks_for_images_and_links_no_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/photos/tests/find");
+    let out = dir.path().join("found");
+    stage_package(&app, &out);
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    for permission in [
+        r#"android.permission.READ_MEDIA_IMAGES" />"#,
+        r#"android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />"#,
+        r#"android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />"#,
+    ] {
+        assert!(manifest.contains(permission), "{permission}\n{manifest}");
+    }
+    assert!(!manifest.contains("PICK_IMAGES") && !manifest.contains("READ_MEDIA_VIDEO"));
+    assert!(out.join("Library.kt").is_file() && !out.join("Picker.kt").exists());
+    let calls = read("calls.kt");
+    let asks = r#""local/@exact/photos/queryLibrary" -> setOf("android.permission.READ_MEDIA_IMAGES", "android.permission.READ_EXTERNAL_STORAGE")"#;
+    assert!(calls.contains(asks), "{calls}");
+    let bindings = read("bindings_0.kt");
+    assert!(bindings.contains("`openPhoto`(") && !bindings.contains("`pickMedia`("));
+
+    let copy = dir.path().join("unexplained");
+    std::fs::create_dir(&copy).unwrap();
+    let config = std::fs::read_to_string(app.join("app.json")).unwrap();
+    let config = config.replace("Finds the photo you took with a reading.", " ");
+    std::fs::write(copy.join("app.json"), config).unwrap();
+    let plan = android_plan(&app);
+    let error =
+        crate::stage_android_native_views(&plan, &copy, &dir.path().join("bad")).unwrap_err();
+    assert!(
+        error.contains("Explain android.permission.READ_MEDIA_IMAGES"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -468,4 +712,55 @@ fn a_module_starts_with_the_app_only_when_both_ask_for_it() {
     std::fs::remove_dir_all(app.join("modules/reporter/android")).unwrap();
     write("modules/reporter/rust/lib.rs", "pub struct Provider;\n");
     refused("rust", "needs a provider written in Kotlin");
+}
+
+#[test]
+fn installed_camera_stages_a_shutter_without_a_microphone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    for (file, text) in exact_module_schema::local::install::files("camera").unwrap() {
+        let file = app.join("modules/camera").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.lens","name":"Lens"},"packages":["local/camera"],
+"grants":["media.camera"],"android":{"permissions":["android.permission.CAMERA"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"use { requestCamera, camera-preview } from "local/camera"
+component App:
+  mutation allowed as shape bool
+  state phase = "starting"
+  action open:
+    send allowed = requestCamera()
+  action update(value: string):
+    phase = value
+  action shoot:
+    camera-preview.shutter(target="finder")
+  action again:
+    camera-preview.retake(target="finder")
+  view:
+    column:
+      if allowed ?? false:
+        camera-preview(id="finder", front=true, phase=update, width=240, height=320)
+        button "Shoot" press=shoot disabled=(phase != "live")
+        button "Retake" press=again disabled=(phase != "review")
+      else:
+        button "Open" press=open
+"#,
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    stage_package(&app, &out);
+    let read = |file: &str| std::fs::read_to_string(out.join(file)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    assert!(manifest.contains("android.permission.CAMERA"), "{manifest}");
+    assert!(!manifest.contains("RECORD_AUDIO"), "{manifest}");
+    let calls = read("calls.kt");
+    let prompt = r#""local/camera/requestCamera" -> setOf<String>("android.permission.CAMERA")"#;
+    assert!(calls.contains(prompt), "{calls}");
 }

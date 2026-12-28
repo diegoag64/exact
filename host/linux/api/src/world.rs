@@ -126,8 +126,11 @@ impl Descriptor {
         let [surface] = &*p.surfaces else {
             return Err("a Linux game needs one surface".into());
         };
-        if p.str(surface.name) != "world" || surface.args.len != 0 {
-            return Err("use world() without arguments".into());
+        if p.str(surface.name) != "world" {
+            return Err("name the game's canvas surface=world()".into());
+        }
+        if surface.args.len != 0 {
+            return Err("surface \"world\" is a game, which takes no arguments. Write surface=world(), and send each value with postMessage(text, \"world\").".into());
         }
         let mut canvases = p
             .nodes

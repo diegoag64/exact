@@ -1,4 +1,4 @@
-use guide-segments, guide-search, guide-query from "local/guide-list"
+use guide-page, guide-segments, guide-search, guide-query from "local/guide-list"
 use Bars from "./bars.contract"
 use NativeViews from "./native-views.contract"
 use Reach from "./reach.contract"
@@ -29,6 +29,8 @@ routes nav:
     nav-inline "/safe-areas/nav-inline"
     nav-large "/safe-areas/nav-large":
       nav-large-pushed "/safe-areas/nav-large/inline"
+    nav-page "/safe-areas/nav-page":
+      nav-page-pushed "/safe-areas/nav-page/inline"
     nav-search "/safe-areas/nav-search"
     nav-toolbar "/safe-areas/nav-toolbar"
     strip "/safe-areas/strip"
@@ -43,7 +45,7 @@ routes nav:
       page-cover "/safe-areas/sheet-page/sheet" modal sizing="page" detents="large"
     sheet-detents "/safe-areas/sheet-detents":
       custom-cover "/safe-areas/sheet-detents/sheet" modal detents="300 large" undimmed="300" edgeAttached=true scrollExpands=false widthFollowsPreferredContentSize=true
-      medium-cover "/safe-areas/sheet-detents/medium" modal detents="medium large" edgeAttached=true
+      medium-cover "/safe-areas/sheet-detents/medium" modal detents="medium large" -exact-sheet-placement="trailing" edgeAttached=true
     sheet-fitted "/safe-areas/sheet-fitted":
       fitted-cover "/safe-areas/sheet-fitted/sheet" modal detents="fit-content"
     sheet-form "/safe-areas/sheet-form":
@@ -337,6 +339,10 @@ component DuoLab:
     nav = push(nav, path("nav-inline"))
   action openLarge:
     nav = push(nav, path("nav-large"))
+  action openPage:
+    nav = push(nav, path("nav-page"))
+  action pushPageDetail:
+    nav = push(nav, path("nav-page-pushed"))
   action pushInline:
     nav = push(nav, path("nav-large-pushed"))
   action openStrip:
@@ -643,7 +649,9 @@ component DuoLab:
                 InlineTitle(routeKey=`${entry.id}`)
               if entry.name == "nav-large":
                 LargeTitle(routeKey=`${entry.id}`, next=pushInline)
-              if entry.name == "nav-large-pushed":
+              if entry.name == "nav-page":
+                HostedPage(routeKey=`${entry.id}`, next=pushPageDetail)
+              if entry.name == "nav-large-pushed" || entry.name == "nav-page-pushed":
                 PushedTitle(routeKey=`${entry.id}`)
               if entry.name == "strip":
                 Strip(routeKey=`${entry.id}`)
@@ -781,6 +789,7 @@ component DuoLab:
                         button "Scroll Policies" press=openScrollPolicies buttonStyle="bordered" testId="open-scroll-policies"
                         button "Inline title" press=openInline buttonStyle="bordered" testId="open-nav-inline"
                         button "Large title" press=openLarge buttonStyle="bordered" testId="open-nav-large"
+                        button "Hosted page" press=openPage buttonStyle="bordered" testId="open-nav-page"
                         button "Strip" press=openStrip buttonStyle="bordered" testId="open-strip"
                         button "Carousel" press=openCarousel buttonStyle="bordered" testId="open-carousel"
                         button "Camera" press=openCamera buttonStyle="bordered" testId="open-camera"
@@ -962,6 +971,24 @@ component Detail:
                 text paragraph font-size=16 line-height="24px"
 
 type SearchViewport = { keyboardHeight: number }
+
+component HostedPage:
+  props:
+    routeKey: string
+    next: action
+  derive document = [
+    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">`,
+    `<style>html {color-scheme: light dark; font: 18px system-ui} body {margin: 16px}</style>`,
+    `<p>Scroll down, tap Next, then go back. The same row should stay in place.</p>`,
+    range(60).map(i => `<p>Row ${i + 1}</p>`).join(""),
+    `</html>`
+  ].join("")
+  view:
+    column navigationKey=routeKey position="absolute" inset=0:
+      header:
+        text "Hosted page" role="heading" aria-level=1
+        button "Next" press=next
+      guide-page(page=document, flex=1, min-height=0, testId="nav-page")
 
 component ScrollOwner:
   props:

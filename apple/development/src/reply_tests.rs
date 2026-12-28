@@ -164,6 +164,35 @@ fn stale_observation(generation: u32) -> Event {
 }
 
 #[test]
+fn seeded_action_needs_its_own_input_even_when_uikit_reports_success() {
+    let (mut session, mut resident) = (boot(), Resident::default());
+    let (_, generation) = show(&mut session);
+    let advance = Listener::node(&mut session, "advance".into())
+        .unwrap()
+        .unwrap();
+    let record = Record::Action {
+        test_id: "message".into(),
+        name: "Next".into(),
+    };
+    let events = [
+        Event::Press { node: advance },
+        stale_observation(generation),
+    ];
+    let (verdict, _) = answer_with(&mut resident, &mut session, record.clone(), events);
+    assert_eq!(verdict, Verdict::Accepted);
+
+    // A handler that returns true without posting input must not reuse the last press.
+    let action = resident.begin(&mut session, &serde_json::to_vec(&record).unwrap());
+    assert_eq!(action["action"], "Next");
+    assert_eq!(action["reads"], Value::Null);
+    let error = resident
+        .listener
+        .act(&mut session, Value::Null, true)
+        .unwrap_err();
+    assert!(error.contains("did not deliver"), "{error}");
+}
+
+#[test]
 fn a_press_answers_with_its_own_turn() {
     use Verdict::{Accepted, CommitRefused, Dropped};
     let (mut session, mut resident) = (boot(), Resident::default());
@@ -1163,4 +1192,37 @@ component App:
         assert_eq!(plan_flags(&plan), expected, "{name}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn interactive_save_replaces_only_presentation_on_the_open_session() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("replies.contract");
+    let compiled = Compiled::new(&path).unwrap();
+    let mut plan = compiled.plan().clone();
+    let raw = exact_apple_images::resident_image_session(SESSION, || {
+        exact_apple_session::core_engine(
+            &plan.encode(),
+            SESSION,
+            Box::new(Measure),
+            DEFAULT_VIEWPORT,
+        )
+    })
+    .unwrap();
+    let _owner = ImageOwner(raw);
+    let session = unsafe { &mut *raw.cast::<Session>() };
+    show(session);
+    shown(session, "Waiting");
+    let mut edit = |from: &str, to: &str| {
+        let index = (0..plan.strings.len())
+            .find(|i| &plan.strings[*i] == from)
+            .unwrap();
+        plan.strings.set(index, to);
+        plan.encode()
+    };
+    let saved = edit("Waiting", "Loading");
+    let apply = |bytes: &[u8]| unsafe { exact_host_edit(raw, bytes.as_ptr(), bytes.len()) };
+    assert!(apply(&saved));
+    shown(unsafe { &mut *raw.cast::<Session>() }, "Loading");
+    assert!(!apply(&edit("advance", "renamed")));
+    shown(unsafe { &mut *raw.cast::<Session>() }, "Loading");
 }

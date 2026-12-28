@@ -8,7 +8,8 @@ import { test } from 'bun:test';
 import { pageSeams } from '../pages.mjs';
 import { page as kept } from '../store.mjs';
 import { session } from './away-harness.mjs';
-import { compile, deferred, turns } from './lifecycle-cases.mjs';
+import { compile, deferred, gameWorker, turns } from './lifecycle-cases.mjs';
+import { webGpuDeviceDescriptor } from '../../../gpu/ring/ring.mjs';
 
 const sources = { host: await readFile('game/web/host.mjs', 'utf8'), sound: await readFile('game/web/sound.mjs', 'utf8') };
 const flags = { LOOKS: false, FRAME_RATE: false, SOUND: false, ASSETS: false, MARKS: false, BRIDGE: false, EMBED: false, GAMEPAD: false, OS_TEXT: false };
@@ -277,4 +278,35 @@ const seeds = [
 for (const [name, kase, file, from, to] of seeds) test(`lifecycle seed ${name} is refused`, async () => {
   assert.equal(sources[file].split(from).length, 2, `seed source missing: ${name}`);
   await assert.rejects(cases[kase]({ ...sources, [file]: sources[file].replace(from, to) }), assert.AssertionError);
+});
+
+test('the worker requests the optional GPU features its build can use and its adapter offers', async () => {
+  const [worker, refusalSource] = await Promise.all(['worker', 'refusal'].map(name => readFile(`game/web/${name}.mjs`, 'utf8')));
+  const always = ['texture-compression-astc', 'texture-compression-bc', 'indirect-first-instance'];
+  const request = async (source, offered, env, isFallbackAdapter = false) => {
+    const asked = [];
+    const adapter = { info: { isFallbackAdapter }, features: new Set(offered), requestDevice: async desc => { asked.push(desc?.requiredFeatures ?? []); return w.raw; } };
+    const w = gameWorker(source, { refusalSource, adapter: { promise: Promise.resolve(adapter) }, env: { webGpuDeviceDescriptor, ...env } });
+    w.send('start', { canvas: {}, facts: { width: 100, height: 100, ratio: 1 }, options: { allowFallback: isFallbackAdapter } });
+    await turns();
+    assert.equal(asked.length, 1);
+    return asked[0].toSorted();
+  };
+  const check = async source => {
+    for (const computeCommands of [false, true]) for (const gpuTimestamps of [false, true]) for (const fallback of [false, true]) {
+      const usable = [...always, ...(computeCommands ? ['texture-formats-tier1'] : []), ...(gpuTimestamps ? ['timestamp-query'] : [])].sort();
+      const all = [...always, 'texture-formats-tier1', 'timestamp-query', 'shader-f16'], flags = { computeCommands, gpuTimestamps };
+      assert.deepEqual(await request(source, all, flags, fallback), usable);
+      for (const missing of usable) assert.deepEqual(await request(source, all.filter(name => name !== missing), flags, fallback), usable.filter(name => name !== missing));
+    }
+  };
+  await check(worker);
+  for (const [from, to] of [
+    ["computeCommands ? ['texture-formats-tier1'] : []", '[]'],
+    ["computeCommands ? ['texture-formats-tier1'] : []", "['texture-formats-tier1']"],
+    ['webGpuDeviceDescriptor(adapter, [', '((_, requiredFeatures) => ({ requiredFeatures }))(adapter, ['],
+  ]) {
+    assert.equal(worker.split(from).length, 2, from);
+    await assert.rejects(check(worker.replace(from, to)), assert.AssertionError);
+  }
 });

@@ -13,15 +13,7 @@ pub(in super::super) fn controller_child(scene: &exact_scene::Snapshot, node: u3
         && scene.parent(node).is_some_and(|id| {
             scene
                 .row::<exact_scene::NativeViewData>(id)
-                .is_some_and(|(_, p)| p.starts_with("arranged-panes\0"))
-                && scene.item(id).is_some_and(|item| {
-                    item.children.len() == 2
-                        && item.children.iter().all(|&c| {
-                            scene
-                                .item(c)
-                                .is_some_and(|r| r.node.kind == exact_scene::Kind::Scroll as u32)
-                        })
-                })
+                .is_some_and(|(_, payload)| payload.starts_with("arranged-panes\0"))
         });
     arranged
         || scene
@@ -32,10 +24,13 @@ pub(in super::super) fn controller_child(scene: &exact_scene::Snapshot, node: u3
 
 /// Read `<native-view>` module tag and serialized props JSON packed as `"{tag}\0{props_json}"` (`LLP 1024`).
 #[cfg(exact_native)]
-pub(in super::super) fn native_view_payload(
+pub(in super::super) fn native_view_payload<const SELECT: u32>(
+    sites: &crate::publication::Sites<SELECT>,
+    core: &exact_core::CoreSession,
     kind: exact_scene::Kind,
-    properties: &Properties,
+    row: &TextNode,
 ) -> Option<String> {
+    let properties = &row.properties;
     if kind != exact_scene::Kind::NativeView {
         if !ARRANGEMENTS || kind != exact_scene::Kind::Box {
             return None;
@@ -49,9 +44,27 @@ pub(in super::super) fn native_view_payload(
         if *hatch != "arranged-panes" {
             return None;
         }
+        // An image can project as a box when the product omits image support.
+        // Decide from the authored types before passing the pair to UIKit.
+        let children = core.reader().child_order(row.id);
+        if children.len() != 2 {
+            return None;
+        }
+        let pane = |index| {
+            let (kind, site) = sites.site(core, children.get(index)?)?;
+            match kind {
+                exact_scene::Kind::Scroll => Some(kind),
+                exact_scene::Kind::Box if site.node_type == NodeType::View as u8 => Some(kind),
+                _ => None,
+            }
+        };
+        pane(0)?;
+        let second = pane(1)?;
         let panes = |dataset: &str| {
-            exact_core_plan::presentation::uses_native_panes(dataset)
-                .then(|| format!("arranged-panes\0{dataset}"))
+            (exact_core_plan::presentation::uses_native_panes(dataset)
+                && (second == exact_scene::Kind::Scroll
+                    || !exact_core_plan::presentation::fits_secondary_pane(dataset)))
+            .then(|| format!("arranged-panes\0{dataset}"))
         };
         return data.map_or_else(|| panes("{}"), |data| data.with_str(panes));
     }
@@ -221,8 +234,52 @@ pub(in super::super) fn publish_poster(
         exact_scene::ImageSource::new(node, u32::from(!remote)),
         source,
     );
-    if let Some(style) = exact_scene::ImageStyle::for_image(node, fit, 0, None, 0, 0, &[]) {
+    if let Some(style) =
+        exact_scene::ImageStyle::for_image(node, fit, 0, None, 0, Default::default())
+    {
         crate::publication::side(sides, style);
+    }
+    Ok(())
+}
+
+/// The rows of the scroll and image attributes that a phone's product selects by its plan.
+#[cfg(any(
+    exact_scroll_zoom,
+    exact_image_fade,
+    not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+))]
+pub(in super::super) fn publish_optional(
+    sides: &mut exact_scene::Sides,
+    node: u32,
+    kind: exact_scene::Kind,
+    set: &dyn Set,
+) -> Result<(), exact_core::CoreFault> {
+    use crate::publication::{insert, side};
+    #[cfg(any(
+        exact_scroll_zoom,
+        not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+    ))]
+    if let Some(max) =
+        super::number(set, PropId::MaxZoom).filter(|_| kind == exact_scene::Kind::Scroll)
+    {
+        side(
+            sides,
+            exact_scene::ScrollZoom::new(node, max.max(1.) as f32),
+        );
+    }
+    #[cfg(any(
+        exact_image_fade,
+        not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+    ))]
+    {
+        let fade = super::number(set, PropId::FadeDuration).map_or(0., |ms| ms.max(0.) as f32);
+        let source = column_text(set, PropId::ImagePlaceholder)
+            .map(|text| text.try_string())
+            .transpose()?
+            .unwrap_or_default();
+        if fade > 0. || !source.is_empty() {
+            insert(sides, exact_scene::ImageStandIn::new(node, fade), source);
+        }
     }
     Ok(())
 }

@@ -158,6 +158,7 @@ fn seeded_two_requests_from_one_commit_reuse_only_the_matched_destination() {
         url: "/note/2".into(),
         target_id: Some("notes".into()),
         reuse,
+        placement: Default::default(),
         issued_epoch: 0,
     };
     let owns = |url: &str, target: &str| target == "notes" && url.starts_with("/note/");

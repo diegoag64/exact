@@ -216,6 +216,8 @@ fn control_edits_supply_the_input_event() {
       select value=size change=fit aria-label="Size":
         option "Small" value="s"
         option "Large" value="l"
+      input type="radio" name="size" value="s" checked=(size == "s") input=fit aria-label="Small"
+      input type="radio" name="size" checked=(size == "on") change=fit aria-label="Default"
       text log
 "#,
     )
@@ -225,7 +227,7 @@ fn control_edits_supply_the_input_event() {
     let mut scene = Snapshot::default();
     present(&mut engine, &mut scene);
     let ids = &scene.item(scene.tables().roots[0]).unwrap().children;
-    let &[done, news, level, size, log] = ids.as_slice() else {
+    let &[done, news, level, size, small, default, log] = ids.as_slice() else {
         panic!("unexpected controls projection")
     };
     let slide = ControlEdit::Adjust {
@@ -246,6 +248,12 @@ fn control_edits_supply_the_input_event() {
     assert!(engine.choose(size, &large).unwrap());
     present(&mut engine, &mut scene);
     assert_eq!(scene.row::<Text>(log).unwrap().1, "l off none");
+    for (node, expected) in [(small, "s on none"), (default, "on on none")] {
+        assert!(engine.edit_control(node, ControlEdit::Toggle).unwrap());
+        present(&mut engine, &mut scene);
+        assert_eq!(scene.row::<Text>(log).unwrap().1, expected);
+        assert!(!engine.edit_control(node, ControlEdit::Toggle).unwrap());
+    }
 }
 
 #[test]

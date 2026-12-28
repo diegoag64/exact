@@ -77,7 +77,7 @@
   {"id": "default:exact-builtins-parity", "check": "cargo test -p exact-builtins-parity", "package": "exact-builtins-parity"},
   {"id": "default:exact-collection-door", "check": "cargo test -p exact-collection-door", "package": "exact-collection-door"},
   {"id": "default:exact-data-actor-api", "check": "cargo test -p exact-data-actor-api", "package": "exact-data-actor-api"},
-  {"id": "default:exact-delivery", "check": "cargo test -p exact-delivery", "package": "exact-delivery"},
+  {"id": "default:exact-delivery", "check": "cargo test -p exact-delivery --features refusals", "package": "exact-delivery"},
   {"id": "default:exact-engine-origin", "check": "cargo test -p exact-engine-origin", "package": "exact-engine-origin"},
   {"id": "default:exact-engine-origin-development", "check": "cargo test -p exact-engine-origin-development", "package": "exact-engine-origin-development"},
   {"id": "default:exact-js-admit", "check": "cargo test -p exact-js-admit", "package": "exact-js-admit"},

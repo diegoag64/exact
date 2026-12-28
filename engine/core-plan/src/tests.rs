@@ -744,9 +744,9 @@ component App:
         }
         if host != AdmissionHost::UIKit {
             for key in ["style.filter", "style.text_shadow", "style.scroll_behavior"] {
-                // The Android canvas blurs images.
-                if host == AdmissionHost::AndroidCanvas && key == "style.filter" {
-                    assert!(matches!(lookup(key), Some(Lower::Paint(_))));
+                // The Android canvas blurs images and shades the text of a label.
+                if host == AdmissionHost::AndroidCanvas && key != "style.scroll_behavior" {
+                    assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
                     continue;
                 }
                 assert!(expected.remove(key), "{key}");
@@ -760,8 +760,8 @@ component App:
                     "style.timeline_scope",
                     "style.drag_timeline",
                 ];
-                // The Android canvas follows a drag but no scroller.
-                let drags = host != AdmissionHost::AndroidCanvas;
+                // The Android canvas and the GTK window follow a drag but no scroller.
+                let drags = !matches!(host, AdmissionHost::AndroidCanvas | AdmissionHost::Gtk);
                 for key in (scrolls.iter()).chain(follows.iter().filter(|_| drags)) {
                     let key = *key;
                     assert!(expected.remove(key), "{key}");
@@ -788,23 +788,33 @@ component App:
         ) {
             assert!(expected.remove("style.caret_color"));
         }
-        if matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas) {
-            assert!(expected.insert("prop.decorations".into()));
-        }
         if host == AdmissionHost::AndroidCanvas {
-            assert!(expected.insert("prop.textAxis".into()));
+            assert!(expected.insert("prop.screencapture".into()));
+            assert!(expected.insert("prop.screenbrightness".into()));
         }
         if apple || host == AdmissionHost::AndroidCanvas {
+            assert!(expected.insert("prop.textAxis".into()));
+            assert!(expected.insert("prop.decorations".into()));
             assert!(expected.insert("prop.atomFaces".into()));
             assert!(expected.insert("table.sounds".into()));
         }
+        assert_eq!(lookup("style.text_decoration_color").is_some(), !apple);
+        assert!(!apple || expected.remove("style.text_decoration_color"));
+        assert_eq!(lookup("style.max_text_size").is_some(), apple);
+        assert!(apple || expected.remove("style.max_text_size"));
         for key in [
+            "style.content_transition",
             "style.font_variant_caps",
             "style.symbol_variant",
+            "style.symbol_effect",
+            "style.symbol_value",
             "style.allows_tightening",
         ] {
             assert_eq!(lookup(key).is_some(), apple, "{key}");
             assert!(apple || expected.remove(key), "{key}");
+        }
+        if host == AdmissionHost::UIKit && crate::support::KEYBOARD_CONTEXT {
+            assert!(expected.insert("prop.keyboardContext".into()));
         }
         if host == AdmissionHost::UIKit && crate::support::KEYBOARD_ACCESSORY {
             assert!(expected.insert("prop.keyboardAccessory".into()));
@@ -812,9 +822,14 @@ component App:
         if apple && crate::support::WRITING_SUGGESTIONS {
             assert!(expected.insert("prop.writingSuggestions".into()));
         }
-        for key in ["stdlib.rangeFrame", "stdlib.scrollMetrics"] {
+        for key in ["stdlib.rangeFrame", "stdlib.scrollMetrics"]
+            .into_iter()
+            .chain(crate::support::POINT_KEYS)
+        {
             expected.remove(key);
-            let reads = apple || host == AdmissionHost::Gtk && key == "stdlib.rangeFrame";
+            let reads = apple && !crate::support::POINT_KEYS.contains(&key)
+                || host == AdmissionHost::Gtk
+                || host == AdmissionHost::AndroidCanvas && key != "stdlib.rangeFrame";
             assert_eq!(lookup(key).is_some(), reads, "{key}");
             if reads {
                 expected.insert(key.into());
@@ -854,8 +869,10 @@ component App:
             }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
-        if !matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit) {
-            assert!(expected.insert("table.dials".into()));
+        assert!(expected.insert("table.restoration_state".into()));
+        assert!(expected.insert("table.dials".into()));
+        if host == AdmissionHost::AndroidCanvas {
+            assert!(expected.insert("table.surface_colors".into()));
         }
         if host == AdmissionHost::Portable {
             for edge in ["top", "right", "bottom", "left"] {
@@ -954,10 +971,7 @@ fn image_errors_require_a_provider_and_an_image_target() {
         let refused = inspect(&file).missing;
         assert_eq!(
             refused.contains_key("handlers.file-error"),
-            !matches!(
-                host,
-                AdmissionHost::Gtk | AdmissionHost::AppKit | AdmissionHost::UIKit
-            )
+            host == AdmissionHost::Portable
         );
         assert!(!refused.contains_key("handlers.error-target"));
         let draws = host != AdmissionHost::Portable;
@@ -1174,6 +1188,27 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
         }
     }
     check_screen_column(crate::vocab::PropId::Wakelock, support::WAKE_ROWS);
+}
+
+#[test]
+fn only_android_answers_what_an_element_asks_of_the_window() {
+    for (request, key) in [
+        ("screencapture=\"none\"", "prop.screencapture"),
+        ("screenbrightness=1", "prop.screenbrightness"),
+    ] {
+        let source = format!("component App\n  view\n    column {request}\n      text \"a\"\n");
+        let plan = contract::compile(&source).unwrap();
+        assert!(window_requests_required(&plan));
+        for (name, host) in SCREEN_HOSTS {
+            let missing = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap().missing;
+            let admitted = support::WINDOW_REQUESTS && host == AdmissionHost::AndroidCanvas;
+            assert_eq!(!missing.contains_key(key), admitted, "{name} {key}");
+        }
+    }
+    check_screen_column(
+        crate::vocab::PropId::Screencapture,
+        support::WINDOW_REQUESTS,
+    );
 }
 
 const SCREEN_HOSTS: [(&str, AdmissionHost); 5] = [

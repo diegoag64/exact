@@ -346,6 +346,7 @@ pub fn sites(
             let state = match l.held() {
                 1 => "hover",
                 2 => "focus-visible",
+                _ if l.follows_controls() => "has(:active)",
                 _ => "active",
             };
             (l.node.0 as usize, l.bindings, Some(state))

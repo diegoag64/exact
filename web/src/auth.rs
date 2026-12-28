@@ -117,11 +117,12 @@ pub(crate) fn refusal(
         return Some("account sign-in cannot keep answers across launches. Remove `keep`".into());
     }
     if plan.router.is_some() && crate::web_persist::has_persisted_slots(plan) {
-        let mut why = String::from(
-            "routed account sign-in cannot share state between logins. Remove `persist`",
-        );
         // An app's own states come before its dials.
         let first = plan.slots.iter().find(|s| s.persist);
+        let restored = first.is_some_and(|s| census.restored.contains(plan.str(s.name)));
+        let word = choose(restored, "restore", "persist");
+        let mut why =
+            format!("routed account sign-in cannot share state between logins. Remove `{word}`");
         let dial = first.and_then(|s| plan.str(s.name).strip_prefix(DIAL_SLOT));
         if let Some(dial) = dial {
             why += &format!(" from the line of the dial `{dial}` in the design");
@@ -202,13 +203,14 @@ pub(crate) fn runtime(
         |name| sources::fetch_index(plan, name).map_or_else(|| "-1".into(), |i| i.to_string());
     let mut script = account_script(!plan.resource_pages.is_empty())?;
     let settings = crate::web_persist::has_persisted_slots(plan);
-    let host = plan.facts.modules.account_sources;
+    let host = plan.facts.modules.app_sources;
     let handlers = !plan.mutation_failures.is_empty();
     for (feature, enabled) in [
         ("public", web.pkce.is_some()),
         ("esm", crate::app_data::esm::enabled(plan)),
         ("settings", settings),
         ("source-host", host),
+        ("module-login", plan.facts.modules.account_sources),
         ("partition", settings || host),
         ("development", plan.facts.development),
         ("views", views),

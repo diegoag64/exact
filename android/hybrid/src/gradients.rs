@@ -1,37 +1,11 @@
 //! Resolve the scene's light and dark ramps before sending them to the canvas.
 
-use crate::delta::{rgba_to_argb, MASK_ALL, MASK_PAINT};
-use exact_scene::{GradientRamp, LinearGradient, Revision, Table};
+use crate::delta::{MASK_ALL, MASK_PAINT};
+use crate::gradient_layers::{encode, layers};
+use exact_scene::{LinearGradient, Revision, Table};
 use std::collections::BTreeMap;
 
 const GRADIENT_TAIL_MAGIC: u32 = 0x4558_4752;
-/// Bits beside the count of a layer's stops, at most 16.
-const RADIAL: u8 = 0x80;
-const MORE: u8 = 0x40;
-
-/// One layer: whether it is radial, its start and end, and its light and dark ramps.
-type Layer<'a> = (bool, [f32; 4], [&'a GradientRamp; 2]);
-
-/// The layers of a background, the bottom one first.
-fn layers(row: &LinearGradient) -> impl Iterator<Item = Layer<'_>> {
-    let bottom = (
-        [row.start_x, row.start_y, row.end_x, row.end_y],
-        [&row.light, &row.dark],
-    );
-    #[cfg(exact_background_layers)]
-    let radial = row.radial;
-    #[cfg(exact_background_layers)]
-    let above = row.above[..row.above_count as usize].iter().map(|l| {
-        let line = [l.start_x, l.start_y, l.end_x, l.end_y];
-        (line, [&l.light, &l.dark])
-    });
-    #[cfg(not(exact_background_layers))]
-    let (radial, above) = (0u32, None);
-    std::iter::once(bottom)
-        .chain(above)
-        .enumerate()
-        .map(move |(i, (line, ramps))| (radial >> i & 1 != 0, line, ramps))
-}
 
 impl crate::Session {
     pub(crate) fn encode_gradient_tail(
@@ -101,25 +75,7 @@ impl crate::Session {
         buf.extend_from_slice(&(upserts.len() as u32).to_le_bytes());
         for (id, (row, dark)) in upserts {
             buf.extend_from_slice(&id.to_le_bytes());
-            let mut rest = layers(row).peekable();
-            while let Some((radial, line, ramps)) = rest.next() {
-                for v in line {
-                    buf.extend_from_slice(&v.to_le_bytes());
-                }
-                let ramp = ramps[usize::from(dark)];
-                let mut head = ramp.count as u8;
-                if radial {
-                    head |= RADIAL;
-                }
-                if rest.peek().is_some() {
-                    head |= MORE;
-                }
-                buf.push(head);
-                for stop in &ramp.stops[..ramp.count as usize] {
-                    buf.extend_from_slice(&stop.at.to_le_bytes());
-                    buf.extend_from_slice(&rgba_to_argb(stop.rgba).to_le_bytes());
-                }
-            }
+            encode(buf, row, dark);
         }
     }
 }

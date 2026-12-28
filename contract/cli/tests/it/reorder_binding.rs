@@ -394,3 +394,41 @@ fn a_drop_takes_only_keys_that_are_strings() {
     let bare = contract::compile(&group_list("item: number, before: string?")).unwrap_err();
     assert!(bare.message.contains("string"), "{bare}");
 }
+
+#[test]
+fn only_mac_grips_can_offer_copy_move() {
+    let source = r#"component App:
+  state result = ""
+  state steps = ["a", "b"]
+  action drop(key: string, before: string?, e: ReorderEvent):
+    result = e.dropEffect
+  view:
+    list id="steps" virtualized=true height=200 reorderdrop=drop:
+      for key in steps key=key:
+        box reorderFor="steps" touch-action="none" dataTransfer=DataTransfer(effectAllowed="copyMove") width=40 height=40
+"#;
+    let path = std::path::Path::new("app.contract");
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, source);
+    let plan = contract::compile(source).unwrap();
+    for host in ["macos", "ios", "android", "web", "linux", "windows"] {
+        let checked = session.check_target(path, Some(host), &mut Default::default());
+        let saved = contract::check_plan_target(&plan, host, None, path);
+        for errors in [checked.err(), saved.err()] {
+            if host == "macos" {
+                assert!(errors.is_none(), "{errors:?}");
+            } else {
+                assert!(
+                    errors
+                        .unwrap()
+                        .iter()
+                        .any(|e| e.message.contains("copyMove") && e.message.contains("remove")),
+                    "{host}"
+                );
+            }
+        }
+    }
+    for wrong in ["copy", "move", "copyMove\", text=\"x"] {
+        assert!(contract::compile(&source.replace("copyMove", wrong)).is_err());
+    }
+}

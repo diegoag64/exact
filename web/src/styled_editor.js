@@ -1,11 +1,11 @@
-// The reader supplies the styles. Preserve source whitespace between runs,
+/*read{*/// The reader supplies the styles. Preserve source whitespace between runs,
 // with only the source engine's hidden and replaced ranges elided.
 function editorRuns(field){
   const source=field.value,plain=()=>[[0,source.length,source,'']];
   field._pairs=[];field._lines=field._indents=null;
   if(!source)return [];
   if(!liveReader/*atoms{*/?.parse||field._atoms?.plain/*}else{*//*}atoms*/)return plain();
-  const value=readerPart(source,65536),rows=value!==undefined&&liveMarkdown(value,'editor',3);
+  const value=readerPart(source),rows=value!==undefined&&liveMarkdown(value,'editor',3);
   if(!rows)return plain();
   const [syntax,pairs,content]=editorFacts({value},'projection');
   const pieces=[
@@ -71,11 +71,11 @@ function editorLines(source,paragraphs,content,limit,hidden){
   blank(source.length+1);
   return lines;
 }
-// One source value and a pair of UTF-16 offsets outlive each DOM projection.
+/*}else{*//*}read*/// One source value and a pair of UTF-16 offsets outlive each DOM projection.
 function styledEditor(){
   const n=document.createElement('div');
   n.setAttribute('contenteditable','plaintext-only');
-  if(n.contentEditable!=='plaintext-only'||!globalThis.WebAssembly)return document.createElement('textarea');
+  if(n.contentEditable!=='plaintext-only'/*read{*/||!globalThis.WebAssembly/*}else{*//*}read*/)return document.createElement('textarea');
   n.setAttribute('role','textbox');n.setAttribute('aria-multiline','true');
   let value='',runs=[],start=0,end=0,back=false,last,focused,identity,composing,before,typing,queued=false;
   // The lines that `n` shows, or null when its children are something else, and the elements of
@@ -97,7 +97,10 @@ function styledEditor(){
   function range(a,b){
     const r=document.createRange();
     function point(offset){
-      for(const [i,j,text,,node] of runs){
+/*fonts{*/      // Many ranges can stand in a long text.
+      let first=0;
+      for(let to=runs.length;first<to;){const at=first+to>>1;if(runs[at][1]<offset)first=at+1;else to=at}
+/*}else{*//*}fonts*/      for(const [i,j,text,,node] of runs/*fonts{*/.slice(first)/*}else{*//*}fonts*/){
         if(n._lines&&offset===j&&text.endsWith('\n'))continue;
         if(offset<=j&&node.hidden)return [node.parentNode,0];
         // The gap after a marker belongs before the caret.
@@ -184,7 +187,7 @@ function styledEditor(){
     }
   }
 /*}else{*//*}atoms*/  function draw(){
-    runs=/*atoms{*/n._atoms?tokenRuns(n):/*}else{*//*}atoms*/editorRuns(n);/*atoms{*/
+    runs=/*fonts{*/n.hasAttribute('data-exact-fonts')?decoratedRuns(n):/*}else{*//*}fonts*//*atoms{*/n._atoms?tokenRuns(n):/*}else{*//*}atoms*//*read{*/editorRuns(n);/*}else{*/[];/*}read*//*atoms{*/
     if(n._atoms)normalizeTokens();/*}else{*//*}atoms*/
     noteEdits(edits.takeRecords());
     if(n._lines)drawLines();
@@ -265,17 +268,30 @@ function styledEditor(){
     return block;
   }
   function input(type,data=null){
-    n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:type,data/*task{*/,isComposing:!!composing/*}else{*//*}task*/}));
+    n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:type,data/*task{*/,isComposing:!!composing/*}else{*//*}task*/}));/*fonts{*/
+    reveal();/*}else{*//*}fonts*/
   }
-  // A saved draft may already exceed the limit. Let each edit shorten it.
+/*fonts{*/  // A browser scrolls the field to the caret only for an edit of its own.
+  function reveal(){
+    if(!n._lines||document.activeElement!==n)return;
+    const at=back?start:end,caret=range(at,at),{startContainer:node}=caret,box=n.getBoundingClientRect();
+    // A line without text gives its caret no rectangle.
+    const rect=caret.getClientRects()[0]??(node.closest?node:node.parentNode).getBoundingClientRect();
+    for(const [from,to,edge,size,scroll] of [['top','bottom','clientTop','clientHeight','scrollTop'],['left','right','clientLeft','clientWidth','scrollLeft']]){
+      const first=box[from]+n[edge],last=first+n[size];
+      if(rect[from]<first)n[scroll]-=first-rect[from];
+      else if(rect[to]>last&&rect[to]-rect[from]<n[size])n[scroll]+=rect[to]-last;
+    }
+  }
+/*}else{*//*}fonts*/  // A saved draft may already exceed the limit. Let each edit shorten it.
   function overLimit(text){
     const max=n.maxLength;
     return max>=0&&text.length>max&&text.length>=value.length;
   }
   function write(text,a,b,type,data,prior=snapshot()/*task{*/,box/*}else{*//*}task*/){
-    if(closed()||overLimit(text))return false;
-    const now=performance.now(),simple=type==='insertText'&&data?.length===1&&prior[1]===prior[2];
-    if(!simple||!typing||typing.pos!==prior[1]||now-typing.at>1000){
+    if(closed()||/*fonts{*/type&&/*}else{*//*}fonts*/overLimit(text))return false;
+    const now=performance.now(),simple=type==='insertText'&&data?.length===1;
+    if(!simple||!typing||prior[1]!==prior[2]||typing.pos!==prior[1]||now-typing.at>1000){
       undo.push(prior);
       let size=undo.reduce((sum,[s])=>sum+s.length,0);
       while(undo.length>1&&(undo.length>100||size>524288))size-=undo.shift()[0].length;
@@ -403,7 +419,13 @@ function styledEditor(){
       n.ariaReadOnly=String(n.readOnly);n.ariaDisabled=String(n.disabled);
     },
     refresh(){if(!composing){read();draw()}},
-/*press{*/    get composing(){return !!composing},
+/*fonts{*/    // Draw the letters that the decorations give the text now. True while a composition owns them.
+    follow(){
+      if(composing)return true;
+      const next=decoratedRuns(n);
+      if(next.length!==runs.length||next.some(([,j,,css],k)=>j!==runs[k][1]||css!==runs[k][3])){read();draw()}
+    },
+/*}else{*//*}fonts*//*press{*/    get composing(){return !!composing},
 /*}else{*//*}press*//*upgrade{*/    rewrite(text,a,b){
       typing=before=null;
       value=text;start=a;end=b;
@@ -434,7 +456,13 @@ function styledEditor(){
     disabled:{get:()=>n.hasAttribute('disabled')}
   });
   n.createValueRange=range;
-  n.setSelectionRange=(a,b,dir)=>{
+/*fonts{*/  // The limit is for the person, as in a `textarea`.
+  n.setRangeText=(text,...rest)=>{
+    const next=document.createElement('textarea');
+    read();next.value=value;next.setSelectionRange(start,end);next.setRangeText(text,...rest);
+    write(next.value,next.selectionStart,next.selectionEnd);
+  };
+/*}else{*//*}fonts*/  n.setSelectionRange=(a,b,dir)=>{
     end=Math.max(0,Math.min(b,value.length));start=Math.max(0,Math.min(a,end));back=dir==='backward';
 /*atoms{*/    if(n._atoms)normalizeTokens();
 /*}else{*//*}atoms*/    restore();notify();
@@ -452,15 +480,15 @@ function styledEditor(){
     if(k==='a'){e.preventDefault();n.select()}
     if(k==='z'||k==='y'){e.preventDefault();/*beforeinput{*/propose(k==='z'&&!e.shiftKey?'historyUndo':'historyRedo')/*}else{*/history(k==='z'&&!e.shiftKey)/*}beforeinput*/}
   });
-/*atoms{*/  for(const type of ['copy','cut'])n.addEventListener(type,e=>{
-    if(!n._atoms||e.defaultPrevented||!e.clipboardData||composing)return;
+/*copy{*/  for(const type of ['copy','cut'])n.addEventListener(type,e=>{
+    if(!n._atoms/*fonts{*/&&!n.hasAttribute('data-exact-fonts')/*}else{*//*}fonts*/||e.defaultPrevented||!e.clipboardData||composing)return;
     read();
     if(start===end)return;
     e.preventDefault();
     e.clipboardData.setData('text/plain',value.slice(start,end));
     if(type==='cut'&&/*beforeinput{*/propose('deleteByCut')&&/*}else{*//*}beforeinput*/splice(start,end,'','deleteByCut'))input('deleteByCut');
   });
-/*}else{*//*}atoms*//*task{*/  let pressed,touch;
+/*}else{*//*}copy*//*task{*/  let pressed,touch;
   // In a focused field iOS moves the caret for a tap whatever becomes of its mousedown.
   n.addEventListener('touchstart',e=>{
     touch=document.activeElement===n&&e.cancelable&&!e.defaultPrevented&&!e.touches[1]&&boxAt(e.touches[0])&&e.touches[0];
@@ -512,7 +540,10 @@ function styledEditor(){
       n.focus({preventScroll:true});
       dropAt(to?offsetAt(to.startContainer,to.startOffset,true):start,text,prior);
       return;
-    }/*atoms{*/
+    }/*fonts{*/
+    if(n.hasAttribute('data-exact-fonts')&&(e.inputType==='insertParagraph'||e.inputType==='insertLineBreak')){
+      e.preventDefault();insert('\n',e.inputType);return;
+    }/*}else{*//*}fonts*//*atoms{*/
     if(n._atoms){
       if(n._atoms.plain&&(e.inputType==='insertParagraph'||e.inputType==='insertLineBreak')){
         e.preventDefault();insert('\n',e.inputType);return;

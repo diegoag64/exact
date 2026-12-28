@@ -77,7 +77,8 @@ fn non_ibc_boot_and_stub_isolation_contracts_hold() {
         !real.contains("UnsatisfiedLinkError"),
         "ExactIbexBoot must fail closed instead of falling back on UnsatisfiedLinkError (P13)"
     );
-    assert!(build_sh.contains("ExactIbexBootStub.kt"));
+    let sources = std::fs::read_to_string(root.join("host-sources.sh")).unwrap();
+    assert!(sources.contains("ExactIbexBootStub.kt"));
     assert!(build_sh.contains("ibex/ExactIbexBoot.kt"));
     assert!(build_sh.contains("Java_exact_android_IbexNative_*"));
     assert!(build_sh.contains("ibex-carrier"));
@@ -471,7 +472,168 @@ export function summarizeNote(query: string): { title: string; words: number } {
         }
     });
 
-    #[cfg(all(exact_native, exact_local_calls, feature = "app-modules"))]
+    #[cfg(all(exact_local_calls, feature = "app-modules"))]
+    #[cfg(exact_rust_sources)]
+    #[test]
+    fn a_local_call_reads_each_page_from_the_same_rust_worker() {
+        use exact_engine_api::Reply;
+        use exact_plan::Value;
+        let app = tempfile::tempdir().unwrap();
+        let root = app.path();
+        std::fs::create_dir_all(root.join("modules/counter")).unwrap();
+        std::fs::write(
+            root.join("app.json"),
+            r#"{"app":{"id":"example.reader","name":"Reader"},"packages":["local/counter"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("modules/counter/module.contract"),
+            "module:\n  read caption(label: string) -> string\n",
+        )
+        .unwrap();
+        let plan = contract::compile_path_source(
+            &root.join("app.contract"),
+            r#"use caption from "local/counter"
+component App:
+  state page = 1
+  action next:
+    page = page + 1
+  resource article = articles(page) as shape string
+  resource label = caption(label=article) when article != "" as shape string
+  view:
+    column:
+      text label
+      button "Next" press=next
+"#,
+        )
+        .unwrap()
+        .encode();
+        for id in 1..=2 {
+            let (notify, wakes) = std::sync::mpsc::channel();
+            let inputs = exact_android::BootInputs::default().with_linked_sources(
+                (&["articles"], |wake| {
+                    Box::new(exact_android::query_worker(wake, || {
+                        let mut count = 0;
+                        move |source, args| {
+                            count += 1;
+                            assert_eq!(source, "articles");
+                            assert_eq!(
+                                args,
+                                Value::list(vec![Value::Number(count as f64)]).to_bytes()
+                            );
+                            Reply::Called(Ok(Value::from(format!("read {count}")).to_bytes()))
+                        }
+                    }))
+                }),
+                std::sync::Arc::new(move || notify.send(std::thread::current().id()).unwrap()),
+            );
+            let mut session = Session::boot_with_inputs(
+                &plan,
+                id,
+                viewport(),
+                SafeAreaInsets::default(),
+                FixedMeasure,
+                inputs,
+            )
+            .unwrap();
+            session.take_and_acknowledge_delta();
+            for page in 1..=2 {
+                if page == 2 {
+                    let (button, generation) = button_id_and_gen(session.snapshot());
+                    assert!(session.press(
+                        session.snapshot().header.revision,
+                        button,
+                        generation,
+                        3
+                    ));
+                }
+                let worker = wakes
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                assert_ne!(worker, std::thread::current().id());
+                assert!(session.owner_wake(4));
+                let value = Value::from(format!("read {page}"));
+                let (ticket, _) = super::wire::local_call(
+                    &session.take_local_calls(),
+                    "local/counter",
+                    "caption",
+                    Value::list(vec![Value::record(vec![value.clone()])]),
+                );
+                assert!(session.complete_local_call(ticket, Some(value.to_bytes()), 5));
+                session.take_and_acknowledge_delta();
+                assert!(scene_texts(session.snapshot()).contains(&format!("read {page}")));
+            }
+        }
+    }
+
+    /// Android shows the children of a canvas whose drawer the app's crate exports.
+    #[cfg(exact_rust_sources)]
+    #[test]
+    fn a_canvas_shows_the_answers_of_the_crate_that_draws_it() {
+        use exact_engine_api::Reply;
+        use exact_plan::Value;
+        let plan = contract::compile(
+            r#"component App:
+  state page = 1
+  action next:
+    page = page + 1
+  resource article = articles(page) as shape string
+  view:
+    column:
+      canvas surface=mark(article) width=80 height=20:
+        text article
+      button "Next" press=next
+"#,
+        )
+        .unwrap()
+        .encode();
+        let (notify, wakes) = std::sync::mpsc::channel();
+        let inputs = exact_android::BootInputs::default().with_linked_sources(
+            (&["articles"], |wake| {
+                Box::new(exact_android::query_worker(wake, || {
+                    |source, args| {
+                        assert_eq!(source, "articles");
+                        let args = Value::from_bytes(args).unwrap();
+                        Reply::Called(Ok(Value::from(format!("read {args:?}")).to_bytes()))
+                    }
+                }))
+            }),
+            std::sync::Arc::new(move || notify.send(()).unwrap()),
+        );
+        let mut session = Session::boot_with_inputs(
+            &plan,
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+            inputs,
+        )
+        .unwrap();
+        session.take_and_acknowledge_delta();
+        for page in [1., 2.] {
+            if page == 2. {
+                let (button, generation) = button_id_and_gen(session.snapshot());
+                let revision = session.snapshot().header.revision;
+                assert!(session.press(revision, button, generation, 3));
+            }
+            let answer = format!("read {:?}", Value::list(vec![Value::Number(page)]));
+            // Before the worker answers, the canvas does not show this page.
+            assert!(!scene_texts(session.snapshot()).contains(&answer));
+            wakes
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            assert!(session.owner_wake(4));
+            session.take_and_acknowledge_delta();
+            assert!(scene_texts(session.snapshot()).contains(&answer));
+        }
+    }
+
+    #[cfg(all(
+        exact_native,
+        exact_local_calls,
+        feature = "app-modules",
+        feature = "ibex-carrier"
+    ))]
     #[test]
     fn local_stream_updates_dependent_typescript_in_the_same_delta() {
         use super::wire;
@@ -545,6 +707,7 @@ component App:
         exact_native,
         exact_local_calls,
         exact_canvas_images,
+        feature = "ibex-carrier",
         feature = "app-modules"
     ))]
     fn answer_photos(session: &mut Session, mirror: &mut super::wire::Mirror) -> usize {
@@ -592,6 +755,7 @@ component App:
         exact_native,
         exact_local_calls,
         exact_canvas_images,
+        feature = "ibex-carrier",
         feature = "app-modules"
     ))]
     #[test]
@@ -665,7 +829,12 @@ component App:
         assert_ne!(shown(&mirror), before);
     }
 
-    #[cfg(all(exact_native, exact_local_calls, feature = "app-modules"))]
+    #[cfg(all(
+        exact_native,
+        exact_local_calls,
+        feature = "app-modules",
+        feature = "ibex-carrier"
+    ))]
     #[test]
     fn a_failure_keeps_its_code_through_typescript() {
         use super::wire;
@@ -892,6 +1061,56 @@ export function greet(seed: string): { value: string } {
             Verdict::Consumed
         );
         assert!(session.take_source_cancels().is_empty());
+    }
+
+    #[cfg(exact_rust_sources)]
+    #[test]
+    fn a_page_change_revokes_a_query_queued_behind_another_read() {
+        use exact_engine_api::Reply;
+        use exact_plan::Value;
+        let plan = contract::compile(
+            r#"component App:
+  state page = 1
+  action next:
+    page = page + 1
+  resource first = read(0) as shape string
+  resource current = read(page) as shape string
+  view:
+    column:
+      text `${first} / ${current}`
+      button "Next" press=next
+"#,
+        )
+        .unwrap()
+        .encode();
+        let mut session = open_linked(&plan, &["read"]).unwrap();
+        // Hold the worker at the first wake until the owner has changed page.
+        let (notify, wakes) = std::sync::mpsc::sync_channel(0);
+        let mut pump = exact_android::query_worker(
+            std::sync::Arc::new(move || {
+                let _ = notify.send(());
+            }),
+            || {
+                let mut count = 0;
+                move |_, _| {
+                    count += 1;
+                    Reply::Called(Ok(Value::from(format!("read {count}")).to_bytes()))
+                }
+            },
+        );
+        pump(&mut session, 1);
+        session.take_and_acknowledge_delta();
+        let (button, generation) = button_id_and_gen(session.snapshot());
+        assert!(session.press(session.snapshot().header.revision, button, generation, 2));
+        for now in 3..=4 {
+            wakes
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            pump(&mut session, now);
+        }
+        session.take_and_acknowledge_delta();
+        let texts = scene_texts(session.snapshot());
+        assert!(texts.iter().any(|s| s == "read 1 / read 2"), "{texts:?}");
     }
 
     #[cfg(exact_rust_sources)]

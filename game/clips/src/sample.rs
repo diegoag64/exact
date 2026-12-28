@@ -76,6 +76,9 @@ impl<'c> Sampled<'c> {
                 );
             }
             let (value, steps) = value_at(c, *pos, self.seeded);
+            if self.len == 1 {
+                return Some(value);
+            }
             values[n] = (value, *weight, steps);
             n += 1;
         }

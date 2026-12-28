@@ -995,6 +995,27 @@ fn a_route_module_and_the_library_are_the_monolithic_activation() {
                     }
                 }
             }
+            // Such a page also keeps the early edits of its choices, which its controls then deliver.
+            let delivers = |s: &String| s.starts_with("function deliverPicks(");
+            if !joined.iter().any(delivers) && monolithic.iter().any(delivers) {
+                monolithic.retain(|s| !delivers(s) && !s.starts_with("deliverPicks("));
+                let activates = |s: &&mut String| s.starts_with("function controlActivate(");
+                for statement in monolithic.iter_mut().filter(activates) {
+                    let (before, rest) = statement.split_once("if(t){").unwrap();
+                    let (_, after) = rest.split_once("const seen=").unwrap();
+                    *statement = format!("{before}const seen={after}");
+                    for (kept, plain) in [
+                        ("const picks=r._picks,held=picks?.held;", ""),
+                        ("const t=held?.get(n);", ""),
+                        ("if(!t&&(", "if("),
+                        ("cur===cold))", "cur===cold)"),
+                        ("||t;if(n===active)", ";if(n===active)"),
+                    ] {
+                        assert_eq!(statement.matches(kept).count(), 1, "{app} {file}: {kept}");
+                        *statement = statement.replacen(kept, plain, 1);
+                    }
+                }
+            }
             joined.sort();
             monolithic.sort();
             assert_eq!(joined, monolithic, "{app} {file}");

@@ -12,10 +12,11 @@ There are two forms, and an app uses one of them:
 | iOS | Yes, from a clone | Yes, from a clone |
 | Linux | Yes | Yes |
 | macOS | No | Yes, from a clone |
-| Android and Windows | No | No |
+| Android | No | Yes, from a clone on macOS or Linux |
+| Windows | No | No |
 | `exact test` | Yes | Yes |
 
-Android and Windows need an `app.ts` export or a local module for these calls.
+Windows needs an `app.ts` export or a local module for these calls.
 
 On iOS, macOS, Android and Linux, a resource, a mutation or `app.ts` can call Rust, and the crates it uses, through [a module of the app](../../@main/modules/AUTHORING.md#write-a-provider-in-rust) (with [limits for `app.ts` on Linux](typescript.md#wait-for-a-promise)). On Windows, a resource or a mutation can do the same. On Linux, an app with such a module cannot also use fixed answers or live queries.
 
@@ -140,9 +141,9 @@ Commit `rust/answers.json`. Run the tool again after you change the crate, its n
 
 ## Live queries
 
-Live queries suit data that depends on what the person does. They run in `exact test`, in a session you open with `exact open`, on Linux and in standalone macOS and iOS apps.
+Live queries suit data that depends on what the person does. They run in `exact test`, in a session you open with `exact open`, on Linux and in standalone Android, macOS and iOS apps.
 
-On Linux the app can also have [canvases that its own Rust draws](../../@main/contract/reference/docs/recipes/gpu-module.md#build-for-linux).
+On Linux the app can also have [canvases that its own Rust and shaders draw](../../@main/contract/reference/docs/recipes/gpu-module.md#build-for-linux).
 
 For [context menus](interactions.md#a-menu-on-selectable-text) on Linux, install the two presenters of such an app with the `context-menus` feature, from your Exact checkout:
 
@@ -243,13 +244,27 @@ test "the next page brings new titles":
 
 `exact test` compiles the crate first, so the first run is slow. On a Mac with Xcode, use the CLI built from the same checkout as your crates. Run `exact build macos` or `exact build ios --sdk simulator`. For an iOS device, build with `exact build ios --sdk device --unsigned` and sign the bundle separately. Rebuild after editing Rust. Each window runs the queries on its own worker and keeps the same data source as the page changes.
 
-Use this path for resource queries in an app without a collection, a Canvas drawer in `data/`, signed updates or another app call provider. Leave out `app.ts`, `app.ibc` and `host.macos.store`. A prebuilt host cannot link the crate, so `exact dev ios` builds a standalone app from the checkout. You can use HTTP resources and mutations alongside live queries. A mutation cannot call the Rust data source.
+For Android, run `exact build android` from a checkout on macOS or Linux. Use that same checkout for the two Exact dependencies. Rebuild the APK after editing Rust. You can declare `surfaces` in `app.json` and call a local module from a resource or mutation in the same app.
+
+Use this path for resource queries in an app without a collection or signed updates. On iOS and macOS, leave out local module calls. Leave out `app.ts`, `app.ibc` and `host.macos.store`. A prebuilt host cannot link the crate, so `exact dev ios` builds a standalone app from the checkout. You can use HTTP resources and mutations alongside live queries. A mutation cannot call the Rust data source.
 
 To build for Linux, point both crates at the same Linux SDK, as [Caltrain](caltrain.md#build-for-linux) does.
 
+### Draw a canvas with the same crate
+
+`data/` can also draw a `canvas`. Name each surface and its number of arguments in `canvas_surfaces`, draw it in `draw_2d`, and add `exact_logic_abi::export_draw!(reader_data::Reader);` to `logic/src/lib.rs`. [Caltrain](caltrain.md) draws its line map this way.
+
+- **iOS and Linux** show the drawing. On iOS, an app that draws a canvas cannot send HTTP requests yet.
+- **Android** shows only the elements inside the `canvas`. Put there what a person must be able to read.
+- **macOS** cannot show a canvas, so `exact check macos` refuses the app.
+
+On iOS, the type in `export_draw!` must match the type in `export!`. Exact links the crate once and makes a separate `DataSource` for each worker. Pass what the drawing needs as arguments of its surface because the drawing worker and the query worker share no fields.
+
+On iOS, a canvas that a shader draws shows only the elements inside it. The app then builds only if `draw_2d` draws another of its canvases.
+
 ### Use other crates
 
-`data/` is an ordinary Cargo package in `exact test`, in `exact open`, in a standalone Apple app and in an app that you build for Linux. It can depend on any crate, take values and dependencies from your Cargo workspace, use your other crates by `path`, and have a `build.rs`.
+`data/` is an ordinary Cargo package in `exact test`, in `exact open`, in standalone Android and Apple apps and in an app that you build for Linux. It can depend on any crate, take values and dependencies from your Cargo workspace, use your other crates by `path`, and have a `build.rs`.
 
 A crate that Exact does not use itself needs a lock of your own. After you add one, write the lock and commit it:
 
@@ -289,14 +304,14 @@ pub struct Reader {
 }
 ```
 
-Exact looks in `data/src/lib.rs` for one line that starts with `impl DataSource for`. When the implementation is in another file, name its type in `data/Cargo.toml`. The type and the modules on its path must be `pub`.
+For `exact test`, Exact looks in `data/src/lib.rs` for one line that starts with `impl DataSource for`. When the implementation is in another file, name its type in `data/Cargo.toml`. The type and the modules on its path must be `pub`.
 
 ```toml
 [package.metadata.exact]
 data-source = "feeds::Reader"
 ```
 
-For live queries, `logic/src/lib.rs` names the same type and makes it with `default()`:
+The standalone iOS and Android builds take the type from `logic/src/lib.rs`. If you also name it in `Cargo.toml`, the two paths must agree. For a source with state, use `default()` in the export.
 
 ```rust
 exact_logic_abi::export!(reader_data::feeds::Reader, reader_data::feeds::Reader::default());

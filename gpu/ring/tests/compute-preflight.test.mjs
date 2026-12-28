@@ -2,7 +2,7 @@ import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { RingDevice, hash } from '../ring.mjs';
-import { fixture, handle } from './upload-fixture.mjs';
+import { fixture, handle, implementation } from './upload-fixture.mjs';
 import { encodeFrame } from './frame-codec.mjs';
 import { decodeReplies } from '../../web/shared/replies.mjs';
 import { bundleJs, frameComputeCommands, stripRingFixture, withoutCompute } from '../../../game/web/build.mjs';
@@ -358,7 +358,7 @@ test('EXACT_GPU_COMPUTE = false compiles to 0 B of compute machinery, matches wi
 
   // Feature-absent equality: 0 B delta vs physically deleting compute code.
   assert.equal(offCode, deletedCode, 'EXACT_GPU_COMPUTE = false must bundle byte-for-byte identical to deleted compute source');
-  for (const token of ['createComputePipelineAsync', 'beginComputePass', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'CreateComputePipeline', 'CreateTextureViewMip', 'BeginComputePass', 'EndComputePass', 'ReadBuffer', 'STORAGE_BINDING', 'unfilterable-float', 'write-only']) {
+  for (const token of ['createComputePipelineAsync', 'beginComputePass', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'CreateComputePipeline', 'CreateTextureViewMip', 'BeginComputePass', 'EndComputePass', 'ReadBuffer', 'STORAGE_BINDING', 'unfilterable-float', 'write-only', 'CopyBlocks', 'CopyBlockRegion', 'copyBufferToTexture', 'texture-formats-tier1', 'supportsStorageWrite']) {
     assert(!offCode.includes(token), `EXACT_GPU_COMPUTE = false retained compute symbol: ${token}`);
   }
   // Seeded check: EXACT_GPU_COMPUTE = true retains compute symbols.
@@ -396,4 +396,192 @@ test('frameComputeCommands detects linked compute symbols and stays false for no
   assert(frameComputeCommands(['<exact_game_render_core::renderer::Renderer>::read_buffer']));
   assert(frameComputeCommands(['exact_game_plant_life::diagnostics::compute_histogram_pass']));
   assert(!frameComputeCommands(['<exact_game_render_core::producer::Registrar>::array', '<exact_game_render_core::renderer::Renderer>::draw']));
+});
+
+test('new storage formats reach the WebGPU layout', async () => {
+  const gpu = makeComputeGpu(['texture-formats-tier1']);
+  const device = new RingDevice(gpu.raw);
+  try {
+    const formats = ['R32Uint', 'Rg16Float', 'R8Unorm'];
+    const entries = formats.map((format, binding) => ({
+      binding, visibility: { name: 'Compute' }, kind: { name: 'StorageTextureWrite' + format },
+    }));
+    device.submit_bytes(1n, encodeFrame({ commands: [
+      { name: 'CreateBindGroupLayout', handle: h(1), entries },
+    ], bytes: new Uint8Array() }));
+    const replies = await drain(device);
+    assert(replies.some(r => r.body.name === 'Committed'), show(replies));
+    assert.deepEqual(gpu.layouts[0].entries.map(e => e.storageTexture.format), ['r32uint', 'rg16float', 'r8unorm']);
+  } finally { device.free(); }
+});
+
+test('base-level compressed writes validate payload and layer before execution', async () => {
+  for (const [length, layer] of [[7, 0], [8, 1]]) {
+    const gpu = makeComputeGpu(['texture-compression-bc']);
+    let writes = 0;
+    gpu.raw.queue.writeTexture = () => { writes++; };
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands: [
+        { name: 'CreateTexture', handle: h(1), desc: { size: { width: 4, height: 4 }, format: { name: 'Bc4RUnorm' }, usage: 2, samples: { name: 'One' }, layers: 0 } },
+        { name: 'WriteTexture', texture: h(1), region: { x: 0, y: 0, width: 4, height: 4 },
+          bytes: { offset: 0, length }, bytes_per_row: 8, layer },
+      ], bytes: new Uint8Array(length) }));
+      const replies = await drain(device);
+      assert.match(show(replies), /texture write (bounds|rows)/);
+      assert.equal(writes, 0);
+    } finally { device.free(); }
+  }
+});
+
+test('BC4 and BC5 use one compressed block for a four by four mip', async () => {
+  for (const [name, format, length] of [['Bc4RUnorm', 'bc4-r-unorm', 8], ['Bc5RgUnorm', 'bc5-rg-unorm', 16]]) {
+    const gpu = makeComputeGpu(['texture-compression-bc']);
+    let texture, pitch;
+    gpu.raw.createTexture = d => { texture = d; return { destroy() {} }; };
+    gpu.raw.queue.writeTexture = (_, bytes, layout) => { pitch = layout.bytesPerRow; };
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands: [
+        { name: 'CreateTexture', handle: h(1), desc: { size: { width: 4, height: 4 }, format: { name }, usage: 2, samples: { name: 'One' }, layers: 0 } },
+        { name: 'WriteTextureMip', texture: h(1), region: { x: 0, y: 0, width: 4, height: 4 },
+          bytes: { offset: 0, length }, bytes_per_row: length, layer: 0, mip: 0 },
+      ], bytes: new Uint8Array(length) }));
+      const replies = await drain(device);
+      assert(replies.some(r => r.body.name === 'Committed'), show(replies));
+      assert.equal(texture.format, format);
+      assert.equal(pitch, length);
+    } finally { device.free(); }
+  }
+});
+
+test('volume and array bindings keep their WebGPU dimensions', async () => {
+  const gpu = makeComputeGpu();
+  const device = new RingDevice(gpu.raw);
+  try {
+    const kinds = ['Texture3d', 'Texture3dUnfilterable', 'StorageTexture3dWriteR32Float', 'StorageTextureArrayWriteRgba8Unorm'];
+    const entries = kinds.map((name, binding) => ({ binding, visibility: { name: 'Compute' }, kind: { name } }));
+    device.submit_bytes(1n, encodeFrame({ commands: [
+      { name: 'CreateBindGroupLayout', handle: h(1), entries },
+    ], bytes: new Uint8Array() }));
+    const replies = await drain(device);
+    assert(replies.some(r => r.body.name === 'Committed'), show(replies));
+    assert.deepEqual(gpu.layouts[0].entries.map(e => (e.texture ?? e.storageTexture).viewDimension),
+      ['3d', '3d', '3d', '2d-array']);
+  } finally { device.free(); }
+});
+
+test('a storage texture outside core WebGPU needs the device feature', async () => {
+  for (const name of ['R8Unorm', 'Rg16Float']) for (const features of [[], ['texture-formats-tier1']]) {
+    const gpu = makeComputeGpu(features);
+    let made = 0;
+    gpu.raw.createTexture = () => { made++; return { destroy() {} }; };
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands: [
+        { name: 'CreateTexture', handle: h(1), desc: { size: { width: 4, height: 4 }, format: { name }, usage: 32, samples: { name: 'One' }, layers: 0 } },
+      ], bytes: new Uint8Array() }));
+      const replies = await drain(device);
+      assert.equal(made, features.length, show(replies));
+      if (!features.length) assert(show(replies).includes('texture-formats-tier1'), show(replies));
+    } finally { device.free(); }
+  }
+});
+
+test('a layout or group the browser cannot make is refused by name before any GPU call', async () => {
+  const layout = kind => ({ name: 'CreateBindGroupLayout', handle: h(1), entries: [
+    { binding: 0, visibility: { name: 'Compute' }, kind: { name: kind } },
+  ] });
+  const group = { name: 'CreateBindGroup', handle: h(1), layout: h(1), entries: [
+    { binding: 0, resource: { name: 'TextureHeap', views: [h(1), h(1), h(1), h(1)] } },
+  ] };
+  for (const [commands, reason] of [
+    [[layout('TextureHeap')], 'texture heap'],
+    [[layout('Texture'), group], 'texture heap'],
+    [[layout('StorageTextureWriteR8Unorm')], 'texture-formats-tier1'],
+    [[layout('StorageTextureWriteRg16Float')], 'texture-formats-tier1'],
+  ]) {
+    const gpu = makeComputeGpu();
+    const device = new RingDevice(gpu.raw);
+    try {
+      device.submit_bytes(1n, encodeFrame({ commands, bytes: new Uint8Array() }));
+      const refused = (await drain(device)).find(r => r.body.name === 'Refused')?.body.refusal;
+      assert(refused?.reason.includes(reason), show(refused));
+      assert.equal(gpu.layouts.length, 0, 'the refused frame reached the GPU');
+    } finally { device.free(); }
+  }
+});
+
+test('storage grants and block copies are checked before staging recorded and live frames', async () => {
+  const api = await implementation('block-copies');
+  for (const live of [false, true]) {
+    const gpu = makeComputeGpu(['texture-compression-bc']);
+    const copies = [];
+    const encoder = gpu.raw.createCommandEncoder;
+    gpu.raw.createCommandEncoder = () => ({
+      ...encoder(), copyBufferToTexture: (...args) => copies.push(args),
+    });
+    const device = new api.RingDevice(gpu.raw);
+    let id = 0n;
+    const submit = async commands => {
+      const bytes = encodeFrame({ commands, bytes: new Uint8Array() });
+      if (live) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        view.setUint32(4, view.getUint32(4, true) + 0x80000000, true);
+        view.setBigUint64(bytes.length - 8, hash(bytes.subarray(0, -8)), true);
+        const token = {};
+        api.testAccess(device).encoded.set(token, { bytes, arenaLength: 0, staging: true });
+        device.submit_encoded(++id, token);
+      } else device.submit_bytes(++id, bytes);
+      return (await drain(device))[0].body;
+    };
+    const buffer = { name: 'CreateBuffer', handle: h(1), desc: { size: 512n, usage: 1 } };
+    const texture = { name: 'CreateMipTexture', handle: h(2), levels: 7, desc: {
+      size: { width: 128, height: 8 }, format: { name: 'Bc4RUnorm' }, samples: { name: 'One' }, usage: 2, layers: 0,
+    } };
+    const full = { name: 'CopyBlocks', source: h(1), target: h(2) };
+    const patch = { ...full, name: 'CopyBlockRegion', offset: 504n, bytes_per_row: 256, mip: 6, layer: 0,
+      region: { x: 0, y: 0, width: 2, height: 1 } };
+    try {
+      for (const format of ['Rg16Float', 'R8Unorm']) {
+        for (const command of [
+          { ...texture, desc: { ...texture.desc, usage: 32, format: { name: format } } },
+          { name: 'CreateBindGroupLayout', handle: h(3), entries: [
+            { binding: 0, visibility: { name: 'Compute' }, kind: { name: 'StorageTextureWrite' + format } },
+          ] },
+        ]) {
+          const result = await submit([buffer, command]);
+          assert.equal(result.name, 'Refused');
+          assert.equal(result.refusal.command_index, 1);
+          assert.match(result.refusal.reason, /texture-formats-tier1/);
+        }
+      }
+      for (const name of ['CreateTexture', 'CreateMipTexture']) {
+        for (const format of ['Bgra8Unorm', 'Rgba8UnormSrgb', 'Bgra8UnormSrgb', 'Depth32Float']) {
+          const result = await submit([buffer, { ...texture, name, desc: {
+            ...texture.desc, usage: 32, format: { name: format },
+          } }]);
+          assert.equal(result.name, 'Refused');
+          assert.equal(result.refusal.command_index, 1);
+          assert.match(result.refusal.reason, /unsupported storage format/);
+        }
+      }
+      const missingGrant = await submit([buffer, { ...texture, desc: { ...texture.desc, format: { name: 'Astc4x4Unorm' } } }]);
+      assert.equal(missingGrant.name, 'Refused');
+      assert.match(missingGrant.refusal.reason, /enable compression/);
+      for (const change of [{ layer: 1 }, { offset: 505n }, { offset: 512n }, { bytes_per_row: 128 },
+        { mip: 7 }, { region: { ...patch.region, width: 1 } }]) {
+        const result = await submit([buffer, texture, full, { ...patch, ...change }]);
+        assert.equal(result.name, 'Refused');
+        assert.equal(result.refusal.command_index, 3);
+        assert.match(result.refusal.reason, /block copy/);
+      }
+      assert.equal(gpu.buffers.length + gpu.log.length + gpu.layouts.length + copies.length, 0);
+      assert.equal((await submit([buffer, texture, full, patch])).name, 'Committed');
+      assert.deepEqual(copies.map(([src, dst, size]) => [src.offset, src.bytesPerRow, dst.mipLevel, dst.origin.z, size]), [
+        [0, 256, 0, 0, { width: 128, height: 8 }], [504, 256, 6, 0, { width: 4, height: 4 }],
+      ]);
+      assert.equal(copies[1][0].buffer, gpu.buffers[0]);
+    } finally { device.free(); }
+  }
 });

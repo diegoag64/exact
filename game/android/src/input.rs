@@ -306,16 +306,16 @@ impl AndroidInputAdapter {
     /// `ACTION_POINTER_DOWN`, so the world keeps one pointer (LLP 1183.014 N6). A world
     /// that opted in to multi-touch takes every finger instead.
     pub fn on_shell_input(&mut self, input: ShellInput) {
-        self.on_shell_input_with(input, replaced_moves, lookup_key);
-    }
-
-    fn on_shell_input_with(&mut self, input: ShellInput, tail_move: TailMove, lookup: KeyLookup) {
         #[cfg(exact_game_multi_touch)]
         match input {
             ShellInput::Pointer(sample) => return self.contact(sample),
             ShellInput::Cancel { at_ns } => return self.cancel_contacts(HostTime(at_ns)),
             _ => {}
         }
+        self.primary_input_with(input, replaced_moves, lookup_key);
+    }
+
+    fn primary_input_with(&mut self, input: ShellInput, tail_move: TailMove, lookup: KeyLookup) {
         let (action, timestamp_ns, current) = match input {
             ShellInput::Pointer(sample) => {
                 self.set_density(sample.density);

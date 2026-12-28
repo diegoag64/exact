@@ -3,6 +3,10 @@ use super::*;
 
 pub(super) enum Aim {
     Element(Aimed, String),
+    #[cfg(feature = "native-fields")]
+    Range(String, [u32; 2], bool),
+    #[cfg(feature = "native-fields")]
+    Selected(u32, u32, [u32; 2], bool),
     #[cfg(feature = "range-text")]
     Replace(String, Box<crate::TextReplacement>),
     #[cfg(feature = "list-seek")]
@@ -267,6 +271,20 @@ impl<
     }
 
     pub(super) fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "native-fields")]
+        if self.native_aim.is_none() && name == "setSelectionRange" {
+            use exact_core_engine::EditorCommand;
+            if let Some((
+                id,
+                EditorCommand::Range {
+                    offsets, backward, ..
+                },
+            )) = EditorCommand::read(name, arguments)
+            {
+                self.aimed.push(Aim::Range(id, offsets, backward));
+            }
+            return;
+        }
         #[cfg(feature = "range-text")]
         if self.native_aim.is_none() && name == "setRangeText" {
             use exact_core_engine::EditorCommand;
@@ -399,6 +417,14 @@ impl<
             ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
                 self.aimed.push(Aim::Row(arguments.to_vec(), None));
             }
+            // `apply_aims` reads an empty name as the page's own scroller, so an empty id stops here.
+            ("scrollBy", id) if id != Some("") => {
+                let distances = &arguments[arguments.len().min(usize::from(id.is_some()))..];
+                if let Some(delta) = exact_core_engine::scroll_delta(distances) {
+                    let id = id.unwrap_or_default().to_string();
+                    self.aimed.push(Aim::Element(Aimed::ScrollBy(delta), id));
+                }
+            }
             ("scrollIntoView", Some(target)) => {
                 self.aimed
                     .push(Aim::Element(Aimed::Reveal, target.to_string()));
@@ -420,10 +446,46 @@ impl<
         self.replacement.take()
     }
 
+    /// A focus handler can replace the named field before the window gets its frame.
+    #[cfg(feature = "native-fields")]
+    pub fn take_field_range(&mut self) -> Option<([u32; 2], bool)> {
+        let live = self
+            .focused_field()
+            .and_then(|n| Some((n, self.snapshot.item(n)?.node.generation)));
+        let mut range = None;
+        self.aimed.retain(|aim| {
+            let &Aim::Selected(node, generation, offsets, backward) = aim else {
+                return true;
+            };
+            if live == Some((node, generation)) {
+                range = Some((offsets, backward));
+            }
+            false
+        });
+        range
+    }
+
     pub(super) fn apply_aims(&mut self) {
         for aim in std::mem::take(&mut self.aimed) {
             let (name, target) = match aim {
                 Aim::Element(name, target) => (name, target),
+                #[cfg(feature = "native-fields")]
+                Aim::Range(id, offsets, backward) => {
+                    if let Some(node) = self
+                        .focused_field()
+                        .filter(|&n| editor_node(&self.companion, &id) == Some(n))
+                    {
+                        let generation = self.snapshot.item(node).unwrap().node.generation;
+                        self.aimed
+                            .push(Aim::Selected(node, generation, offsets, backward));
+                    }
+                    continue;
+                }
+                #[cfg(feature = "native-fields")]
+                Aim::Selected(..) => {
+                    self.aimed.push(aim);
+                    continue;
+                }
                 #[cfg(feature = "range-text")]
                 Aim::Replace(id, edit) => {
                     self.replacement = editor_node(&self.companion, &id)
@@ -442,6 +504,7 @@ impl<
             let node = match name {
                 #[cfg(feature = "commands")]
                 Aimed::Edit(_) => editor_node(&self.companion, &target),
+                Aimed::ScrollBy(_) => self.scroller_in_front(&target),
                 _ => self.find(&target),
             };
             let Some(node) = node else {
@@ -476,15 +539,55 @@ impl<
                     self.reveal(node);
                 }
                 Aimed::Reveal => self.reveal(node),
+                Aimed::ScrollBy(delta) => {
+                    let [_x, y] = delta.map(f32::from_bits);
+                    #[cfg(feature = "pointing")]
+                    self.pan_to(node, self.offset_across(node) + _x);
+                    self.scroll_node(node, y);
+                }
                 #[cfg(feature = "commands")]
                 Aimed::Edit(edit) => self.decline(&edit),
+                // `open_pickers` hands it to GTK.
+                #[cfg(feature = "commands")]
+                Aimed::Picker => {}
             }
         }
     }
 
-    /// Tell the action of a `setSelectionRange` that no field took it.
+    /// `command` hears the other commands by name.
+    #[cfg(feature = "commands")]
+    pub(super) fn open_pickers(&mut self, commands: Vec<exact_core_engine::HostCommand>) {
+        for command in commands {
+            if let exact_core_engine::HostCommand::ShowPicker { id, .. } = command {
+                if let Some(requests) = &mut self.native_aim {
+                    requests.push((id, Aimed::Picker));
+                    self.stale = true;
+                }
+            }
+        }
+    }
+
+    /// What a `scrollBy` moves. A screen under the open one stays mounted, and its elements can
+    /// have the same ids. An inert scroller stays, but a dialog does not make the page inert.
+    fn scroller_in_front(&self, id: &str) -> Option<u32> {
+        if id.is_empty() {
+            let pages = self.engine.document_scrollers();
+            let page = pages.into_iter().rfind(|&node| !self.inert(node));
+            if page.is_none() {
+                eprintln!("{}", exact_core_engine::NO_DOCUMENT_SCROLLER);
+            }
+            return page;
+        }
+        self.companion.nodes.iter().find_map(|(&node, m)| {
+            let named = m.id.as_deref() == Some(id) || m.test_id.as_deref() == Some(id);
+            (named && self.port(node).is_some() && !self.inert(node)).then_some(node)
+        })
+    }
+
+    /// Tell the action of a `setSelectionRange`, or the log for a `format`, that no field took it.
     #[cfg(feature = "commands")]
     fn decline(&mut self, edit: &exact_core_engine::EditorCommand) {
+        super::unformatted(edit, super::NO_MARKDOWN);
         if let &exact_core_engine::EditorCommand::Range { ticket, .. } = edit {
             if ticket != 0 {
                 self.engine.terminal_selected(ticket, "unavailable");
@@ -909,7 +1012,13 @@ impl<
         self.stale &= held;
         let revision = self.unshown.take();
         if let Some(revision) = revision {
-            self.engine.acknowledge(self.acknowledgement(revision));
+            let shown = self.acknowledgement(revision);
+            self.engine.acknowledge(shown);
+            #[cfg(feature = "commands")]
+            {
+                let commands = self.engine.take_acknowledged_host_commands(shown);
+                self.open_pickers(commands);
+            }
         }
         if held || revision.is_some() {
             self.settle_shown()?;

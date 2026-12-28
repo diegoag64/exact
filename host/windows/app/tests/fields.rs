@@ -660,3 +660,101 @@ mod painted {
         assert!(pixels(&window) == pixels(&fresh));
     }
 }
+
+#[test]
+fn only_the_named_focused_field_takes_a_range() {
+    for tag in ["input", "textarea", r#"input type="password""#] {
+        let mut window = Window::open(&format!(
+            r#"component App:
+  state draft = "😀猫B"
+  action choose:
+    focus("draft")
+    setSelectionRange("draft", 2, 3, "backward")
+    setSelectionRange("other", 0, 1)
+  view:
+    column:
+      {tag} id="draft" bind=draft aria-label="Draft" width=200 height=40
+      input id="other" value="neighbour" aria-label="Other"
+      button "Choose" press=choose testId="choose"
+"#
+        ));
+        for _ in 0..2 {
+            window.click("choose");
+            let active = window.active();
+            assert_eq!(active.face.field.node, window.node("draft"));
+            assert_eq!(window.display.host.take_field_range(), Some(([2, 3], true)));
+            assert_eq!(window.display.host.take_field_range(), None);
+        }
+    }
+}
+
+#[test]
+fn each_composition_starts_before_its_marked_input_on_the_same_field() {
+    for tag in ["input", "textarea"] {
+        let mut window = Window::open(&format!(
+            r#"component App:
+  state draft = "a"
+  state heard = ""
+  state helped = true
+  action begin(value: string, e: CompositionEvent):
+    heard = heard + "S" + value + e.data
+    helped = !helped
+  action edit(value: string, e: InputEvent):
+    draft = value
+    heard = heard + (e.isComposing ? "M" : "I") + value
+  view:
+    column:
+      {tag} value=draft input=edit compositionstart=begin writingsuggestions=helped autofocus=true aria-label="Draft" width=200 height=40
+      text heard testId="heard"
+"#
+        ));
+        let field = window.active().face.field;
+        assert!(window.active().writing_suggestions);
+        let serial = window.draft().serial();
+        window.deliver(window.display.targets().composition_start(field, serial));
+        assert!(!window.active().writing_suggestions);
+        for text in ["k", "ka", "か"] {
+            let end = window.draft().text().encode_utf16().count();
+            let sent = window.draft().edit(1..end, text);
+            window.deliver(window.display.targets().field_input(sent, true));
+            window.answer();
+        }
+        let serial = window.draft().serial();
+        window.deliver(window.display.targets().composition_start(field, serial));
+        assert_eq!(window.active().face.field, field);
+        assert!(window.active().writing_suggestions);
+        assert_eq!(
+            window.display.host.text("heard").as_deref(),
+            Some("SaMakMakaMaかSaか")
+        );
+    }
+}
+
+#[test]
+fn a_composition_on_a_superseded_draft_does_not_start() {
+    let mut window = Window::open(
+        r#"component App:
+  state draft = "a"
+  state starts = 0
+  action begin(value: string):
+    starts = starts + 1
+  action load:
+    draft = "loaded"
+  view:
+    column:
+      input bind=draft compositionstart=begin autofocus=true testId="a" aria-label="A" width=200 height=32
+      button "Load" press=load testId="load"
+      text `${starts}` testId="starts"
+"#,
+    );
+    let sent = window.append("か");
+    let start = window
+        .display
+        .targets()
+        .composition_start(sent.field, sent.serial);
+    window.display.host.press(window.node("load")).unwrap();
+    window.deliver(start);
+    window.deliver(window.display.targets().field_input(sent, true));
+    assert_eq!(window.text("a"), "loaded");
+    assert_eq!(window.display.host.text("starts").unwrap(), "0");
+}

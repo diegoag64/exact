@@ -239,6 +239,7 @@ impl Sites {
                 | EventKind::Paste
                 | EventKind::Playing
                 | EventKind::Ratechange
+                | EventKind::Load
         ) || params.len() < takes as usize
         {
             params.extend(payload);

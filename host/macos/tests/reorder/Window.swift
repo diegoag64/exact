@@ -27,10 +27,10 @@ extension ExactMacAppDelegate {
     func center(_ view: NSView) -> NSPoint {
       view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
     }
-    func send(_ type: NSEvent.EventType, _ point: NSPoint) {
+    func send(_ type: NSEvent.EventType, _ point: NSPoint, option: Bool = false) {
       window.sendEvent(
         NSEvent.mouseEvent(
-          with: type, location: point, modifierFlags: [],
+          with: type, location: point, modifierFlags: option ? [.option] : [],
           timestamp: ProcessInfo.processInfo.systemUptime,
           windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
           pressure: type == .leftMouseUp ? 0 : 0.5)!)
@@ -139,6 +139,19 @@ extension ExactMacAppDelegate {
       require(!first.isAccessibilitySelected())
       require(text("board-summary").hasPrefix("down-up "), "the grip lost its pointer events")
     }
+    func option(_ down: Bool, allowsCopy: Bool = !macCoreOffMain) {
+      window.sendEvent(
+        NSEvent.keyEvent(
+          with: .flagsChanged, location: .zero, modifierFlags: down ? [.option] : [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+          keyCode: 58)!)
+      if !allowsCopy {
+        require(host.pointerInput.cursor(second) != .dragCopy)
+      } else {
+        require(NSCursor.current == (down ? .dragCopy : .closedHand))
+      }
+    }
     // Follow each cancellation with a stale release. The next accepted drop fences them.
     drag()
     require(!moveUp())
@@ -148,8 +161,10 @@ extension ExactMacAppDelegate {
         && effect("t1")?.isAdditive == true
     }
     require(hidden === effect("t2"), "unchanged opacity was installed again")
+    option(true)
     key(53, "\u{1b}")
-    send(.leftMouseUp, destination)
+    if !macCoreOffMain { require(NSCursor.current == .crosshair) }
+    send(.leftMouseUp, destination, option: true)
     require(effect("t2") == nil && effect("t1") == nil)
     if !macCoreOffMain {
       require(text("board-summary").hasPrefix("down-move-up "), "Escape left the button held")
@@ -180,6 +195,8 @@ extension ExactMacAppDelegate {
     send(.leftMouseDown, source)
     require(returning?.superlayer == nil, "the new press kept the previous lift")
     send(.leftMouseDragged, destination)
+    option(true)
+    option(false)
     send(.leftMouseUp, destination)
     send(.leftMouseUp, destination)
     until("move t2 before t1") {
@@ -273,5 +290,42 @@ extension ExactMacAppDelegate {
       text("reorder-status") == "Drops: 6 · " + last + "->" + neighbor
     }
     require(window.firstResponder === grip(last))
+    clip.scroll(to: start)
+    until("return to the first rows") { find("single-grip-t1") != nil }
+    window.layoutIfNeeded()
+    let b = center(grip("t1"))
+    let a = center(grip("t2"))
+    send(.leftMouseDown, b)
+    send(.leftMouseDragged, a)
+    option(true, allowsCopy: true)
+    send(.leftMouseUp, a, option: true)
+    until("copy above the first row") {
+      text("reorder-status") == "Drops: 7 · t1-copy->t2"
+        && text("single-summary").contains("t1-copy, t2, t1, t3")
+    }
+    if !macCoreOffMain {
+      let original = center(grip("t2"))
+      send(.leftMouseDown, original)
+      send(.leftMouseDragged, center(grip("t1-copy")))
+      send(.leftMouseDragged, original)
+      option(true)
+      send(.leftMouseUp, original, option: true)
+      require(NSCursor.current == .crosshair)
+      require(host.pointerInput.preview.last == 0 && !list.isLiveScrolling)
+      send(.leftMouseDown, center(grip("t1-copy")))
+      send(.leftMouseDragged, edge)
+      until("copy beside the original") {
+        text("reorder-status") == "Drops: 8 · t2-copy->t1"
+          && text("single-summary").contains("t1-copy, t2, t2-copy, t1")
+      }
+      until("scroll on the next drag") {
+        list.mainAxis().offset >= list.mainAxis().maximum - 0.5
+      }
+      send(.leftMouseUp, edge)
+      until("move immediately after copying") {
+        text("reorder-status") == "Drops: 9 · t1-copy->end"
+          && text("single-summary").contains("t2, t2-copy, t1, t3")
+      }
+    }
   }
 }

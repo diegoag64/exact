@@ -81,7 +81,16 @@ component Player:
   }
   derive total = duration > 0 ? clock(duration) : "–:––"
   derive cursor = requested >= 0 ? requested : elapsed
-  derive time = `${clock(duration > 0 ? min(cursor, duration) : cursor)} / ${total}`
+  state preview = -1
+  action beginPreview:
+    preview = cursor
+  action scrub(seconds: number):
+    if preview >= 0:
+      preview = seconds
+  action endPreview:
+    preview = -1
+  derive displayed = preview >= 0 ? preview : cursor
+  derive time = `${clock(duration > 0 ? min(displayed, duration) : displayed)} / ${total}`
   action setLevel(percent: number):
     level = percent
   action toggleMute:
@@ -95,6 +104,7 @@ component Player:
   action acceptSpeed:
     confirmed = speed
   action resetTrack:
+    endPreview()
     stopAtEnd = false
     resetSeek()
     seekSession = seekSession + 1
@@ -263,6 +273,7 @@ component Player:
     stopAtEnd = !stopAtEnd
   action finish:
     if stopAtEnd || (mode == "off" && position + 1 == tracks.length):
+      endPreview()
       stopAtEnd = false
       resetSeek()
       if duration > 0:
@@ -322,7 +333,7 @@ component Player:
                 text time color="#ffffff" font-size=15 font-weight=600 testId="time"
         row align-items="center" gap=8 height=28 flex-shrink=0 width="100%" max-width=960 align-self="center":
           for session in [seekSession] key=session:
-            input type="range" min=0 max=max(1, duration) step=1 value=cursor change=jump disabled=(!seekable) aria-label="Playback position in seconds" testId="timeline" flex=1 min-width=0 height=28
+            input type="range" min=0 max=max(1, duration) step=1 value=displayed pointerdown=beginPreview pointerup=endPreview pointercancel=endPreview input=scrub change=jump disabled=(!seekable) aria-label="Playback position in seconds" testId="timeline" flex=1 min-width=0 height=28
           button (limited ? `Kept ${speed}×` : `Speed ${speed}×`) press=cycleSpeed aria-label=(limited ? `Speed unavailable. Kept ${pace}. Change speed` : `Change speed. ${pace}`) testId="speed" width=110 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
           button (muted ? "Unmute" : "Mute") press=toggleMute aria-keyshortcuts="Control+M" testId="mute" width=74 height=28 appearance="none" display="flex" justify-content="center" align-items="center" font-size=14 font-weight=600 border-radius=6 color=(muted ? "light-dark(#ffffff, #132e29)" : "light-dark(#193e39, #cdf7ea)") background-color=(muted ? "light-dark(#066755, #8ce2c7)" : "light-dark(#e1ebe7, #29433f)")
           input type="range" min=0 max=100 step=1 value=level change=setLevel aria-label="Volume percent" testId="volume" width=104 height=28

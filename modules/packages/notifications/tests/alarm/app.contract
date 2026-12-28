@@ -3,11 +3,12 @@ routes nav:
   home "/" Home:
     alarm "/alarms/:id" Alarm
 component App:
+  resource arrived = pushEvents() as shape PushEvent
   view:
     main width="100%" height="100%":
       outlet
+      text arrived.title testId="arrived"
 component Home:
-  resource arrived = pushEvents() as shape PushEvent
   mutation registered as shape PushSubscription
   derive token = match registered { case some(phone) => phone.token, case none => "" }
   derive problem = match failure(registered) { case some(f) => f.code, case none => "" }
@@ -24,7 +25,6 @@ component Home:
       button "Remind" press=remind testId="remind"
       text token testId="token"
       text problem testId="problem"
-      text arrived.title testId="arrived"
 component Alarm(id: string):
   view:
     column padding=24:

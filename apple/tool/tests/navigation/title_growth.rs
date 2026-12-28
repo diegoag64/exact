@@ -1,7 +1,7 @@
 use super::{build, fs, root, Options, Result, Simulator};
 
 #[path = "../support/ui.rs"]
-mod ui;
+pub(super) mod ui;
 
 fn observe(device: &Simulator, app: &str, test: &str, steps: &str) -> Result<()> {
     let source = format!(

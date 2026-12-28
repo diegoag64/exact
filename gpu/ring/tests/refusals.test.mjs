@@ -298,7 +298,7 @@ async function limits(api) {
 test('a frame past a device limit is refused with its size and the limit', () => limits());
 for (const [name, from, to] of [
   ['limit itself refused', 'if(n>most)fail', 'if(n>=most)fail'],
-  ['height unread', 'side=Math.max(d.size.width,d.size.height)', 'side=d.size.width'],
+  ['height unread', 'side=Math.max(d.size.width,d.size.height,volume?d.layers:1)', 'side=Math.max(d.size.width,volume?d.layers:1)'],
   ['direct path unchecked', 'this.#preflightCommand(c,frame,overlay);', ''],
   ['row padding unread', 'rowPitch=bytes=>Math.ceil(bytes/256)*256', 'rowPitch=bytes=>bytes'],
   ['later destroy hides the readback size', 'overlay.get(kind)?.get(h.index)?.desc??this.#lookup(kind,h).desc', 'this.#lookup(kind,h,overlay).desc'],

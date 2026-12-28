@@ -344,7 +344,16 @@ final class NavigationChecks {
         "heading": heading.convert(heading.bounds, to: window).minY,
         "bar": bar.convert(bar.bounds, to: window).maxY,
       ])
-      guard argument("--pushed-list") != nil else { return finish() }
+      if argument("--pushed-scroll") != nil {
+        guard list.contentSize.height > window.bounds.height else { return finish() }
+        guard let (preview, _) = h.listAndHeading("Preview", in: page) else {
+          check(false, "missing preview")
+          return finish()
+        }
+        check(preview.contentSize.height > preview.bounds.height, "preview must scroll")
+        check(list.scrollsToTop && !preview.scrollsToTop, "only Peaks accepts a status bar tap")
+        return finish()
+      }
       checkCard(h, list, heading, page) { PanelPush(self).start() }
       return
     }
@@ -830,9 +839,15 @@ final class NavigationChecks {
     let medium = geometry[0]["container"] as! CGFloat
     let height = page.view.bounds.height
     let sizeMatches = large ? height > medium + 50 : abs(height - medium) < 0.5
+    let automatic: Bool
+    if #available(iOS 27.0, *) {
+      automatic = sheet.preferredPlacement == .automatic
+    } else {
+      automatic = true
+    }
     check(
-      sizeMatches && sheet.selectedDetentIdentifier == (large ? .large : .medium),
-      "sheet height \(height), medium \(medium), selected \(String(describing: sheet.selectedDetentIdentifier))"
+      automatic && sizeMatches && sheet.selectedDetentIdentifier == (large ? .large : .medium),
+      "automatic placement \(automatic), sheet height \(height), medium \(medium), selected \(String(describing: sheet.selectedDetentIdentifier))"
     )
   }
   private func sheetReading(_ host: SessionView, _ sample: String) {

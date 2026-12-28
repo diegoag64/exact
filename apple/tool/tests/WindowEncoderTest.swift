@@ -12,10 +12,14 @@ private struct Source {
   }
 
   func send(_ index: Int, to consumer: any WindowFrameConsumer) {
-    let contentWidth = index < 12 ? 128 : 256
-    let width = contentWidth + 192
-    let height = 240
-    let rect = CGRect(x: 32, y: 14, width: contentWidth, height: 128)
+    let full = index >= 16
+    let contentWidth = full ? 1920 : index < 12 ? 128 : 256
+    let width = full ? 1920 : contentWidth + 192
+    let height = full ? 1080 : 240
+    let rect =
+      full
+      ? CGRect(x: 0, y: 0, width: width, height: height)
+      : CGRect(x: 32, y: 14, width: contentWidth, height: 128)
     var image: CVPixelBuffer?
     let attributes =
       [
@@ -95,7 +99,9 @@ private final class Decoder {
       }
       precondition(luma(1440, 200) > 220 && (55...71).contains(luma(1440, 900)))
       let stripe = 4 * index + 2
-      if index < 12 {
+      if index >= 16 {
+        precondition(luma(stripe, 200) < 35)
+      } else if index < 12 {
         precondition(luma(64, 200) < 26 && luma(420 + stripe * 1080 / 128, 200) < 35)
       } else {
         precondition(luma(1440, 24) < 26 && luma(stripe * 1920 / 256, 200) < 35)
@@ -109,10 +115,82 @@ private final class Decoder {
 }
 
 extension WindowEncoder {
+  fileprivate func disableMetal() {
+    session.withLockUnchecked { $0?.converter = nil }
+  }
+
   fileprivate var pool: CVPixelBufferPool? { session.withLockUnchecked { $0?.pool } }
 }
 
 @main struct Main {
+  private static func checkPlanes(_ device: any MTLDevice) throws {
+    guard device.supportsFamily(.apple4) else { return }
+    let width = 256
+    let height = 16
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+    descriptor.storageMode = .shared
+    let texture = device.makeTexture(descriptor: descriptor)!
+    var pixels = [UInt32]()
+    for y in 0..<height {
+      for x in 0..<width {
+        let ramp = UInt32(x)
+        switch y / 4 {
+        case 0: pixels.append(0xff00_0000 | ramp << 16)
+        case 1: pixels.append(0xff00_0000 | ramp)
+        case 2: pixels.append(ramp << 24 | ramp << 8)
+        default: pixels.append((x + y).isMultiple(of: 2) ? 0xffff_00ff : 0xff00_ff00)
+        }
+      }
+    }
+    texture.replace(
+      region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+      withBytes: pixels, bytesPerRow: width * 4)
+    func buffer(shared: Bool) -> CVPixelBuffer {
+      var image: CVPixelBuffer?
+      let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as NSDictionary]
+      precondition(
+        CVPixelBufferCreate(
+          nil, width, height,
+          kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+          shared ? attributes as CFDictionary : nil, &image) == noErr)
+      return image!
+    }
+    let actual = buffer(shared: true)
+    let expected = buffer(shared: true)
+    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+    let converter = FullFrameConverter(device)!
+    precondition(!converter.render(texture, into: buffer(shared: false)))
+    precondition(converter.render(texture, into: actual))
+    let image = CIImage(mtlTexture: texture)!.oriented(.downMirrored)
+    let destination = CIRenderDestination(pixelBuffer: expected)
+    destination.colorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+    let context = CIContext(options: [.workingColorSpace: NSNull()])
+    try context.startTask(
+      toRender: image.composited(over: CIImage(color: .black)),
+      from: bounds, to: destination, at: .zero
+    ).waitUntilCompleted()
+    for buffer in [actual, expected] { CVPixelBufferLockBaseAddress(buffer, .readOnly) }
+    defer {
+      for buffer in [actual, expected] { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    }
+    for plane in 0...1 {
+      for y in 0..<CVPixelBufferGetHeightOfPlane(actual, plane) {
+        func row(_ buffer: CVPixelBuffer) -> UnsafeMutablePointer<UInt8> {
+          let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane)!
+          return (base + y * CVPixelBufferGetBytesPerRowOfPlane(buffer, plane))
+            .assumingMemoryBound(to: UInt8.self)
+        }
+        let a = row(actual)
+        let b = row(expected)
+        for x in 0..<width {
+          precondition(
+            abs(Int(a[x]) - Int(b[x])) <= 1, "plane \(plane) \(x),\(y): \(a[x]) vs \(b[x])")
+        }
+      }
+    }
+  }
+
   private static func checkBackpressure(_ source: Source) async throws {
     let resume = DispatchSemaphore(value: 0)
     let times = OSAllocatedUnfairLock(initialState: [CMTime]())
@@ -133,6 +211,7 @@ extension WindowEncoder {
   static func main() async throws {
     DispatchQueue.global().asyncAfter(deadline: .now() + 15) { fatalError("encoder timed out") }
     let source = Source(device: MTLCreateSystemDefaultDevice()!)
+    try checkPlanes(source.device)
     try await checkBackpressure(source)
     let samples = OSAllocatedUnfairLock(uncheckedState: [WindowEncoder.Sample]())
     let ready = DispatchSemaphore(value: 0)
@@ -152,6 +231,7 @@ extension WindowEncoder {
     var decoder: Decoder?
     for index in 0..<24 {
       if index == 6 { encoder.requestKeyFrame() }
+      if index == 18 { encoder.disableMetal() }
       source.send(index, to: encoder)
       if index < 4 { continue }
       precondition(ready.wait(timeout: .now() + 5) == .success)

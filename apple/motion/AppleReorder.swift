@@ -7,12 +7,13 @@ extension GestureSessionHost {
     let list: UInt32
     let generation: UInt32
     let owner: UInt32
+    let allowsCopy: Bool
     let key: String
     weak var view: AnyObject?
 
     static func == (a: Grip, b: Grip) -> Bool {
       a.list == b.list && a.generation == b.generation && a.owner == b.owner
-        && a.view === b.view && a.key.utf8.elementsEqual(b.key.utf8)
+        && a.allowsCopy == b.allowsCopy && a.view === b.view && a.key.utf8.elementsEqual(b.key.utf8)
     }
   }
 
@@ -63,7 +64,8 @@ extension GestureSessionHost {
         exact_snapshot_side_text(scene.raw, table, UInt64(grip.row_node), $0)
       }
       mounted.enabled[id] = Grip(
-        list: grip.parent_list, generation: generation, owner: node.generation, key: key, view: view
+        list: grip.parent_list, generation: generation, owner: node.generation,
+        allowsCopy: grip.flags & 2 != 0, key: key, view: view
       )
     }
     return (mounted, live)

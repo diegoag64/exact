@@ -377,7 +377,7 @@ fn field_turns_touch_only_changed_values() -> Result<()> {
             contract.push_str(include_str!("field_turn.contract"));
             if tabs {
                 contract.push_str(concat!(
-                    "              image \"symbol:sf/star.fill\" width=16 height=16\n",
+                    "              image \"symbol:sf/star.fill\" alt=\"\" width=16 height=16\n",
                     "              list virtualized=true width=96 height=40 estimated-item-height=44\n",
                     "                for row in [1, 2] key=row\n",
                     "                  text `Row ${row}` height=44\n",
@@ -960,7 +960,7 @@ fn field_publication_keeps_canonical_equivalent_text() -> Result<()> {
 fn rotation_source(rows: usize, images: bool) -> String {
     let template = include_str!("field_rotation.contract");
     let image = concat!(
-        r#"            image "symbol:star" width=16 height=16"#,
+        r#"            image "symbol:star" alt="" width=16 height=16"#,
         "\n"
     );
     assert_eq!(template.matches("range(8)").count(), 1);
@@ -975,7 +975,7 @@ fn rotation_source(rows: usize, images: bool) -> String {
 
 fn vector_rotation_source(rows: usize) -> String {
     let source = rotation_source(rows, true);
-    let image = "            image \"symbol:star\" width=16 height=16\n";
+    let image = "            image \"symbol:star\" alt=\"\" width=16 height=16\n";
     let svg = concat!(
         "            svg width=16 height=16 viewBox=\"0 0 16 16\" fill=\"blue\"\n",
         "              circle cx=8 cy=8 r=6\n",

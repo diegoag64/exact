@@ -57,7 +57,7 @@ void exact_account_origin_free(void *origin);
 void exact_account_origin_authorized(void *done, int32_t end, const uint8_t *callback,
                                      size_t len);
 // A request's answer: an HTTP status, its headers and its body, or -1 network, -2 timeout,
-// -3 refused with the carrier's text as the body.
+// -3 refused or -4 decode. A failure carries the carrier's text as the body.
 void exact_account_origin_answered(void *done, int32_t status, const uint8_t *headers,
                                    size_t headers_len, const uint8_t *body, size_t len);
 

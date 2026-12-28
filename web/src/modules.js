@@ -118,7 +118,8 @@ function viewProps(mod, name, raw) {
 }
 
 export function modules(rows = {}, bound = {}, views = {}, events = {}, options = {}) {
-  let mountRoot = null, destroyed = false, callQueue = Promise.resolve(), nonce = 0;
+  /*write-queue{*/let queueOwner;
+  /*}else{*//*}write-queue*/let mountRoot = null, destroyed = false, callQueue = Promise.resolve(), nonce = 0;
   const instances = new Map(), loading = new Map(), mountedViews = new Map();
   /*typed{*/
   const calls = new Set();
@@ -269,8 +270,17 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
     });
     /*}else{*//*}waits*/
     // Calls take turns. A cancelled call may never settle, so it gives up its turn at once.
-    /*login{*/const login = extension === "app" && options.login?.();
-    /*}else{*//*}login*/const turn = callQueue, run = turn.then(async () => {
+    /*login{*/const login = options.login?.();/*}else{*//*}login*//*write-queue{*/
+    // A browser write can still be pending when the next login starts.
+    if (login && login.signal !== queueOwner) {
+      login.signal.addEventListener("abort", () => {
+        instances.get("clipboard")?.impl.destroy();
+        instances.delete("clipboard");
+      }, {once:true});
+      queueOwner = login.signal;
+      callQueue = Promise.resolve();
+    }
+    /*}else{*//*}write-queue*/const turn = callQueue, run = turn.then(async () => {
       // app.ts can give up on this call while it is queued, or while its package loads.
       signal?.throwIfAborted();
       /*login{*/if (login) login.signal.throwIfAborted();
@@ -494,7 +504,8 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
     }
     const namedEvents = Object.fromEntries(NATIVE_EVENT_NAMES.map((n, i) => [n, (p) => dispatchKind(i, p)]));
     namedEvents.emit = (name, ...args) => {
-      /*local{*/
+      /*finder{*/if (extension === "media") return dispatchKind("exact:event:" + name, args);
+      /*}else{*//*}finder*//*local{*/
       if (extension.startsWith("local/")) {
         const type = mod.__exact.events[viewName]?.[name];
         try {

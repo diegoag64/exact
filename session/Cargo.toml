@@ -10,6 +10,7 @@ publish = false
 tzdb = { version = "0.7.4", default-features = false }
 base64 = "0.23"
 png = "0.18"
+imagesize = "0.15"
 ureq = { version = "=3.5.2", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 exact-origin-state = { path = "../engine/origin-state" }

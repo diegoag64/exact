@@ -93,6 +93,7 @@ struct ExactSceneText { var node: UInt32 }
 struct ExactScenePaint { var node: UInt32 = 0 }
 
 typealias Revision = SceneRevision
+func withTextSizeLimits<T>(_ nodes: T, _: Revision) -> T { nodes }
 final class SceneRevision {
   var header = ExactSceneHeader()
   var nodes: [ExactSceneNode] = []
@@ -250,6 +251,11 @@ final class PlatformScroll: CompletionScroll {
   (view as? PlatformScroll)?.material?.contentView ?? owner.rowMaterials[view.tag]?.contentView
     ?? view
 }
+@MainActor func applyPointer(_: SessionView, _: Snapshot, _: UIView, _: UInt32, _: Bool) {}
+final class EdgeRows: UIView {}
+@MainActor func boxEdgeContent(_ view: UIView) -> UIView {
+  view.subviews.first as? EdgeRows ?? view
+}
 final class SceneProgressView: UIProgressView {}
 final class SceneActivityIndicator: UIActivityIndicatorView {}
 typealias RowRecyclePlan = [(old: UInt32, new: UInt32)]
@@ -372,6 +378,7 @@ final class SessionView: UIView {
     plan.map { ($0.new, views.removeValue(forKey: $0.old), nil) }
   }
   func recycledPairedChildren(_ plan: RowRecyclePlan, _ snapshot: Snapshot) -> Set<UInt32> { [] }
+  func pointerGates(_: SceneRevision, _: Snapshot, _: inout Set<UInt32>) {}
   func adoptRecycledViews(_ recycled: RecycledViews) {
     for row in recycled { views[row.new] = row.view }
   }
@@ -420,7 +427,7 @@ final class SessionView: UIView {
   func imageFace(_ id: UInt32) {}
   func worldFace(_ id: UInt32) {}
   func glyphTextFace(_ id: UInt32) {}
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
   func headingFont(_ id: UInt32) -> UIFont? { nil }
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func clearDepartingLayers() {}
@@ -1123,15 +1130,23 @@ struct FoldApplierProbeMain {
     check(port.contentOffset.y == 410, "glass hid the reader")
     for id: UInt32 in [2, 4, 5] { port.addSubview(list.views[id]!) }
     port.material = nil
-    port.contentOffset.y = 430
-    render(21, reply: 460, drop: true)
-    check(port.contentOffset.y == 450, "removal lost the next visible row")
-    port.contentOffset.y = 460
+    padding.removeFromSuperview()
+    list.rowMaterials[2] = nil
+    let edge = EdgeRows()
+    list.views[2]!.addSubview(edge)
+    edge.addSubview(list.views[3]!)
+    port.contentOffset.y = 415
+    render(21, reply: 460)
+    check(port.contentOffset.y == 435, "an extended row hid the reader")
+    port.contentOffset.y = 450
+    render(22, reply: 480, drop: true)
+    check(port.contentOffset.y == 470, "removal lost the next visible row")
+    port.contentOffset.y = 480
     list.session = Unmanaged.passUnretained(list).toOpaque()
     list.captureListRows(.init(node: 1, sequence: 1, input_epoch: 0, kind: 1, run: 1, total: 0))
     list.noteListPlacements([])
-    render(22, reply: 480, drop: true)
-    check(port.contentOffset.y == 460, "settled windowed list took a plain row correction")
+    render(23, reply: 500, drop: true)
+    check(port.contentOffset.y == 480, "settled windowed list took a plain row correction")
   }
 
   private static func checkContainerRows(_ check: (Bool, String) -> Void) {

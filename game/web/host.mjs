@@ -119,7 +119,7 @@ export async function open(canvas, options = {}) {
   listen(canvas, 'lostpointercapture', e => cancel(e.pointerId, e));
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up'], ['pointercancel', 'Cancel']]) listen(canvas, event, e => {
     if (MULTI_TOUCH ? phase !== 'Down' && !contacts.has(e.pointerId) : contacts.size && !contacts.has(e.pointerId)) return;
-    if (MULTI_TOUCH && ['Down', 'Cancel'].includes(phase)) cancel(e.pointerId, e); // A held pointer's second down means its end was lost.
+    if (MULTI_TOUCH && (phase === 'Down' || (phase === 'Cancel' && ![e.clientX, e.clientY].every(Number.isFinite)))) cancel(e.pointerId, e); // A held pointer's second down means its end was lost.
     if (MULTI_TOUCH && phase === 'Down' && contacts.size >= SLOTS.length) return report(`a contact beyond ${SLOTS.length} is ignored; fix: lift another first`);
     if (event === 'pointerdown') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
     if (['Up', 'Cancel'].includes(phase) && !contacts.has(e.pointerId)) return;

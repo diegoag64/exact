@@ -169,11 +169,13 @@ impl Positioned {
         let sizing = logical_edges(writing, margins.sizing);
         let axes = core::array::from_fn(|axis| {
             let (align, safe) = if inset[axis] == [None; 2] && inherited.is_none() {
-                item_alignment(container, style, axis)
+                let (align, safe) = item_alignment(container, style, axis);
+                // As in Chromium, only the box's own alignment is safe here.
+                let own = abspos_self_alignment(style, axis) != GridAlignment::default();
+                (align, safe && own)
             } else {
                 resolve_alignment(
                     abspos_self_alignment(style, axis),
-                    AlignSelf::Normal,
                     axis,
                     writing,
                     style.writing,

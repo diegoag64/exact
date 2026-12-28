@@ -1,10 +1,14 @@
 //! Reads over `live` sources ask again on their own (LLP 1016.004).
 use crate::{events::Template, plan::Plan, resource::sources};
 
+/// Whether a resource over this source asks again on its own.
+pub(crate) fn live(plan: &exact_plan::Plan, source: &str) -> bool {
+    (plan.fetch_named(source)).is_some_and(|fetch| plan.is_live(fetch.source))
+}
+
 fn reads(plan: &Plan) -> Vec<usize> {
     let rows = plan.resources.iter().enumerate();
-    let live = |name| (plan.fetch_named(name)).is_some_and(|fetch| plan.is_live(fetch.source));
-    rows.filter(|(_, row)| live(plan.str(row.source)))
+    rows.filter(|(_, row)| live(plan, plan.str(row.source)))
         .map(|(index, _)| index)
         .collect()
 }

@@ -80,3 +80,62 @@ func checkNamedChild(_ session: SessionView, _ snap: Snapshot) {
     snap.nodes[id] = nil
   }
 }
+
+@MainActor
+func checkSharedBackground(_ session: SessionView, _ snap: Snapshot) {
+  let (row, pie, entry): (UInt32, UInt32, UInt32) = (620, 621, 622)
+  let box = UIView()
+  let first = UIControl()
+  let second = UIControl()
+  for (id, view) in [(row, box), (pie, first), (entry, second)] {
+    view.tag = Int(id)
+    (id == row ? session : box).addSubview(view)
+    session.views[id] = view
+    snap.nodes[id] = ExactSceneNode(node: id, generation: 1, width: 60, height: 60)
+    snap.parents[id] = id == row ? 1 : Int64(row)
+    if id != row { snap.nodes[id]?.flags = SceneFlag.pressable }
+  }
+  snap.pressFeedback[row] = ExactScenePressFeedback(
+    node: row, opacity: 1, scale: 1, bg_light: 0xff00_00ff, bg_dark: 0xff00_00ff,
+    flags: MotionPressFlag.hasBg | MotionPressFlag.followsControls)
+  snap.pressFeedback[pie] = ExactScenePressFeedback(
+    node: pie, opacity: 0.5, scale: 1, bg_light: 0, bg_dark: 0, flags: MotionPressFlag.hasOpacity)
+  session.syncMotionApply([pie, entry, row])
+  func red(_ expected: Bool, _ when: String) {
+    let fill = box.layer.backgroundColor?.components
+    check(
+      (fill == [1, 0, 0, 1]) == expected, "shared fill \(when) was \(String(describing: fill))")
+  }
+  red(false, "before a press")
+  triggerEvent(first, .touchDown)
+  red(true, "with its own feedback")
+  check(first.alpha == 0.5, "the shared fill replaced the button's own feedback")
+  triggerEvent(second, .touchDown)
+  triggerEvent(first, .touchDragExit)
+  red(true, "while the other button is held")
+  triggerEvent(second, .touchCancel)
+  red(false, "after cancellation")
+  triggerEvent(first, .touchDragEnter)
+  session.syncMotionApply([row])
+  red(true, "after re-entry and repaint")
+  first.isEnabled = false
+  session.syncMotionApply([pie])
+  red(false, "after disabling")
+  triggerEvent(second, .touchDown)
+  triggerEvent(second, .touchUpInside)
+  red(false, "after release")
+  triggerEvent(second, .touchDown)
+  session.retireMotion(entry)
+  red(false, "after removal")
+  session.syncMotionApply([entry])
+  triggerEvent(second, .touchDown)
+  MotionHost.attached(to: session)?.resetRecycled(entry, second, on: session)
+  red(false, "after recycling")
+  for id in [pie, entry, row] {
+    session.retireMotion(id)
+    session.views.removeValue(forKey: id)?.removeFromSuperview()
+    snap.nodes[id] = nil
+    snap.pressFeedback[id] = nil
+    snap.parents[id] = nil
+  }
+}

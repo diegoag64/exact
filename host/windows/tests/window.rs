@@ -432,7 +432,7 @@ fn seeded_computed_list_estimate_explains_the_required_height() {
 "#;
     refused(
         contract::compile(source).unwrap(),
-        "positive literal height",
+        "Give the row estimate a positive number",
     );
     let fixed = source.replace("estimated-item-height=height", "estimated-item-height=42");
     Display::boot(contract::compile(&fixed).unwrap(), (320, 240), 96).unwrap();
@@ -1234,7 +1234,8 @@ mod entry {
         assert!((1..=2).contains(&frames));
         app.deliver(pending.take().unwrap(), show).unwrap();
         app.deliver(input.next().unwrap(), show).unwrap();
-        assert!(app.host.find("pressed").is_none());
+        // In the shell a press stays good while its control is where the person saw it.
+        assert_eq!(app.host.find("pressed").is_some(), cfg!(feature = "shell"));
         for event in [Down(10, 50), Up(10, 50)] {
             app.dispatch(event, show).unwrap();
         }

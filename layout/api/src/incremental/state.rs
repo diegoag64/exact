@@ -59,7 +59,12 @@ impl LayoutJob {
             inline_cache: _, // Non-owning epoch/version-keyed plain-text PreparedCore LRU cache.
             caches_peak: _, // Non-owning high-water mark for post-burst cache eviction.
             deferred,
-            any_standing: _,    // As conservative: only ever set.
+            any_standing: _, // As conservative: only ever set.
+            stands_anew: _,  // Only what is kept longer rests on it.
+            #[cfg(debug_assertions)]
+                forgotten: _,
+            #[cfg(debug_assertions)]
+                edited: _,
             any_general: _,     // Likewise.
             any_handed_over: _, // Likewise.
             declined_under: _,  // As `declined`.
@@ -232,7 +237,8 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         as_wide: _, // Set before the revalidation reads it.
         spent_alone: _,
         moved,
-        framed: _, // Read by the turn's own edits and passes.
+        framed: _,      // Read by the turn's own edits and passes.
+        handed_over: _, // Likewise.
         pending_obs: _,
         run_before: _,
     } = txn;

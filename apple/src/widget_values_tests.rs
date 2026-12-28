@@ -1,5 +1,6 @@
 use super::*;
 use crate::tests::Measured;
+use exact_plan::Value;
 
 fn read(session: &mut Session, names: &str) -> Result<String, i32> {
     let (mut text, mut size) = (std::ptr::null(), 0);
@@ -39,7 +40,7 @@ component App:
 "#;
     let source = source
         .replace("LONG", &long)
-        .replace("WIDE", &"w".repeat(BYTES));
+        .replace("WIDE", &"w".repeat(exact_plan_observe::PERSIST_LIMIT));
     let plan = contract::compile(&source).unwrap().encode();
     let mut session =
         Session::boot::<false>(&plan, 906, 390., 700., 17., Box::new(Measured)).unwrap();

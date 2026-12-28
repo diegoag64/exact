@@ -4,7 +4,7 @@
   private var transition: BackgroundTransition?
   private var generation: UInt32?
 
-  mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode) {
+  mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode, still: Bool) {
     guard let row: ExactSceneTransform = snapshot.row(node.node, .transform),
       row.transitions & 64 != 0
     else {
@@ -16,7 +16,12 @@
       generation = node.generation
       transition = BackgroundTransition()
     }
-    transition?.configure(row.background_timing)
+    var timing = row.background_timing
+    if still {
+      timing.duration = 0
+      timing.delay = 0
+    }
+    transition?.configure(timing)
   }
 
   mutating func reset() {
@@ -139,7 +144,7 @@
   ]
   private static let allResetKeys = layoutKeys.union(scaleKeys).union([
     "exact.transform.translation.x", "exact.transform.translation.y", "exact.opacity",
-    MacPose.key,
+    "exact.label", "exact.label.front", MacPose.key,
   ])
 
   /// A change of one factor animates only its own axis. A held scale can
@@ -217,6 +222,7 @@
   func apply(_ host: SessionView, _ snapshot: Snapshot) {
     guard !prior.isEmpty else { return }
     var around = around
+    let still = skipsTransitions(host)
     let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     let time = CACurrentMediaTime()
     for (id, old) in prior {
@@ -248,7 +254,7 @@
         restart: Bool = false, clocked: Bool = false
       ) {
         let name = (layout ? "exact.layout." : "exact.") + key
-        if timing.duration + timing.delay <= 0 {
+        if timing.duration + timing.delay <= 0 || still && (from != to || restart) {
           layer.removeAnimation(forKey: name)
           if key == "opacity" { fadeShadows(nil) }
           return
@@ -319,7 +325,7 @@
         }
       }
       if poses {
-        MacPose.play(layer, from: old.row, to: row, now, resizes: boxClock != nil)
+        MacPose.play(layer, from: old.row, to: row, now, resizes: boxClock != nil, still: still)
       } else if row.transitions & 1 != 0, hidden || size == old.size {
         let timing = row.scale_timing
         if old.row.factors != row.factors || timing.duration + timing.delay <= 0 {

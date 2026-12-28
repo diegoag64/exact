@@ -17,8 +17,8 @@ fn a_text_seed_links_the_gesture_readers_each_host_can_use_later() {
     for (action, resident, pan, bridge) in [
         (BuildAction::LinkOwn(Own::DynamicCore), None, true, true),
         (BuildAction::Compile, Some(&pack), true, true),
-        (BuildAction::Compile, Some(&core), true, false),
-        (BuildAction::Compile, Some(&calls), true, false),
+        (BuildAction::Compile, Some(&core), true, true),
+        (BuildAction::Compile, Some(&calls), true, true),
         (BuildAction::Compile, Some(&canvas), false, false),
         (BuildAction::Compile, Some(&canvas_calls), false, false),
         (
@@ -372,6 +372,7 @@ fn every_page_continues_its_colour_and_only_a_bar_follows_it() {
         let painted = sheets || pages;
         assert_eq!(output.contains("func applyFitSheetGround"), painted);
         assert_eq!(output.contains("func routeGround(_ host"), painted);
+        assert_eq!(output.contains("func sheetMaterial("), sheets);
         assert_eq!(output.contains("func stackGround(_ host"), pages);
         assert_eq!(output.contains("func syncClock(_ screen"), pages);
         assert_eq!(output.contains("class ClockScreen: LaunchScreen"), pages);
@@ -380,6 +381,13 @@ fn every_page_continues_its_colour_and_only_a_bar_follows_it() {
             pages || (sheets && chrome_badges)
         );
         assert_eq!(output.contains("if entry.modal_group == 0"), pages);
+        assert_eq!(
+            output.contains("{ paintFitSheet(view, id) }"),
+            pages,
+            "a page asks again when its bars take their place"
+        );
+        // An empty split pane takes the colour of its component.
+        assert_eq!(output.contains("    id = page\n"), pages);
         assert_eq!(
             output.contains("root.presentation != ScenePresentation.inspector.rawValue\n  else"),
             sheets
@@ -705,5 +713,56 @@ fn gestures_select_measurement_and_feedback_independently() {
             measures,
             "{gesture}"
         );
+    }
+}
+
+#[test]
+fn only_a_shared_background_links_descendant_tracking() {
+    use crate::build::{core_product::Selected, swift_link::select_opt_in_hosts, BuildAction};
+    for (state, reloadable, expected) in [
+        ("active", false, false),
+        ("has(:active)", false, true),
+        ("active", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    row:\n      :{state}:\n        background-color=\"red\"\n      button \"Go\"\n"
+        )).unwrap();
+        let mut sources = Vec::new();
+        select_opt_in_hosts(
+            &plan,
+            &crate::root().join("apps/hello"),
+            false,
+            false,
+            reloadable,
+            &mut sources,
+            &Selected::of(&BuildAction::Link),
+        )
+        .unwrap();
+        let links = |file: &str| sources.iter().any(|path| path.ends_with(file));
+        assert!(links("MotionHost.swift"));
+        assert_eq!(links("SharedPress.swift"), expected);
+    }
+}
+
+#[test]
+fn inset_clip_shares_one_activation_per_control_with_press_detail() {
+    for (press_detail, press_activation) in [(false, false), (true, true), (false, true)] {
+        let hooks = SwiftHooks {
+            appearance: true,
+            button: true,
+            text_controls: true,
+            inset_clip: true,
+            press_detail,
+            press_activation,
+            ..Default::default()
+        };
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        for class in ["SceneControl", "SceneButton", "TextControl"] {
+            let method = format!("extension {class} {{\n  override func accessibilityActivate()");
+            assert_eq!(links.matches(&method).count(), 1, "{class}");
+        }
+        assert_eq!(links.contains("guard hasLeafClip(self)"), !press_activation);
+        assert!(links.contains("leafClipContains(self, point)"));
     }
 }

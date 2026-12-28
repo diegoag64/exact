@@ -381,3 +381,38 @@ fn uikit_keeps_the_cached_interval_until_rows_can_change() {
     assert_eq!(lab.snapshot.header.revision, rev);
     assert!(hi >= 990., "cached limit {hi}");
 }
+
+#[test]
+fn a_prepend_inside_a_section_asks_about_rows_a_drag_passed_without_reporting() {
+    let mut lab = Lab::from_source(
+        r#"component App
+  state extra = 0
+  action add
+    extra = 2
+  view
+    column width="100%" height="100%"
+      button "Add" press=add testId="add"
+      list virtualized=true listStyle="grouped" testId="list" width="100%" height=300
+        for s in range(2) key=s
+          section
+            for i in range(80 + extra) key=i - extra
+              row height=48 testId=`r-${s}-${i - extra}`
+                text `Row ${i - extra}`
+"#,
+        Some(0.),
+    );
+    lab.notice(1, 0.);
+    let y = |lab: &mut Lab| {
+        let row = lab.find("r-0-3");
+        lab.snapshot.window_frame(row).unwrap().1
+    };
+    let before = y(&mut lab);
+    let (_, hi) = lab.engine.scroll_quiet_interval(lab.list).unwrap();
+    assert!(hi > 100., "the host can withhold 100 points, {hi}");
+    lab.press("add");
+    assert!(y(&mut lab) > before);
+    let row = lab
+        .row()
+        .expect("the visible rows moved within the same card");
+    assert_eq!((row.kind, row.total), (2, 0.));
+}

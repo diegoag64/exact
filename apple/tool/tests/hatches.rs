@@ -324,8 +324,10 @@ void exact_identifier_cursor_free(struct ExactIdentifierCursor *cursor) {
             .arg(&row_recycle)
             .arg(repo_root().join("apple/tabs/TabBarHost.swift"))
             .arg(repo_root().join("apple/tabs/TabBarLayout.swift"))
+            .arg(repo_root().join("apple/tabs/TabAccessory.swift"))
             .arg(links_swift)
             .arg(&harness)
+            .arg(repo_root().join("apple/tool/tests/hatches/playback/modules/apple/Playback.swift"))
             .arg(&tab_trait_harness)
             .arg(&edge_harness)
             .arg(&shim_o)
@@ -799,4 +801,11 @@ void exact_identifier_cursor_free(struct ExactIdentifierCursor *cursor) {
             String::from_utf8_lossy(&sr.stderr)
         );
     }
+}
+
+#[test]
+fn playback_bar_admits_on_standalone_ios() {
+    let app = repo_root().join("apple/tool/tests/hatches/playback");
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    exact_apple_tool::admit_ios_plan(&plan, &app, false).unwrap();
 }

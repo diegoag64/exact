@@ -12,6 +12,15 @@ fn tier2_hooks_keep_standalone_glyph_text_interactive_and_control_labels_non_int
         !plain.contains("UIContextMenuInteraction") && !plain.contains("UIEditMenuInteraction")
     );
 
+    let mut selected = String::new();
+    swift_hooks::SwiftHooks {
+        tier2_text: true,
+        selected_labels: true,
+        ..Default::default()
+    }
+    .emit(&mut selected);
+    assert!(selected.contains("if showsSelection(view) { return false }"));
+
     let mut tier2 = String::new();
     swift_hooks::SwiftHooks {
         tier2_text: true,
@@ -267,4 +276,113 @@ fn a_symbol_in_a_paragraph_selects_its_room() {
         crate::selection::native_hints(&contract::compile(&source).unwrap())
     };
     assert!(hints("text") && !hints("row"));
+}
+
+#[test]
+fn only_axis_requests_link_the_bar_axis_setter() {
+    let source = include_str!("../../tests/duo_panes/axis/app.contract");
+    let plain = source
+        .replace(r#" -exact-bar-axis="horizontal-only""#, "")
+        .replace(
+            r#" -exact-bar-axis=(reset ? "automatic" : "vertical-preferred")"#,
+            "",
+        );
+    for (source, linked) in [(source, true), (plain.as_str(), false)] {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        hooks.select_chrome_extras(true, &plan, false, &mut Vec::new());
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("item.axisBehavior ="), linked);
+    }
+}
+
+fn menu_plan(container: &str, other_list: bool, preview: bool) -> exact_plan::Plan {
+    let other = if other_list {
+        r#"
+      list listStyle="inset-grouped":
+        section:
+          row:
+            text "Other""#
+    } else {
+        ""
+    };
+    let marker = if preview { "contextPreview=true" } else { "" };
+    let indent = "  ".repeat(container.lines().count());
+    contract::compile(&format!(
+        r#"component App:
+  state count = 0
+  action aim:
+    count = count + 1
+  view:
+    column:
+      {container}
+      {indent}link href="/" contextmenu=aim contextPopover="actions":
+      {indent}  text "Open"{other}
+      column id="actions" popover="auto" role="menu":
+        button appearance="none" {marker} press=aim:
+          text "Preview"
+"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn only_links_in_rows_select_the_row_preview() {
+    for (container, other, row) in [
+        ("column:", false, false),
+        ("column:", true, false),
+        ("list:\n        row:", false, true),
+        (
+            r#"list listStyle="inset-grouped":
+        section:
+          row:"#,
+            false,
+            true,
+        ),
+    ] {
+        for preview in [false, true] {
+            let plan = menu_plan(container, other, preview);
+            for appearance in [false, true] {
+                let mut config = CoreArchivePlan::default();
+                config.uikit.bar_menus = true;
+                let mut hooks = swift_hooks::SwiftHooks {
+                    alerts: true,
+                    hrefs: true,
+                    appearance,
+                    ..Default::default()
+                };
+                let mut out = String::new();
+                let mut sources = Vec::new();
+                hooks.select_plan_chrome(&mut out, &mut sources, &plan, &mut config, false, false);
+                let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+                assert!(linked("LinkMenu.swift"));
+                assert_eq!(linked("LinkContentPreview.swift"), preview);
+                assert_eq!(linked("RowPreview.swift"), row, "{container}");
+                assert_eq!(out.contains("func independentPaint("), row && !appearance);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_back_title_links_its_reader() {
+    let source = include_str!("../../tests/navigation/bar_options.contract");
+    let plain = source.replace(r#" navigationBackDisplay="text""#, "");
+    let automatic = source.replace(r#"="text""#, r#"="automatic""#);
+    let choice = source.replace(r#"="text""#, r#"=(draft == "" ? "automatic" : "text")"#);
+    for (source, linked) in [
+        (source, true),
+        (&plain, false),
+        (&choice, true),
+        (&automatic, false),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        assert_eq!(crate::selection::navigation_chrome(&plan), linked);
+        let mut hooks = swift_hooks::SwiftHooks::default();
+        hooks.select_chrome_extras(true, &plan, false, &mut Vec::new());
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(links.contains("decodeChromeItemSpec(host"), linked);
+    }
 }

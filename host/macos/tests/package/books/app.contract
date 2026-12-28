@@ -1,0 +1,23 @@
+use readBook from "local/book"
+
+routes nav:
+  home "/" Library
+  read "/read" Reader
+
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+
+component Library:
+  view:
+    link "Library" href="/read"
+
+component Reader:
+  mutation book as shape string
+  action inspect:
+    send book = readBook()
+  view:
+    column:
+      button "Inspect" testId="inspect" press=inspect
+      text (book ?? "Reader") testId="result"

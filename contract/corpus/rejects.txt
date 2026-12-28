@@ -270,6 +270,33 @@ component A
   view
     text "a"
 ---
+== syntax-forget-target
+component A:
+  state units = "C"
+  action reset:
+    forget units
+  view:
+    button units press=reset
+---
+== syntax-forget-target
+component A:
+  state units = "C" persist
+  derive label = units
+  action reset:
+    if units != "C":
+      forget label
+  view:
+    button label press=reset
+---
+== syntax-forget-name
+component A:
+  state start = 1
+  state count = start + 1 persist
+  action reset(start: number):
+    forget count
+  view:
+    button count.toString() press=reset(2)
+---
 == syntax-persist-derive
 component A:
   state x = 1
@@ -283,6 +310,12 @@ component A
   derive d = x persist
   view
     text "a"
+---
+== syntax-state-storage
+component App:
+  state selection = "" persist window
+  view:
+    text selection
 ---
 == type-initializer-scope
 component App:
@@ -1467,6 +1500,33 @@ component A
   mutation shared as shape bool
   action go
     send shared = share(url="https://example.com")
+  view
+    button press=go
+      text "a"
+---
+== type-show-file-argument
+# The name that the viewer shows is named (LLP 1069.012).
+component A
+  action go
+    showFile("app:/data/plan.pdf", "Plan.pdf")
+  view
+    button press=go
+      text "a"
+---
+== type-show-file-argument
+# A literal file is one of the app's own.
+component A
+  action go
+    showFile("https://example.com/plan.pdf")
+  view
+    button press=go
+      text "a"
+---
+== type-show-file-argument
+# Both are strings.
+component A
+  action go
+    showFile("app:/data/plan.pdf", title=3)
   view
     button press=go
       text "a"
@@ -2789,6 +2849,19 @@ source oneNote(id: string) -> Note:
 component A:
   state draft = "1"
   resource note = oneNote(draft) as shape Note else empty() keep
+  view:
+    text "a"
+---
+== lower-resource-keep-method
+type Note = {
+  title: string,
+}
+source find(text: string) -> Note:
+  url "https://notes.example/find"
+  method "POST"
+  body json
+component A:
+  resource note = find("milk") as shape Note else empty() keep
   view:
     text "a"
 ---

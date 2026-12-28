@@ -142,6 +142,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         session.pane_requests_projected();
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
+        #[cfg(any(exact_window_requests, feature = "development"))]
+        self.open_window_requests();
         #[cfg(any(exact_orientationlock, feature = "development"))]
         self.orientation.open();
         self.session = Some(session);

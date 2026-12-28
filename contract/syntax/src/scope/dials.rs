@@ -415,6 +415,7 @@ impl RuntimeDial {
         let initial = number(self.initial, self.span);
         if self.persist {
             root.persist.push(Persist {
+                restore: false,
                 name: slot.clone(),
                 span: self.span,
             });

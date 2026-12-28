@@ -16,7 +16,7 @@ internal class Tier2Host {
     private val glyphFaces = HashMap<Int, String>(16)
     private val nodeWires = HashMap<Int, String>(64)
     private val nodeDocs = HashMap<Int, ExglWire.DecodedDocument>(64)
-    private val renderer = GlyphTextRenderer()
+    internal val renderer = GlyphTextRenderer()
     private var utf8Scratch = ByteArray(256)
     private var lastFontScale = Float.NaN
     private var lastLocaleTags: String? = null

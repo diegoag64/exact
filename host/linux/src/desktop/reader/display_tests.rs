@@ -235,6 +235,52 @@ fn seeded_documents_show_between_native_text_and_talk_with_the_app() {
     assert!(passed.get());
 }
 
+#[gtk4::test]
+#[ignore = "requires an isolated display with WebKitGTK 6"]
+fn a_frame_that_asks_for_the_height_of_its_document_gets_what_it_has_without_asking() {
+    let page = |height| {
+        format!("data:text/html,<style>body{{margin:0;height:{height}px}}</style>{height}")
+    };
+    let frame = r#"iframe page sandbox="" width=300 max-height=240"#;
+    let source = format!(
+        "component App:\n  state page = \"{}\"\n  action grow:\n    page = \"{}\"\n  action fill:\n    page = \"{}\"\n  view:\n    column align-items=\"start\":\n      {frame}\n      {frame} frame-sizing=\"content-height\"\n      button \"Grow\" press=grow\n      button \"Fill\" press=fill\n",
+        page(60),
+        page(180),
+        page(480),
+    );
+    let plan = contract::compile(&source).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let app = api::describe(root.path(), &plan, false).unwrap();
+    let passed = Rc::new(Cell::new(false));
+    let done = passed.clone();
+    glib::spawn_future_local(async move {
+        until("the window", || {
+            window().is_some_and(|w| readers(&w).len() == 2)
+        })
+        .await;
+        let window = window().unwrap();
+        for (press, height) in [(None, 60), (Some("Grow"), 180), (Some("Fill"), 240)] {
+            if let Some(name) = press {
+                let mut found = widgets(&window).into_iter();
+                let button = found
+                    .find(|w| w.is::<gtk4::Button>() && widget_text(w).as_deref() == Some(name));
+                let button = button.unwrap().downcast::<gtk4::Button>().unwrap();
+                button.emit_clicked();
+            }
+            until("the height of the document in both frames", || {
+                let heights: Vec<_> = readers(&window).iter().map(Widget::height).collect();
+                heights == [height; 2]
+            })
+            .await;
+        }
+        done.set(true);
+        window.close();
+    });
+    super::super::super::start::show::<false, ()>(app, plan, Default::default(), false, |_| Ok(()))
+        .unwrap();
+    assert!(passed.get());
+}
+
 fn widget_text(widget: &Widget) -> Option<String> {
     let label = widget.first_child()?.downcast::<Label>().ok()?;
     Some(label.text().into())

@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 
+@inline(__always) private func areaDrop<T>(_ area: T, _ text: String) -> String { text }
+
 /// The platform can ask about a drag many times without dropping. Resolve just the hit
 /// chain against the latest publication, and read the pasteboard payload only on drop.
 @MainActor
@@ -93,7 +95,7 @@ final class MacDragDropHost {
     let (source, offset) = area?.sourceForInsertion(at: index) ?? (editor.string, index)
     guard let draft: any MacTextDraft = field ?? area else { return false }
     let payload = fittingText(
-      draft, field == nil ? text : MacDrop.singleLine(text), source,
+      draft, field == nil ? areaDrop(area, text) : MacDrop.singleLine(text), source,
       NSRange(location: offset, length: 0))
     guard !payload.isEmpty else { return false }
     func insertText() {

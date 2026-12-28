@@ -37,12 +37,7 @@ pub fn bake_metal(
     target: MetalTarget,
     math_mode: MetalMathMode,
 ) -> Result<BakedMetalVariant, String> {
-    compile_translation(
-        translate_metal(wgsl, vertex_layouts)?,
-        vertex_layouts,
-        target,
-        math_mode,
-    )
+    bake_metal_parsed(&Shader::parse(wgsl)?, vertex_layouts, target, math_mode)
 }
 
 pub(crate) fn bake_metal_parsed(
@@ -52,30 +47,43 @@ pub(crate) fn bake_metal_parsed(
     math_mode: MetalMathMode,
 ) -> Result<BakedMetalVariant, String> {
     let (sources, stages) = translate(shader, vertex_layouts)?;
-    let translation = MetalTranslation {
-        sources,
-        reflection: shader.reflection.clone(),
-        stages,
-    };
-    compile_translation(translation, vertex_layouts, target, math_mode)
-}
-
-fn compile_translation(
-    translation: MetalTranslation,
-    vertex_layouts: &[VertexLayout],
-    target: MetalTarget,
-    math_mode: MetalMathMode,
-) -> Result<BakedMetalVariant, String> {
-    let (abi, libraries) = compiler::compile(&translation.sources, target, math_mode)?;
-    let variant = BakedMetalVariant::new(
+    let (abi, libraries) = compiler::compile(&sources, target, math_mode)?;
+    let variant = BakedMetalVariant::with_requirements(
         vertex_layouts.to_vec(),
         abi,
-        translation.reflection,
-        translation.stages,
+        shader.reflection.clone(),
+        stages,
         libraries,
+        requires_compute_subgroups(&shader.module),
     );
     variant.verify(target, BUFFER_LIMIT, TEXTURE_LIMIT, SAMPLER_LIMIT)?;
     Ok(variant)
+}
+
+// The original module has already validated with all capabilities.
+// Restrict the probe to reachable compute code so a fragment shader or
+// unused helper cannot require a compute grant.
+pub(crate) fn requires_compute_subgroups(module: &naga::Module) -> bool {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    if !module
+        .entry_points
+        .iter()
+        .any(|ep| ep.stage == naga::ShaderStage::Compute)
+    {
+        return false;
+    }
+    let mut compute = module.clone();
+    compute
+        .entry_points
+        .retain(|ep| ep.stage == naga::ShaderStage::Compute);
+    naga::compact::compact(&mut compute, naga::compact::KeepUnused::No);
+    let caps = Capabilities::all()
+        - (Capabilities::SUBGROUP
+            | Capabilities::SUBGROUP_BARRIER
+            | Capabilities::SUBGROUP_VERTEX_STAGE);
+    Validator::new(ValidationFlags::all(), caps)
+        .validate(&compute)
+        .is_err()
 }
 
 /// Translates each entry the library holds on its own, as the reference executor's
@@ -107,24 +115,21 @@ pub(super) fn translate(
             binding_array: Restrict,
         },
         zero_initialize_workgroup_memory: true,
-        force_loop_bounding: true,
+        force_loop_bounding: !crate::passes::bounded(&shader.module),
         emit_int_div_checks: true,
         ..Default::default()
     };
     let mut stages = Vec::with_capacity(entries.len());
-    for (i, entry) in entries
+    let mut sources = Vec::with_capacity(entries.len());
+    for (index, entry) in entries
         .iter()
         .enumerate()
         .filter(|(_, e)| serves(e, layouts))
     {
-        let (stage, resources) = stage_slots(shader, i, entry, &mappings)?;
+        let (mut stage, resources) = stage_slots(shader, index, entry, &mappings)?;
         options
             .per_entry_point_map
             .insert(entry.name.clone(), resources);
-        stages.push(stage);
-    }
-    let mut sources = Vec::with_capacity(stages.len());
-    for stage in &mut stages {
         let selected = match stage.stage {
             Stages::Vertex => naga::ShaderStage::Vertex,
             Stages::Fragment => naga::ShaderStage::Fragment,
@@ -134,6 +139,13 @@ pub(super) fn translate(
             }
         };
         let is_compute = stage.stage == Stages::Compute;
+        let scratch = crate::passes::scratch(shader, index);
+        options.zero_initialize_workgroup_memory = !scratch.initialized;
+        options.bounds_check_policies.index = if is_compute && scratch.indices_safe {
+            naga::proc::BoundsCheckPolicy::Unchecked
+        } else {
+            Restrict
+        };
         let pipeline = msl::PipelineOptions {
             entry_point: Some((selected, stage.entry_wgsl.clone())),
             vertex_pulling_transform: !is_compute && !mappings.is_empty(),
@@ -149,9 +161,71 @@ pub(super) fn translate(
         let [name] = <[_; 1]>::try_from(info.entry_point_names)
             .map_err(|_| format!("{}: one translated entry", stage.entry_wgsl))?;
         stage.entry_msl = name.map_err(|e| format!("{}: {e}", stage.entry_wgsl))?;
+        let msl = if is_compute {
+            let usage = shader.info.get_entry_point(index);
+            let count = shader
+                .module
+                .global_variables
+                .iter()
+                .filter(|(h, v)| v.space == naga::AddressSpace::WorkGroup && !usage[*h].is_empty())
+                .count();
+            static_scratch(msl, count)?
+        } else {
+            msl
+        };
+        let msl = crate::specialize::metal(shader, index, msl)?;
+        crate::inspect::metal(shader, index, &msl)?;
+        stages.push(stage);
         sources.push(msl);
     }
     Ok((sources, stages))
+}
+
+// Naga emits fixed WGSL workgroup variables as unbound threadgroup
+// references. Exact has no dynamic threadgroup argument table. Declare
+// these variables in the kernel, retaining Naga's initialization and barriers.
+fn static_scratch(msl: String, expected: usize) -> Result<String, String> {
+    if expected == 0 {
+        return Ok(msl);
+    }
+    let (head, kernel) = msl
+        .split_once("kernel void ")
+        .ok_or("missing Metal kernel")?;
+    let (signature, body) = kernel
+        .split_once(") {\n")
+        .ok_or("missing Metal kernel body")?;
+    let (name, args) = signature.split_once('(').ok_or("missing Metal arguments")?;
+    let mut result = format!("{head}kernel void {name}(\n");
+    let mut locals = Vec::new();
+    let mut separator = "  ";
+    // The pinned writer prints one argument per line, with the comma on
+    // the following line. Removing argument zero changes the next prefix.
+    for line in args.lines().filter(|l| !l.trim().is_empty()) {
+        let arg = line.trim().trim_start_matches(',').trim_start();
+        if let Some(reference) = arg.strip_prefix("threadgroup ") {
+            let (ty, name) = reference
+                .rsplit_once("& ")
+                .ok_or("unexpected threadgroup argument")?;
+            locals.push(format!("    threadgroup {ty} {name};\n"));
+        } else {
+            result.push_str(separator);
+            result.push_str(arg);
+            result.push('\n');
+            separator = ", ";
+        }
+    }
+    if locals.len() != expected {
+        return Err(format!(
+            "{name}: expected {expected} threadgroup arguments, found {}",
+            locals.len()
+        ));
+    }
+    result.push_str(") {\n");
+    for local in locals {
+        result.push_str(&local);
+    }
+    result.push_str(body);
+    Ok(result)
 }
 
 fn take_slot(next: &mut u8, limit: u8, kind: &str) -> Result<u8, String> {
@@ -165,7 +239,7 @@ fn take_slot(next: &mut u8, limit: u8, kind: &str) -> Result<u8, String> {
     Ok(slot)
 }
 
-fn stage_slots(
+pub(crate) fn stage_slots(
     shader: &Shader,
     index: usize,
     entry: &ShaderEntryReflection,
@@ -210,21 +284,34 @@ fn stage_slots(
             buffer: None,
             texture: None,
             sampler: None,
-            binding_array_size: None,
+            binding_array_size: (b.kind == BindingKind::TextureHeap).then_some(4),
         };
         use BindingKind::*;
         match b.kind {
-            Uniform | StorageRead | StorageReadWrite => {
+            #[cfg(not(target_arch = "wasm32"))]
+            StorageTextureAtomicR64Uint => return Err("64-bit image atomics require Vulkan".into()),
+            Uniform | StorageRead | StorageReadWrite | TextureHeap => {
                 slot.buffer = Some(take_slot(&mut buffers, buffer_limit, "buffer")?);
                 target.buffer = slot.buffer;
             }
             Texture
             | TextureArray
+            | Texture3d
+            | Texture3dUnfilterable
+            | StorageTexture3dWriteRgba16Float
+            | StorageTexture3dWriteR32Float
+            | StorageTexture3dWriteRgba8Unorm
+            | StorageTextureArrayWriteRgba16Float
+            | StorageTextureArrayWriteR32Float
+            | StorageTextureArrayWriteRgba8Unorm
             | DepthTexture
             | TextureUnfilterable
             | TextureUint
             | StorageTextureWriteRgba16Float
             | StorageTextureWriteR32Float
+            | StorageTextureWriteR32Uint
+            | StorageTextureWriteRg16Float
+            | StorageTextureWriteR8Unorm
             | StorageTextureWriteRgba8Unorm => {
                 slot.texture = Some(take_slot(&mut textures, TEXTURE_LIMIT, "texture")?);
                 target.texture = slot.texture;
@@ -311,4 +398,27 @@ fn vertex_mappings(layouts: &[VertexLayout]) -> Result<Vec<msl::VertexBufferMapp
         });
     }
     Ok(mappings)
+}
+
+#[test]
+fn first_scratch_argument_and_changed_writer_syntax() {
+    let source = "kernel void f(\n  threadgroup T& a\n, uint i\n) {\n}";
+    assert_eq!(
+        static_scratch(source.into(), 1).unwrap(),
+        "kernel void f(\n  uint i\n) {\n    threadgroup T a;\n}"
+    );
+    assert!(static_scratch(source.into(), 2).is_err());
+}
+
+#[test]
+fn subgroup_requirements_follow_reachable_compute_code() {
+    let needs = |source| requires_compute_subgroups(&Shader::parse(source).unwrap().module);
+    assert!(!needs(
+        "fn unused(x:u32)->u32{return subgroupAdd(x);}
+        @compute @workgroup_size(1) fn plain(){}"
+    ));
+    assert!(needs(
+        "@group(0) @binding(0) var<storage,read_write> data:u32;
+        @compute @workgroup_size(1) fn lanes(@builtin(subgroup_size) n:u32){data=n;}"
+    ));
 }

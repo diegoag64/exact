@@ -29,7 +29,7 @@ const READS: [&str; 5] = ["frame", "rangeFrame", "measure", "scrollMetrics", "la
 /// The commands that take an element's `id` as their first argument.
 const COMMANDS: &str =
     "blur captureScreenshot clearStorageData close fastSeek focus hidePopover load navigate \
-    openDevTools openFind reload requestFullscreen requestPictureInPicture scrollBy scrollIntoView \
+    openDevTools openFind reload requestFullscreen requestPictureInPicture flashScrollIndicators scrollBy scrollIntoView \
     selectText setRangeText setSelectionRange showModal showPicker showPopover stopLoading \
     togglePopover traverseHistory";
 

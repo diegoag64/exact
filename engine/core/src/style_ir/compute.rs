@@ -52,10 +52,15 @@ impl StyleSite {
         )>,
         borders: Option<BorderGrid>,
     ) -> Result<ComputedStyle, CoreFault> {
+        let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
         let safe_area = environment.map(|(e, _)| e.values);
+        let reader = body;
+        let outer = reader.limited(parent.map_or(0, ComputedStyle::text_limit));
+        #[cfg_attr(not(exact_text_limit), allow(unused_mut))]
+        let mut body = outer;
         let mut style = ComputedStyle::default();
         style.font_size = body.size.units;
-        style.text.precise_size = body.size.precise;
+        style.text.precise_size = body.precise();
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;
@@ -63,11 +68,21 @@ impl StyleSite {
             style.font_size = p.font_size;
             style.system_line = p.system_line;
         }
-        let rules = self.0.as_ref().map_or(&[][..], |ir| ir.rules.as_slice());
         let metadata = kind == crate::layout_seam::LayoutKind::Metadata;
         let mut declared = 0u128;
         let mut implied = 0u64;
-        if rules.is_empty() && inline.is_empty() {
+        // Translation gives even an unstyled label the initial content box.
+        // Keep the body font and safe area without linking the cascade.
+        if cfg!(exact_text_root) || (rules.is_empty() && inline.is_empty()) {
+            if cfg!(exact_text_root) {
+                if parent.is_some() || !inline.is_empty() {
+                    return Err(CoreFault::InvalidPlan);
+                }
+                if !rules.is_empty() {
+                    style.border_box = false;
+                    implied |= 1 << (StylePropId::BOX_SIZING.0 - 1);
+                }
+            }
             if let Some(p) = parent.filter(|p| p.has_custom_tokens()) {
                 style.tokens = tokens::resolve_tokens(Vec::new(), Some(p), work)?;
             }
@@ -107,6 +122,20 @@ impl StyleSite {
                 StyleOperand::Value(v) | StyleOperand::Implied(v) => Some(v),
                 StyleOperand::Var { token, fallback } => style.token(token).or(fallback),
             };
+            // Every size below reads the body, so the box's own limit comes first.
+            #[cfg(exact_text_limit)]
+            if let Some(StyleValue::Keyword(category)) = winners
+                [usize::from(StylePropId::MAX_TEXT_SIZE.0 - 1)]
+            .and_then(|op| resolve(&style, op))
+            .filter(|&v| StylePropId::MAX_TEXT_SIZE.accepts(v))
+            {
+                body = body.limited(category);
+                style.named = column.tracks_body();
+                if parent.is_none() {
+                    style.font_size = body.size.units;
+                    style.text.precise_size = body.precise();
+                }
+            }
             if safe_area.is_some() {
                 let display = winners[usize::from(StylePropId::DISPLAY.0 - 1)]
                     .and_then(|op| resolve(&style, op));
@@ -180,7 +209,7 @@ impl StyleSite {
                         style.named = true;
                         StyleValue::Points(column.length(id, body)?.to_bits())
                     } else if let StyleValue::Rem(bits) = v {
-                        style.named = column.tracks_body();
+                        style.named |= column.tracks_body();
                         let resolved = range::em_length(body.points(), f32::from_bits(bits))?;
                         if prop.border_width_side().is_some() {
                             StyleValue::Factor(resolved.to_bits())
@@ -312,7 +341,12 @@ impl StyleSite {
             style.set_extension(StylePropId::POINTER_EVENTS, StyleValue::Keyword(0))?;
         }
         // A style that is not computed again when the body changes cannot rely on having its size.
-        let at_body = style.named && style.text.size(style.font_size) == body.points();
+        let at_body = style.named && style.text.size(style.font_size) == reader.points();
+        // A host draws a text without a size row at the reader's size, so a limit sends one.
+        #[cfg(exact_text_limit)]
+        if body != outer {
+            style.text.presence |= 1;
+        }
         style.text.author(
             implied,
             style.written,
@@ -321,6 +355,17 @@ impl StyleSite {
             at_body,
             &mut style.inherits,
         );
+        #[cfg(exact_host_appkit)]
+        if reader.app_selected()
+            && matches!(
+                kind,
+                crate::layout_seam::LayoutKind::Field
+                    | crate::layout_seam::LayoutKind::Select
+                    | crate::layout_seam::LayoutKind::Button
+            )
+        {
+            style.text.presence |= 1;
+        }
         if let Some(p) = parent.filter(|_| style.inherits & INHERITS_COLOR != 0) {
             style.color = p.color;
             style.dark = p.dark;

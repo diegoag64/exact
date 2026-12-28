@@ -561,6 +561,7 @@ final class ReentrantInitModule: ExactModule {
     "update-frame-then-switch", "nested-apply-switch", "x-frame-switch-y",
     "frame-switch", "acc-rot", "trait-probe", "check-loss-in-end":
     return PrimaryModule.self
+  case "playback": return exactModule
   case "prompt-field":
     return PromptHatchModule.self
   case "dispose-on-frame":
@@ -688,6 +689,33 @@ struct HatchProbeMain {
       AppModuleHost.detach(from: reentOwner)
       expect(["R:destroy:inner"], "detaching surviving reentrant host destroys inner once")
     }
+  }
+
+  static func playback() {
+    let host = SessionView()
+    host.session = UnsafeMutableRawPointer(bitPattern: 0x3003)
+    let row = UIView()
+    let button = UIButton()
+    row.addSubview(button)
+    host.views[1] = row
+    host.views[2] = button
+    host.snapshot?.set(.hatch, 1, "playback\0{}")
+    for (label, glyph) in [("Play", "play.fill"), ("Pause", "pause.fill")] {
+      invalidateHatchFace(host, 1)
+      hatchFace(host, 1)
+      check(
+        row.interactions.filter { $0 is UILargeContentViewerInteraction }.count == 1, "one viewer")
+      button.accessibilityLabel = label
+      host.snapshot?.set(.hatch, 2, "playback\0{\"glyph\":\"\(glyph)\"}")
+      hatchFace(host, 2)
+      check(button.showsLargeContentViewer && button.scalesLargeContentImage, "compact button")
+      check(button.largeContentTitle == label, "current playback title")
+      check(button.largeContentImage == UIImage(systemName: glyph), "current playback symbol")
+    }
+    host.dispose()
+    check(!row.interactions.contains { $0 is UILargeContentViewerInteraction }, "viewer retired")
+    check(!button.showsLargeContentViewer, "button retired")
+    _ = takeEvents()
   }
 
   static func main() {
@@ -1412,6 +1440,7 @@ struct HatchProbeMain {
     )
     retainedTickets.removeAll()
     retainedContexts.removeAll()
+    playback()
     exit(0)
   }
 }

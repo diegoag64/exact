@@ -6,15 +6,16 @@ if [ -f "$nv_stage/src/AndroidManifest.xml" ]; then
     manifest="$nv_stage/src/AndroidManifest.xml"
 fi
 
-python3 - "$manifest" "$stage/AndroidManifest.xml" "$pkg" "$app_name" "$drawn" "$allow_cleartext" "$api_level" "${EXACT_ANDROID_ICON:-}" "$has_background_playback" <<'PYEOF'
+python3 - "$manifest" "$stage/AndroidManifest.xml" "$pkg" "$app_name" "$drawn" "$allow_cleartext" "$api_level" "${EXACT_ANDROID_ICON:-}" "$has_background_playback" "$vulkan_optional" <<'PYEOF'
 from pathlib import Path
 import sys
 from xml.sax.saxutils import quoteattr
-source, output, package, label, drawn, cleartext, minimum, icon, playback = sys.argv[1:]
+source, output, package, label, drawn, cleartext, minimum, icon, playback, optional = sys.argv[1:]
 xml = Path(source).read_text().replace('"EXACT_PACKAGE"', quoteattr(package))
 xml = xml.replace('android:minSdkVersion="29"', f'android:minSdkVersion="{minimum}"')
 if drawn:
-    xml = xml.replace('<application', '<uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />\n    <application', 1)
+    required = 'false' if optional else 'true'
+    xml = xml.replace('<application', f'<uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="{required}" />\n    <application', 1)
 if playback == '1':
     permissions = ''.join(f'<uses-permission android:name="android.permission.{name}" />\n    '
                           for name in ['FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK'])
@@ -28,12 +29,14 @@ if icon and Path(icon, 'drawable-xhdpi').exists():
                        for name in ['hardware.touchscreen', 'software.leanback'])
     launcher = '<category android:name="android.intent.category.LAUNCHER" />'
     xml = xml.replace('<application', features + '<application android:banner="@drawable/exact_tv_banner"', 1)
-    xml = xml.replace(launcher, launcher + launcher.replace('LAUNCHER', 'LEANBACK_LAUNCHER'), 1)
+    # Each alternate icon has a launcher entry.
+    xml = xml.replace(launcher, launcher + launcher.replace('LAUNCHER', 'LEANBACK_LAUNCHER'))
 if icon and Path(icon, 'mipmap-anydpi-v26').exists():
     xml = xml.replace('<application', '<application android:icon="@mipmap/exact_app_icon"', 1)
 Path(output).write_text(xml.replace('"EXACT_APP_NAME"', quoteattr(label)))
 PYEOF
 delivery_manifest
+widget_resources
 
 has_pictures=$has_images
 if [ "$has_background_playback$has_media_artwork" = "11" ]; then
@@ -41,6 +44,7 @@ if [ "$has_background_playback$has_media_artwork" = "11" ]; then
 fi
 # The markers of a map can show pictures.
 if [ -f "$nv_stage/src/MapLayers.kt" ]; then has_pictures=1; fi
+if [ "$widget_pictures" = 1 ]; then has_pictures=1; fi
 if [ "$has_pictures$has_video$has_audio$has_fonts$has_sounds" != "00000" ] && [ -d "$app_dir/assets" ] && [ ! -L "$app_dir/assets" ]; then
     python3 - "$app_dir/assets" "$stage/assets/app_assets" "$has_pictures" "$has_video" "$has_fonts" "$has_audio" "$has_sounds" <<'PYEOF'
 import os, shutil, sys
@@ -102,6 +106,7 @@ elif [ -n "${EXACT_ANDROID_ICON:-}" ]; then
     set -- "$stage/icon.zip"
 fi
 if [ -f "$nv_stage/src/sounds.zip" ]; then set -- "$@" "$nv_stage/src/sounds.zip"; fi
+if [ -f "$stage/widgets.zip" ]; then set -- "$@" "$stage/widgets.zip"; fi
 if [ -n "$version_code" ]; then
     set -- "$@" --version-code "$version_code"
 fi
@@ -143,7 +148,7 @@ fi
     if [ -d META-INF/services ]; then
         zip -q -0 -u unsigned.apk META-INF/services/*
     fi
-    zip -q -0 -u unsigned.apk lib/arm64-v8a/*.so
+    zip -q -0 -u unsigned.apk lib/*/*.so
 )
 
 host_tool exact-android-tool check-hybrid-entries "$stage/unsigned.apk"
@@ -172,6 +177,7 @@ set -- \
     verify-hybrid "$stage/signed.apk" \
     --app-dir "$app_dir" \
     --unstripped-android "$stage/unstripped/libexact_android.so"
+set -- "$@" --abis "$abis"
 if [ -n "$pkg_override" ]; then
     set -- "$@" --package "$pkg_override"
 fi
@@ -190,6 +196,7 @@ if [ "$has_colour_roles" = "1" ]; then set -- "$@" --expect-dynamic-colours; fi
 if [ "$has_delivery" = 1 ]; then set -- "$@" --expect-delivery; fi
 if [ "$profile" = host-dev ]; then set -- "$@" --host-dev; fi
 if [ "$dev_host" = 1 ]; then set -- "$@" --all-features; fi
+check_offline_apk
 host_tool exact-android-tool "$@"
 
 if [ -n "$export_kit" ]; then
@@ -204,10 +211,11 @@ if [ -n "$export_kit" ]; then
     git -C "$root" rev-parse HEAD > "$export_kit/commit"
 fi
 mv "$stage/signed.apk" "$out_apk"
+record_published_icons
 if [ -f "$stage/classes-key" ] && ! host_product classes save; then
     echo "Published $out_apk without updating the Android host classes." >&2
 fi
 if [ -f "$stage/dex-key" ] && ! host_dex save; then
     echo "Published $out_apk without updating the host DEX cache." >&2
 fi
-ls -lh "$out_apk" "$stage/lib/arm64-v8a/"*.so "$stage/dex/classes.dex"
+ls -lh "$out_apk" "$stage/lib/"*/*.so "$stage/dex/classes.dex"

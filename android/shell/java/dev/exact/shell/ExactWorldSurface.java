@@ -257,7 +257,8 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
         }
     }
 
-    private float density() {
+    /** Pixels of the window for each point of the page. */
+    float density() {
         return activity.getResources().getDisplayMetrics().density;
     }
 
@@ -284,15 +285,17 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
         windowChanged(holder, format, width, height);
     }
 
-    final void windowChanged(Object holder, int format, int width, int height) {
+    /** Whether the renderer took the size. */
+    final boolean windowChanged(Object holder, int format, int width, int height) {
         synchronized (handleLock) {
             Long token = holders.get(holder);
+            if (handle == 0 || token == null) return false;
             try {
-                if (handle != 0 && token != null) {
-                    nativeSurfaceChanged(handle, token, format, width, height, density());
-                }
+                nativeSurfaceChanged(handle, token, format, width, height, density());
+                return true;
             } catch (IllegalStateException refused) {
                 Log.w("ExactWorldSurface", refused.getMessage());
+                return false;
             }
         }
     }

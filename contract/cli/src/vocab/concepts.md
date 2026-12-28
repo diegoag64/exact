@@ -55,8 +55,8 @@ component App
   `"unchanged"`, `"interrupted"`, `"superseded"` or `"removed"`.
 - `scrollTop=y` on a scroller moves it only when `y` changes, so a second "top" does
   nothing; `scroll=moved` reports the offset (`action moved(x: number, y: number)`),
-  also when `scrollIntoView` or a new layout moved it. Only a finger sends
-  `scrolldragstart` (iOS, Android).
+  also when `scrollIntoView` or a new layout moved it. A person scrolling sends
+  `scrolldragstart` (iOS, Android, macOS).
 - To rest on a card or a page, use `scroll-snap-type` and `scroll-snap-align`
   (`contract vocab snap`).
 
@@ -79,10 +79,12 @@ component App
 - `"x mandatory"`, `"y mandatory"` and `"both mandatory"` always rest on an element. `"x"`,
   `"y"` and `"both"` do so only near one.
 - `scroll-snap-align` is `"start"`, `"center"` or `"end"`. `scroll-padding` moves the edges.
-- `scroll-snap-stop="always"` stops a flick at the next element: the web, iOS and Android.
-  `exact check` refuses it for macOS, Linux and Windows, which take the other two.
+  On macOS, `scroll-padding-bottom=80` keeps the end of an `iframe` document clear of a bar
+  over it. It works with both `sandbox=""` and `sandbox="allow-scripts"`.
+- `scroll-snap-stop="always"` stops a flick at the next element on the web, iOS, macOS and Android.
+  `exact check` refuses it for Linux and Windows, which take the other two.
 - `scrollsnapchange=settled` tells an action which element the scroll came to rest on:
-  `action settled(e: SnapEvent)` reads `e.snapTargetInline?.id`. The web and Android.
+  `action settled(e: SnapEvent)` reads `e.snapTargetInline?.id`. Web, standalone iOS apps, macOS and Android.
 
 ## rich-text: a highlighted or pressable word in a paragraph
 names: runs, highlight, attributed-string, inline-link
@@ -507,14 +509,13 @@ component App
 - An alert that only tells ("Couldn't save.") is a `text` and one closing button, no action:
   the platform's one-button alert. Set the message in state, then `showModal(id)`
   (`contract vocab error-alert`). Leave `closedby` unwritten: iOS has no dismissible form of it.
-- An alert has no outside: Escape and Back cancel it (the Mac's one-button alert takes Return,
-  not Escape, as AppKit's does), a tap beside it does nothing. Leave
-  `closedby` unwritten; `closedby="any"` asks for the platform's dismissible form in its place
-  (an action sheet on an iPhone, a dialog a click outside closes on the web).
-- Leave `press` off Cancel. With one it is another action, and a dialog with no cancel is not an
-  alert: iOS shows a sheet of actions, which a tap beside it closes. To act on a cancel, use the
-  dialog's `close=`. It runs after every way to close, so let each action's `press` set a state
-  that `close=` reads.
+- Escape and Back cancel an alert. A tap beside it does nothing. On the Mac, a lone
+  Cancel button also takes Return. Leave `closedby` unwritten. Use `closedby="any"`
+  for an action sheet on an iPhone or a dialog a click outside closes on the web.
+- A closing button without `press` is Cancel. To run an action on cancellation, give
+  that button a name and add `press=abandon -exact-button-role="cancel"`. Have
+  `abandon` take no parameter. Clicking the button, Escape or Back runs it once.
+  Save and programmatic close skip it. Use the dialog's `close=` for every close.
 - Several actions and no `text` make an action sheet (an "Open in…" chooser). An iPhone
   opens it at its button, or from the bottom before iOS 26. A tap outside closes it. If you
   write no Cancel, iOS and the Mac add one in the person's language; it runs `cancel`,
@@ -571,7 +572,7 @@ More: `contract vocab dates-and-days timers`
 names: persisted, remember, localStorage, AsyncStorage, UserDefaults
 
 A root `state` that ends in `persist` is read before the first frame and saved after every
-change (the page's `localStorage`, `UserDefaults` on Apple): no data module, grant or JSON.
+change (the page's `localStorage`, `UserDefaults` on Apple).
 
 ```contract
 component App
@@ -587,11 +588,12 @@ component App
 ```
 
 - A number, string, bool or record of these, or an option or list of one. Changing a kept
-  record's fields starts the state from its declared value. JSON over 256 KiB (64 KiB on the
-  web) is not saved, and only the log says so: bound a list. Keep data that must survive in
-  a source (`contract vocab files-and-grants`). Only the root's state persists. A test's
-  `reload` relaunches on the same store; so does a drive with `--storage s1` (on the web,
-  with `--keep-storage` too).
+  record's fields starts it from its declared value. JSON over 256 KiB (web: 64 KiB) is not
+  saved; only the log says so. Keep data that must survive in a source
+  (`contract vocab files-and-grants`). Only the root persists. A test's `reload` keeps
+  it; so does a drive with `--storage s1` (web: and `--keep-storage`).
+- `forget units` in an action removes it (web, Linux).
+- `state open = false restore` keeps it with its window or tab instead.
 
 More: `contract vocab persisted-setting`
 
@@ -1217,7 +1219,9 @@ The web, Android, Linux and Windows refuse this `appearance`. Remove it there fo
 names: color-well, colour-picker, UIColorWell, UIColorPickerViewController, NSColorWell, NSColorPanel
 
 `input type="color"` opens the picker of the browser, iOS, macOS or Linux. Its value is
-`#rrggbb` text without opacity. `input` runs for each color a person tries and
+`#rrggbb` text by default. On iOS and macOS, add `alpha=true` to edit opacity
+and receive `#rrggbbaa`, such as `"#ffff0099"` for yellow at 60% opacity.
+`input` runs for each color a person tries and
 `change` once, when the picker closes on another color:
 
 ```contract
@@ -1253,8 +1257,10 @@ Percentages outside 0–100%, negative radial lengths, other length units,
 `calc()`, colour hints, repeating radial/conic gradients, `url()`, `image-set()`
 and `cross-fade()` remain refused.
 
-On iOS, macOS and Android, each `background-image` layer on a view can be linear or radial,
-with percentage stops. Conic and repeating layers and px stops need the web.
+On a view, iOS and macOS paint all four kinds of gradient. Pixel stops must be
+within 16,777,216 px of the start. Android paints linear and radial gradients
+with percentage stops. On these three hosts, use fixed or `light-dark()` colours
+and at most 16 stops per layer after expansion.
 
 ```contract
 component Hatch
@@ -1308,7 +1314,13 @@ component App
 - A checkmark: `role="menuitemradio" aria-checked=(sortKey == "name")` on the row (a toggle:
   `role="menuitemcheckbox"`).
 - A row's second `text`, under the first (a block `button`, or `flex-direction="column"`), is
-  its grey subtitle: `text "Name"` then `text "A to Z"`. Side by side they stay one title.
+  its grey subtitle on iOS and macOS 14.4 or later. For example, write `text "Name"` then
+  `text "A to Z"`. Side by side or on older macOS versions they stay one title.
+- On iOS and macOS, put a symbol before the text. Give it an alternative such as
+  `image "symbol:sf/folder" alt="Folder"` when it distinguishes the destination. The menu
+  includes the alternative in the accessible name unless the button has its own label.
+  From version 27 both systems also get a request to keep that symbol visible. Omit `alt`
+  or write `alt=""` for decoration to leave visibility to the system.
 - An `hr` between rows starts a section; `destructive=true` paints a row red.
 - A titled section is a `column role="group" aria-label="Your presets"` holding its rows, as
   WAI-ARIA groups a menu's items: iOS shows the title over the section
@@ -1426,7 +1438,9 @@ More: `contract vocab list-rows`
 and later, UIKit shows a `UISearchTab` with the tab's own symbol and label.
 
 With no search field, iOS 26.5 sets the tab apart at the trailing end of the bar.
-iOS 27.0 and 27.2 group it with the other tabs. The Mac's sidebar and Android keep the
+iOS 27 and later group it with the other tabs by default. Write `tabPlacement="separate"`
+on the search tab to set it apart without requesting focus. Only iOS takes that word.
+The Mac's sidebar and Android keep the
 tab where it is written. The web, Linux and Windows refuse `rel` on a tab; leave it out
 in an app for them.
 
@@ -1910,6 +1924,8 @@ next group. Leave their size, colour and padding unsaid. A button whose face is 
 written (a status dot beside its label, or a label in a `font-family` of yours) keeps its
 left and right padding as room inside its capsule.
 
+On iOS 27.1 or later, give a header or bottom toolbar button `-exact-bar-axis="horizontal-only"` to hide it when no horizontal bar is available, or `"vertical-preferred"` to favor the side bar. `"automatic"` restores the default.
+
 ```contract
 routes nav
   home "/"
@@ -2056,13 +2072,38 @@ component App
   space. Its controls and selectable text keep their own drag.
 - More: docs/site/pages/contract-grammar.md (lengths).
 
+## showFile: show a file in the viewer of the platform
+names: show-file, open-file, openFile, preview-file, previewFile, view-file, open-pdf, pdf, pdf-viewer, quicklook, quick-look, QLPreviewController, ACTION_VIEW, file-viewer
+
+`showFile("app:/data/plan.pdf", title="Plan.pdf")` shows one file of the app over the page,
+on Android and the web. The viewer gets a copy, and the app hears nothing when it closes.
+`title=` is optional.
+
+```contract
+component App
+  action open
+    showFile("app:/data/plan.pdf", title="Plan.pdf")
+  view
+    button "Open the plan" press=open
+```
+
+On Android, add `"fs.read app:/data"` to `grants` in `app.json`. The file can have up to 16 MiB
+and opens in the app that the person has for its type.
+
+On the web, enable `app-sources` and export `shareFiles(paths)` from `app.ts`, which returns a
+`File` for each path. A PDF, plain text, a picture, audio or video opens in a new tab. HTML, SVG,
+XML and other types are saved as a download.
+
+On iOS and macOS, a module of the app can open Quick Look.
+
 ## share: share text, a link or a picture of an element
 names: share-sheet, sharesheet, UIActivityViewController, NSSharingServicePicker, navigator.share, Share.share, Sharing.shareAsync, shareAsync, share-card, share-image, share-png
 
-`share(title=, text=, html=, url=, files=)` opens the system share sheet. Pass
-`text=` for a message or `url=` for a link. On iOS and macOS, each
+`share(title=, text=, html=, url=, files=, preview=)` opens the system share sheet. Pass
+`text=` for a message or `url=` for a link. On iOS, macOS and Android, each
 `"#id"` in `files=` shares a picture of that element as it appears on
-screen. The web and Android reject a picture outside
+screen. The element needs something of its own to draw, such as a
+`background-color`: a box that only arranges its children is refused. The web rejects a picture outside
 `if page.canSharePictures`, where `page` is an `exactPage()` resource.
 On the web, `files=` takes the `app:/` paths of files that the app holds:
 enable `app-sources` in `app.json` and export `shareFiles(paths)` from
@@ -2070,6 +2111,10 @@ enable `app-sources` in `app.json` and export `shareFiles(paths)` from
 receiver sees. Share files only where `page.canShareFiles` is true.
 `html=` beside `text=` is a formatted version of the same text, for
 receivers such as Mail and Notes. The web and Android share `text=` only.
+On iOS and macOS, `preview="#id"` shows another element of the screen in the
+share sheet, such as the chart of a tall report. The receiver gets only what the
+other arguments name. The web and Android refuse it: put that call inside
+`if page.platform == "ios"` or `"macos"`.
 
 ```contract
 component App:
@@ -2079,15 +2124,16 @@ component App:
     share(url="https://example.com/sample")
   view:
     column padding=16 gap=12:
-      column id="card" padding=16:
+      column id="card" padding=16 background-color="-exact-secondary-grouped-background":
         text "Sample"
       button "Share Card" press=shareCard
       button "Share Link" press=shareLink
 ```
 
-On the web, `send outcome = share(url=link)` with `mutation outcome as shape string`
-gives the app `"handoff"` or `"cancelled"`, and `failed(outcome)` is true when the
-sheet did not open or its share failed. The other hosts refuse it.
+With `mutation outcome as shape string`, use `send outcome = share(url=link)` to
+learn how the share ended. iOS and macOS give `"completed"` or `"cancelled"`.
+The web gives `"handoff"` or `"cancelled"`. A refusal or error sets `failed(outcome)`.
+Omit `preview=` when using `send`. Android, Linux and Windows refuse this form.
 
 A browser can lack a share sheet. Show the button where the `canShare` field
 of `exactPage()` is true, and a `copyText` button elsewhere. When a host
@@ -2097,7 +2143,7 @@ not an error.
 On iOS, macOS and Android, `exactPage().canShareFiles` is false even with
 an `fs.read` grant. The host check rejects a literal `app:/` path in
 `files=` outside `if page.canShareFiles`. If a computed entry is a path,
-iOS and macOS refuse the whole request at run time.
+all three refuse the whole request at run time.
 
 ## use: an app in several `.contract` files
 names: import, imports, export, exports, require, include, multiple files, several files, split, by platform, platform-specific file
@@ -2179,8 +2225,14 @@ names: qr, qr code, qr-code, qrcode, barcode, barcodes, scan, scanner, webcam, t
 
 Contract has no camera tag. A camera is a view of a package.
 
-- For a live picture on iOS, macOS and the web, run `exact module install camera`. It adds
+- For a live picture on iOS, macOS, Android and the web, run `exact module install camera`. It adds
   `requestCamera()` and the view `camera-preview` as `local/camera`.
+  Its `shutter` command holds a picture in the view for review. `retake` discards it
+  and resumes the preview. On Android, approve `android.permission.CAMERA` in
+  `android.permissions`.
+- To show the camera and take a photo on iOS, Android or the web, list `@exact/media` in
+  `packages` and write `use Viewfinder as camera-view, takePhoto from "@exact/media"`.
+  Set `facingMode="user"` for the front camera.
 - To read a QR code or barcode from the live picture on iOS, Android and the web, list
   `@exact/barcode-scanner` in `packages` and import its view `barcode-scanner`. `facing="user"`
   scans with the front camera.
@@ -2592,3 +2644,32 @@ component App:
 - The value is one or more literal ids of `dl` elements in the same component and, in a `for`, in the same row.
 - Use it on a box with `role="group" a11y-merge=true`, a `text`, a `button`, a `link` or an element with a widget role. A list inside a merged box stays out of its name.
 - VoiceOver on iOS and macOS has each term and its description under More Content. On Linux and the web, a screen reader can follow the attribute to the list. Android and Windows refuse it.
+
+## files: a file that a person chooses, its bytes and its SHA-256
+names: Picked, file-input, file-picker, pickFiles, sha256, SHA-256, file-hash, checksum
+
+`input type="file"` hands its `change` action a list of `Picked` records. A record describes the
+file and holds no bytes: `path`, `name`, `type`, `size`, `width`, `height`, `duration` and
+`relativePath`.
+
+```contract
+component App:
+  state names: string[] = []
+  action loaded(files: Picked[]):
+    names = files.map(f => f.name)
+  view:
+    column:
+      input type="file" multiple change=loaded aria-label="Choose files"
+      for name in names key=name:
+        text name
+```
+
+- To send the file on iOS, macOS or Linux, pass its `path` to a function in `app.ts` that calls
+  `fetch(url, { method: "PUT", exactBodyFrom: path })`, with the grant `fs.read app:/tmp`
+  (`docs/site/pages/typescript.md#send-an-app-file`).
+- `app.ts` cannot read the bytes there. To compute a SHA-256 or read a header on iOS or macOS,
+  give the `path` to a Swift module of the app, whose `withFile` opens the file
+  (`modules/AUTHORING.md#hash-a-picked-file`).
+- On the web, `pickFiles(files)` in the page module receives the browser's `File` objects, which
+  `crypto.subtle.digest` can hash (`web/DATA.md#trusted-browser-sources`).
+- Android and Windows refuse `input type="file"`. Pick the file in a module there.

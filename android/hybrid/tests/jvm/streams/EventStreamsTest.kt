@@ -12,6 +12,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** What the reader uses of the activity. */
 internal interface ExactActivity {
@@ -113,6 +114,28 @@ internal class Host(pkg: String) {
     }
 
     fun silent() = next(300).let { check(it == null) { "got $it after the end" } }
+
+    /** Checks the inputs once [reader], the thread of the only connection, can add no more. */
+    fun silentAfter(reader: Thread) {
+        reader.join(30_000)
+        check(!reader.isAlive) { "the thread of the connection still runs" }
+        owner.submit {}.get()
+        next(0).let { check(it == null) { "got $it after the end" } }
+    }
+}
+
+private fun readers() = Thread.getAllStackTraces().keys.filter { it.name == "ExactStream" }
+
+/**
+ * Waits until this thread is inside a read of its socket. A thread that hears of a stop outside a read
+ * ends by itself and closes its socket, whether or not the stop closed it.
+ */
+private fun Thread.awaitRead() {
+    val deadline = System.nanoTime() + 30_000_000_000
+    while (stackTrace.none { it.className.startsWith("java.net.Socket") && it.methodName == "read" }) {
+        if (!isAlive || System.nanoTime() > deadline) throw TimeoutException("$name reads no socket")
+        Thread.sleep(50)
+    }
 }
 
 internal fun Socket.head(): String {
@@ -300,15 +323,19 @@ object EventStreamsTest {
         },
         "a stopped stream closes its socket and says nothing more" to { host ->
             serving { server ->
+                val others = readers().toSet()
                 host.start(server, 60_000)
+                val reader = (readers() - others).single()
                 server.accept().use {
                     it.head()
                     it.say(HEAD)
                     host.expect(OPEN, 200)
+                    reader.awaitRead()
                     host.stop()
+                    // This end stays open, so only the client can have closed the connection.
                     it.isLeft()
+                    host.silentAfter(reader)
                 }
-                host.silent()
             }
         },
         "a refused connection has a reason" to { host ->
@@ -327,7 +354,10 @@ object EventStreamsTest {
         }
         val seeds = args.toList().chunked(2)
         for ((pkg, name) in seeds) {
-            check(runCatching { cases.getValue(name)(Host("exact.android.$pkg")) }.isFailure) { "$pkg passed: $name" }
+            val refusal = runCatching { cases.getValue(name)(Host("exact.android.$pkg")) }.exceptionOrNull()
+            // A case that could not reach its check refuses nothing.
+            if (refusal is TimeoutException) throw AssertionError("$pkg: $name", refusal)
+            check(refusal != null) { "$pkg passed: $name" }
         }
         println("EventStreamsTest passed; refused ${seeds.size} seeds")
     }

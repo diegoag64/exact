@@ -42,6 +42,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(own: &[Style], held: &[(LayoutKind, &str)]) -> Self {
+        Self::with_title(own, "", held, false)
+    }
+
+    fn with_title(own: &[Style], title: &str, held: &[(LayoutKind, &str)], nested: bool) -> Self {
         let mut inputs = SessionInputs::from(1);
         inputs.native_button_sizing = true;
         inputs.measure = Some(Rc::new(measure));
@@ -54,10 +58,15 @@ impl Fixture {
                     t.layout_node(text, parent, kind, space, StyleSite::default())
                 };
                 let root = node(None, LayoutKind::Container, "")?;
-                let button = node(Some(root), LayoutKind::Button, "")?;
+                let button = node(Some(root), LayoutKind::Button, title)?;
+                let parent = if nested {
+                    node(Some(button), LayoutKind::Container, "")?
+                } else {
+                    button
+                };
                 let held: Vec<_> = held
                     .iter()
-                    .map(|&(kind, text)| node(Some(button), kind, text))
+                    .map(|&(kind, text)| node(Some(parent), kind, text))
                     .collect::<Result<_, _>>()?;
                 let row = [
                     (P::DISPLAY, V::Display(Display::Flex)),
@@ -231,4 +240,30 @@ fn a_side_that_the_author_pads_is_taken_once() {
         let size = button(&[left, points(P::WIDTH, width)], &[], &[TITLE]);
         assert_eq!(size, [width * 64, height(lines)], "{width}");
     }
+}
+
+#[test]
+fn a_button_measures_its_own_words_like_a_text_child() {
+    for width in [264, 263, 124] {
+        let own = [NORMAL, points(P::WIDTH, width)];
+        let mut direct = Fixture::with_title(&own, TITLE.1, &[], false);
+        let child = Fixture::new(&own, &[TITLE]).size();
+        assert_eq!(direct.size(), child, "{width}");
+        for title in ["Go", TITLE.1] {
+            direct
+                .session
+                .turn(|t| t.set_text(direct.button, title))
+                .unwrap();
+        }
+        assert_eq!(direct.size(), child, "updated at {width}");
+    }
+}
+
+#[test]
+fn a_nested_caption_can_keep_its_title_on_one_line() {
+    let own = [NORMAL, points(P::WIDTH, 164)];
+    let mut nested = Fixture::with_title(&own, "", &[TITLE], true);
+    assert_eq!(nested.size()[1], height(2));
+    nested.set(nested.held[0], NOWRAP.0, Some(NOWRAP.1));
+    assert_eq!(nested.size()[1], height(1));
 }

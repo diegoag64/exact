@@ -52,7 +52,7 @@ private fun glyphBackgrounds(
  */
 private fun glyphInks(
     runs: List<Pair<String, Int>>, paragraphInk: Int, underlined: Boolean = false,
-    shown: String = runs.joinToString("") { it.first },
+    shown: String = runs.joinToString("") { it.first }, underlines: List<Int> = runs.map { 0 },
 ): List<Any> {
     val scene = SceneState()
     val paragraph = SceneNode(1).apply {
@@ -61,6 +61,7 @@ private fun glyphInks(
     runs.forEachIndexed { i, (words, color) ->
         scene.nodes[i + 2] = SceneNode(i + 2).apply {
             kind = KIND_TEXT; text = words; textFlags = 16; textColor = color; parentId = 1
+            if (underlines[i] != 0) lineInks = LineInks(underlines[i], 0)
         }
     }
     val source = runs.joinToString("") { it.first }
@@ -297,6 +298,11 @@ internal fun testGlyphBackgrounds() {
         requireHybridEquals(
             listOf(Triple(0, 0, RED), Triple(0f, 10f, RED), Triple(1, 1, BLUE), Triple(10f, 20f, BLUE)),
             glyphInks(listOf("a" to RED, "b" to BLUE), WHITE, underlined = true), "a line under each part",
+        )
+        requireHybridEquals(
+            listOf(Triple(0f, 10f, RED), Triple(0, 0, WHITE), Triple(1, 1, WHITE), Triple(10f, 20f, WHITE)),
+            glyphInks(listOf("a" to WHITE, "b" to WHITE), WHITE, underlined = true, underlines = listOf(RED, 0)),
+            "a line of another colour under one part",
         )
     } finally {
         report(jvm)

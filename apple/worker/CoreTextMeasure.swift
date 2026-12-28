@@ -182,6 +182,16 @@ final class WorkerCoreTextMeasurer {
     _ bytes: UnsafeBufferPointer<UInt8>,
     _ offer: Float
   ) -> ExactSceneMetrics {
+    let metrics = fullLines(runs, paragraph, bytes, offer)
+    return trimWorkerMetrics(paragraph, metrics, resolveFont(paragraph.strut))
+  }
+
+  private func fullLines(
+    _ runs: UnsafeBufferPointer<ExactSceneMeasureRun>,
+    _ paragraph: ExactSceneMeasureParagraph,
+    _ bytes: UnsafeBufferPointer<UInt8>,
+    _ offer: Float
+  ) -> ExactSceneMetrics {
     guard !runs.isEmpty else { return ExactSceneMetrics() }
     let authored: CGFloat? =
       paragraph.strut.line_height_set == 0 ? nil : CGFloat(paragraph.strut.line_height)
@@ -525,6 +535,9 @@ func measureWorkerCoreText(
 ) -> ExactSceneMetrics { metrics }
 @inline(__always) private func workerLabelText<T: AnyObject>(_: T, _: String, _: UInt32) -> String?
 { nil }
+@inline(__always) private func trimWorkerMetrics<P>(
+  _: P, _ metrics: ExactSceneMetrics, _: @autoclosure () -> CTFont
+) -> ExactSceneMetrics { metrics }
 @inline(__always) private func workerSingleLabel<T: AnyObject>(
   _: T, _: String, _: CFAttributedString, _: CTFont, _: Float, _: CGFloat, _: Int, _: CGFloat?,
   _: Bool

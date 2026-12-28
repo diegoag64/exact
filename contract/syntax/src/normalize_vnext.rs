@@ -214,9 +214,20 @@ fn component_needs_normalization(c: &Component) -> bool {
         Node::Empty(_) | Node::WithStyle { .. } | Node::Section { .. } | Node::MatchArms { .. } => {
             true
         }
-        Node::Element { attrs, .. } => attrs
-            .iter()
-            .any(|a| a.name == STYLE_LIST_ATTR || a.name == "bind"),
+        Node::Element {
+            tag,
+            positional,
+            attrs,
+            ..
+        } => {
+            attrs.iter().any(|a| {
+                a.name == STYLE_LIST_ATTR
+                    || a.name == "bind"
+                    || (tag == "input" && a.name == "multiple")
+            }) || positional
+                .iter()
+                .any(|word| crate::ast::is_input_multiple(tag, word))
+        }
         _ => false,
     });
     let has_vnext_stmt = c.actions.iter().any(|a| stmts_have_match_arms(&a.body));

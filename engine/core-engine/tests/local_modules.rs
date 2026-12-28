@@ -65,7 +65,8 @@ fn boot_with_source(contract: &str) -> (Plan, CoreEngine, Snapshot) {
     .unwrap();
     fs::write(
         module.join("module.contract"),
-        r#"type Sample = {
+        r#"type Packet = { seq: int, hex: string }
+type Sample = {
   code: string,
 }
 module:
@@ -74,6 +75,7 @@ module:
   read searchCards(deckID: string, query: string, offset: number) -> Sample
   stream observeDeck(deckID: string, search: string, sort: option<string>): Sample latest-value
   stream tally(poll: string): number lossless(2)
+  stream packets: Packet lossless(32)
   view meter-view:
     prop paused: boolean = false
     prop status: string
@@ -242,6 +244,51 @@ fn local_call_carries_its_qualified_identity_and_one_options_record() {
     let reply = Reply::Called(Ok(Value::str("accepted").to_bytes()));
     assert_eq!(engine.deliver(&call.capability, reply), Verdict::Accepted);
     assert!(engine.take_calls().is_empty());
+}
+
+#[test]
+fn folder_outline_keeps_the_expanded_child() {
+    let app =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-list/outline");
+    let entry = app.join("app.contract");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+    else {
+        panic!()
+    };
+    let (mut engine, mut scene) = boot_plan(&plan);
+    let node = scene
+        .tables()
+        .items
+        .iter()
+        .map(|item| item.node.node)
+        .find(|&node| scene.row::<NativeViewData>(node).is_some())
+        .unwrap();
+    for (id, expanded) in [
+        ("a", r#"["a"]"#),
+        ("b", r#"["a","b"]"#),
+        ("a", r#"["b"]"#),
+        ("a", r#"["b","a"]"#),
+    ] {
+        let target = Target::new(
+            scene.header.revision,
+            node,
+            scene.item(node).unwrap().node.generation,
+        );
+        let event = Event::Native {
+            target,
+            kind: NativeEvent::Message,
+            request: 0,
+            value: serde_json::json!({"exact:event":"toggled", "args":[id]}).to_string(),
+        };
+        assert_eq!(engine.post(event), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        present(&mut engine, &mut scene);
+        let (_, data) = scene.row::<NativeViewData>(node).unwrap();
+        let props: serde_json::Value =
+            serde_json::from_str(data.split_once('\0').unwrap().1).unwrap();
+        assert_eq!(props["expanded"], expanded);
+    }
 }
 
 #[test]
@@ -1282,4 +1329,69 @@ component App:
     );
     expect_text(&mut first, "state", "1 true false");
     expect_text(&mut second, "state", "3 false true");
+}
+
+#[cfg(feature = "ssr")]
+#[test]
+fn lossless_changes_send_each_packet_before_disconnect() {
+    packet_burst(false);
+}
+
+#[test]
+fn live_lossless_changes_finish_while_the_stream_is_open() {
+    packet_burst(true);
+}
+
+fn packet_burst(live: bool) {
+    let source = r#"use packets, Packet, read from "local/meter"
+component App:
+  resource packet = packets() as shape Packet
+  mutation result as shape string queue then finished
+  state log = ""
+  action finished:
+    log = log + "!"
+  task collect when current(packet) key=packet.seq:
+    change(record)
+  action record:
+    log = log + packet.hex
+    send result = read(value=packet.hex, count=packet.seq)
+  view:
+    text `${log} ${failed(packet)}` testId="log"
+"#;
+    let (_, mut engine, mut snapshot) = boot_with_source(source);
+    if live {
+        assert_eq!(engine.live_clock(Box::new(|| 1.)), Verdict::Accepted);
+    }
+    let cap = engine.take_calls().remove(0).capability;
+    for (i, hex) in ["0048", "0048", "0049"].into_iter().enumerate() {
+        let seq = i as u64 + 1;
+        let value = Value::record(vec![Value::str(hex), Value::Number(seq as f64)]);
+        assert_eq!(
+            engine.publish_module_value(&cap, seq, value),
+            Verdict::Accepted
+        );
+        #[cfg(feature = "ssr")]
+        if !live && i == 0 {
+            // Leave the completion due. The terminal reply should append "!" after the burst.
+            let call = engine.take_calls().remove(0);
+            let reply = Reply::Called(Ok(Value::str("saved").to_bytes()));
+            assert_eq!(
+                engine.deliver_reply_unlanded(&call.capability, reply),
+                Verdict::Accepted
+            );
+        }
+    }
+    if !live {
+        assert_eq!(engine.deliver(&cap, unavailable()), Verdict::Accepted);
+    }
+    present(&mut engine, &mut snapshot);
+    expect_text(
+        &mut engine,
+        "log",
+        if !live {
+            "004800480049! true"
+        } else {
+            "004800480049 false"
+        },
+    );
 }

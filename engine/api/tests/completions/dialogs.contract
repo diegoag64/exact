@@ -54,5 +54,5 @@ component App:
       if mounted:
         button commandfor="confirm" command="show-modal" testId="invoker":
           text "Invoke"
-        dialog id="confirm" testId="confirm":
+        dialog id="confirm" testId="confirm" aria-label="Confirm":
           text "Confirm"

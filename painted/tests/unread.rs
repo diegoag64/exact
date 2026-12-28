@@ -60,6 +60,14 @@ fn a_drawing_names_the_effect_it_cannot_hold() {
     assert_eq!(unread(moved), ["a transform"]);
 }
 
+/// The lines of a Markdown text say how each run looks.
+#[cfg(all(exact_native, exact_markdown_labels))]
+#[test]
+fn a_drawing_holds_markdown() {
+    let shown = r#"text "**One** [two](https://example.org/)" markup="markdown""#;
+    assert_eq!(unread(shown), [""; 0]);
+}
+
 #[cfg(exact_native)]
 #[test]
 fn a_drawing_knows_the_translucent_boxes_around_it() {
@@ -128,6 +136,32 @@ fn each_part_of_a_page_is_read_apart_from_the_others() {
     assert_eq!(faces(&part), ["In"]);
     let text = part.display.iter().find(|it| of(it)).unwrap();
     assert!(text.faded.is_none() && text.within.is_none());
+}
+
+#[cfg(exact_native)]
+#[test]
+fn the_view_of_a_part_moves_and_fades_it() {
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      column opacity=0.5 transform=\"translateX(5px)\":\n        text \"In\"\n",
+    );
+    let s = page.snapshot();
+    let whole = read(s).unwrap();
+    let moved = |d: &&Drawing| d.unread == Some("a transform");
+    let top = Some(whole.display.iter().find(moved).unwrap().node);
+    let part = read_part(s, Part { top, apart: &[] }).unwrap();
+    let apart = [top.unwrap()];
+    let apart = Part {
+        top: None,
+        apart: &apart,
+    };
+    let around = read_part(s, apart).unwrap();
+    let stands = around.display.iter().find(|d| d.unread == Some(APART));
+    assert!(stands.unwrap().faded.is_none());
+    assert_eq!(part.display.len(), 2);
+    assert!(part
+        .display
+        .iter()
+        .all(|d| d.unread.is_none() && d.faded.is_none()));
 }
 
 #[test]

@@ -355,20 +355,7 @@ pub(crate) fn expanded_style_refusals<'a>(
     }
     // Lowering declares these with the design, after admission: bind this file's own
     // profiles, axes and tokens, never what an earlier compile on this thread left.
-    let _profiles = exact_kernel_style::style::profiled::declarations(
-        file.color_profiles.iter().filter_map(|p| {
-            let descriptor = |name: &str| {
-                p.attrs
-                    .iter()
-                    .find_map(|a| match (&a.value, a.name == name) {
-                        (Expr::Str(value, _), true) if !value.is_empty() => Some(value.as_str()),
-                        _ => None,
-                    })
-            };
-            let intent = descriptor("rendering-intent").unwrap_or("relative-colorimetric");
-            Some((p.name.as_str(), descriptor("src")?, intent))
-        }),
-    );
+    let _profiles = crate::color_profile::lint_scope(file);
     let mut cx = crate::cx::LowerCx::default();
     crate::theme::bind_axes(&mut cx, file);
     let (_theme, _) = crate::theme::lint_scope_folded(&mut cx, file, folding());

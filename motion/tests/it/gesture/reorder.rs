@@ -2,16 +2,15 @@
 
 use exact_motion::gesture::{
     format_reorder_drop_payload, GestureCommit, GestureCommitKind, GestureProgramEvent,
-    GestureRuntime, LiftedVisual, PointerPhase, ReorderDropCommit, ReorderHandleDesc,
-    ReorderKeyDir, ReorderListDesc, ReorderPhase, ReorderSession, ReorderSlot, ReorderStepAction,
-    COMMIT_WIRE_REORDER_DROP, REORDER_AUTOSCROLL_SPEED, REORDER_HOLD_TIMEOUT_S,
+    LiftedVisual, PointerPhase, ReorderDropCommit, ReorderHandleDesc, ReorderKeyDir,
+    ReorderListDesc, ReorderPhase, ReorderSlot, ReorderStepAction, COMMIT_WIRE_REORDER_DROP,
+    REORDER_AUTOSCROLL_SPEED, REORDER_HOLD_TIMEOUT_S,
 };
 use exact_motion::{Change, Engine, Property, Value};
 
-#[path = "../../../../layout/api/tests/support/allocations.rs"]
-mod allocations;
+use super::{allocations, GestureRuntime, ReorderSession};
 
-fn make_list(
+pub(super) fn make_list(
     list_node: u64,
     list_id: &str,
     group: Option<&str>,
@@ -68,7 +67,7 @@ fn make_list(
     (desc, handles)
 }
 
-fn commits(evs: &[GestureProgramEvent]) -> Vec<GestureCommit> {
+pub(super) fn commits(evs: &[GestureProgramEvent]) -> Vec<GestureCommit> {
     evs.iter()
         .filter_map(|e| match e {
             GestureProgramEvent::Commit(c) => Some(c.clone()),
@@ -133,6 +132,7 @@ fn lifted_row_crosses_half_a_row_plus_hysteresis_in_either_direction() {
         let expected = before.map(|key| GestureCommit {
             node: 10,
             kind: GestureCommitKind::ReorderDrop(Box::new(ReorderDropCommit {
+                copy: false,
                 item_key: "c".into(),
                 before_key: Some(key.into()),
                 from_list_id: "rows".into(),
@@ -304,6 +304,7 @@ fn seeded_single_list_reorder_hysteresis_swipe_isolation_and_hold_snap() {
     assert_eq!(
         cs[0].kind,
         GestureCommitKind::ReorderDrop(Box::new(ReorderDropCommit {
+            copy: false,
             item_key: "a".into(),
             before_key: Some("d".into()),
             from_list_id: "tasks".into(),
@@ -1457,8 +1458,11 @@ fn uncommitted_returns_use_the_measured_source_after_parent_motion() {
     }
 }
 
+#[path = "reorder/actions.rs"]
 mod actions;
+#[path = "reorder/clipping.rs"]
 mod clipping;
+#[path = "reorder/landing.rs"]
 mod landing;
+#[path = "reorder/selection.rs"]
 mod selection;
-mod tiles;

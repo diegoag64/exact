@@ -8,7 +8,8 @@
 use crate::build::io;
 use crate::{Product, Result};
 use exact_delivery::{
-    encode_hex, Blob, DeliveryBootstrap, FeatureHost, ANDROID_HOST, FEATURE_HOSTS,
+    encode_hex, Blob, DeliveryBootstrap, FeatureHost, ANDROID_COLLECTION, ANDROID_HOST,
+    FEATURE_HOSTS,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,6 +139,7 @@ pub fn stage_delivery(app: &Path, stage: &Path, facts: &Path, modules: &Path) ->
     let cleartext = fact("cleartext")?;
     let unsupported = [
         (fact("open-url")?, "openURL"),
+        (fact("live-updates")?, "live activities"),
         (fact("drawn")?, "a world or surfaces"),
         (
             assets.join("launch.exls").exists(),
@@ -199,6 +201,9 @@ pub fn stage_delivery(app: &Path, stage: &Path, facts: &Path, modules: &Path) ->
         return Err("the APK has no app.plan".into());
     }
     linked.insert(ANDROID_HOST.into());
+    if embedded.contains_key(ANDROID_COLLECTION.asset) {
+        linked.insert(ANDROID_COLLECTION.feature.into());
+    }
     linked.extend(feature_host().plan_files(&embedded));
     // The engine reads the plans of a compiler with its own schema and no others.
     let schema = (exact_plan::FORMAT_DIGEST, exact_schema::SCHEMA_DIGEST);

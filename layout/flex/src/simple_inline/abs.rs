@@ -1,7 +1,7 @@
 //! Simple `position: absolute` child placement and abs-only flex container fast path.
 use super::patch::solve_child_container;
 use super::support::{scroll_axes, simple_childless_box, ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF};
-use crate::alignment::{cross_packing, Packing};
+use crate::alignment::{static_cross, Packing};
 use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -255,12 +255,7 @@ fn static_entry(parent: &BoxStyle, node: NodeKey, cs: &BoxStyle, content: Layout
     let mut align = [StaticAlignment::Near; 2];
     align[a] =
         Packing::justify(parent.justify_content, reversed).static_alignment(reversed, reversed);
-    let cross = match cs.alignment_in(parent) {
-        AlignItems::Baseline => AlignItems::Start,
-        AlignItems::LastBaseline => AlignItems::End,
-        other => other,
-    };
-    align[1 - a] = cross_packing(cross, false).static_alignment(false, false);
+    align[1 - a] = static_cross(cs, parent, false, false);
     OutOfFlow {
         node,
         static_position: LayoutPoint {

@@ -666,3 +666,25 @@ export function save(): string {{
         assert_eq!(calls, expected);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "taps and holds Undo in an AppKit window"]
+fn repeat_button() -> exact_apple_tool::Result<()> {
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apple/tool/tests")
+        .join(local_fixture::UNDO)
+        .canonicalize()?;
+    forms::probe(
+        entry.parent().unwrap(),
+        &["RepeatButton"],
+        &[
+            "modules/repeat-button/apple/RepeatButton.swift",
+            "modules/repeat-button/macos/Host.swift",
+            "Hold.swift",
+        ],
+    )
+}
+
+#[cfg(target_os = "macos")]
+mod forms;

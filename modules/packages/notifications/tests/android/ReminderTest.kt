@@ -42,11 +42,12 @@ private class Session(val android: Activity = Activity()) {
         at: Double? = null,
     ): Result<ByteArray> {
         val context = ExactModuleContext(androidContext = android).also(leases::add)
-        context.permission = { name ->
+        context.permissions = { names ->
+            val name = names.single()
             asked.add(name)
             dialog?.let { suspendCoroutine(it) }
             manager.enabled = checkNotNull(answer) { "Cannot present without a foreground activation" }
-            manager.enabled
+            mapOf(name to manager.enabled)
         }
         val arguments = Answer().apply {
             list(listOf(Unit), 1) {
@@ -72,7 +73,7 @@ private class Session(val android: Activity = Activity()) {
         return call(ExactModuleContext(androidContext = android), "cancelLocal", arguments)
     }
 
-    private fun call(context: ExactModuleContext, operation: String, arguments: ByteArray): Result<ByteArray> {
+    fun call(context: ExactModuleContext, operation: String, arguments: ByteArray): Result<ByteArray> {
         val invoke = suspend {
             calls.invoke(context, ID, operation, arguments) { _, _, _, _ -> error("view") }
         }
@@ -86,11 +87,12 @@ private class Session(val android: Activity = Activity()) {
 
 private fun Result<*>.denied() = exceptionOrNull() is ExactPermissionDenied
 
-private fun Notification.opens(path: String?) {
+internal fun Notification.opens(path: String?) {
     val open = tap.intent
     check(open.data?.text == path?.let { "https://localhost$it" }) { "opens ${open.data}" }
-    check(open.action == if (path == null) "main:dev.exact.ring" else Intent.ACTION_VIEW)
-    check(open.flags == Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP) { "a tap opens a second page" }
+    check(open.action == if (path == null) Intent.ACTION_MAIN else Intent.ACTION_VIEW)
+    check(open.activity == "exact.android.ExactActivity") { "a tap needs a launcher entry" }
+    check(open.flags == Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP) { "a tap opens a second page" }
     check(tap.flags and PendingIntent.FLAG_IMMUTABLE != 0 && leavesOnTap)
 }
 
@@ -195,6 +197,26 @@ fun main() {
         val shown = press.manager.shown.keys.map { it.removePrefix("exact.reminder.") }.toSet()
         check(shown == setOf("press", "trip")) { "shows $shown" }
     }
+
+    fun Session.reads(status: String, alerts: String) {
+        val answer = call(ExactModuleContext(androidContext = android), "notificationSettings", Answer().apply { list(emptyList<Unit>(), 1) {} }.finish())
+        val text = String(answer.getOrThrow(), Charsets.ISO_8859_1)
+        check(status in text && alerts in text) { "reads $text" }
+    }
+    val settings = off(false)
+    settings.reads("undetermined", "disabled")
+    check(settings.asked.isEmpty()) { "a read asked for the permission" }
+    off(null).run {
+        send("a", ask = true)
+        reads("undetermined", "disabled")
+    }
+    settings.send("a", ask = true)
+    settings.reads("denied", "disabled")
+    settings.manager.enabled = true
+    settings.reads("authorized", "enabled")
+    settings.send("a").getOrThrow()
+    settings.manager.channels.values.forEach { it.importance = NotificationManager.IMPORTANCE_NONE }
+    settings.reads("authorized", "disabled")
 
     // Android 12 has no permission to ask for.
     Build.VERSION.SDK_INT = 32

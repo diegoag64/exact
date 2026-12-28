@@ -65,7 +65,7 @@ final class SessionView: SessionViewBase {
   var wakeStorage, imageLoaderStorage, vectorStoreStorage, fontRegistryStorage: AnyObject?
   var originStartupStorage, toolbarHostStorage, controlServerStorage: AnyObject?
   var menuHostStorage, dialogHostStorage, dragDropHostStorage: AnyObject?
-  var workspaceStorage, boxShadowHostStorage, canonicalStorage: AnyObject?
+  var workspaceStorage, boxShadowHostStorage: AnyObject?
   var glassBackdrops = MacGlassBackdrops()
   var fieldMaterials = MacFieldMaterials()
   let fileDrops = MacFileDrops()
@@ -90,9 +90,9 @@ final class SessionView: SessionViewBase {
   var externalLinks = AppExternalLinks()
   var installedColourScopes: Set<UInt32> = []
   var hiddenByScene: Set<UInt32> = []
+  var textMounts = MacTextMounts()
   var pendingContextMenu: (request: UInt64, retry: (() -> Void)?)?
-  var lastContextMenuItems:
-    [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
+  var lastContextMenuItems: [MacMenuRow] = []
   let appHandle: UnsafeMutableRawPointer?
   let sessionId: UInt64
   let isPrimaryWindow, rootedWindow: Bool
@@ -161,6 +161,7 @@ final class SessionView: SessionViewBase {
     windowPage.stop()
     viewport.stop()
     retireAppPresentations(self)
+    retireMacShares(self)
     interest.dismiss(self)
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
@@ -209,7 +210,7 @@ final class SessionView: SessionViewBase {
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
-    closeMacCanonical(self)
+    closeMacUniform(self)
     closeClipboardWriter(self)
     cancelAppClock(self)
     callsStorage = nil
@@ -220,6 +221,7 @@ final class SessionView: SessionViewBase {
     freeTestIdentifierCursor(identifierCursor)
     identifierCursor = nil
     if let s = session {
+      closeMacAudio(self)
       closeMacVideos(self)
       closeMacReaders(self)
       disposeAllNativeViews()
@@ -241,6 +243,7 @@ final class SessionView: SessionViewBase {
 
   /// Returns the event for AppKit to dispatch, or nil if the page has taken it.
   func monitorInput(_ event: NSEvent) -> NSEvent? {
+    if monitorMacScrollDrag(self, event) { return event }
     if event.type == .keyUp {
       heldKeys.release(event, self)
       return event
@@ -250,6 +253,9 @@ final class SessionView: SessionViewBase {
       return event
     }
     pendingContextMenu = nil
+    if event.type == .leftMouseDown || event.type == .rightMouseDown {
+      mountMacTexts(self, under: event)
+    }
     if event.type == .leftMouseDown { cueMacPress(self, event) }
     if event.window === window { editorIdle.activity() }
     // Dispatch the pending blur before a keystroke can reach the next responder.
@@ -402,7 +408,7 @@ final class SessionView: SessionViewBase {
       return
     }
     resizeViewport(session)
-    showMacCanonical(self)
+    showMacUniform(self)
   }
 
   private func resizeViewport(_ session: UnsafeMutableRawPointer) {
@@ -420,7 +426,7 @@ final class SessionView: SessionViewBase {
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     refreshAllAppearances()
-    showMacCanonical(self)
+    showMacUniform(self)
   }
 
   private(set) var textScale: CGFloat = 1
@@ -599,6 +605,7 @@ final class SessionView: SessionViewBase {
     window?.appearance = next
     appearance = next
     refreshAllAppearances()
+    applyEmbeddedScheme(self, scheme)
   }
 
   /// Apply host commands in action order after their scene is accepted (LLP 1258.001 D3).
@@ -608,6 +615,7 @@ final class SessionView: SessionViewBase {
     var export = MacExportCommand()
     var field = MacFieldCommand()
     var replacement = MacTextReplacement(self, commands.compactMap { $0.0 == 61 ? $0.1 : nil })
+    var picker = MacPickerCommand()
     var ranges = MacRangeCommits()
     for (kind, arg) in commands {
       let saving = export.consume(self, kind, arg)
@@ -615,7 +623,7 @@ final class SessionView: SessionViewBase {
       if replacement.consume(self, kind, arg) || selection || ranges.consume(self, kind, arg) {
         continue
       }
-      if !url.consume(self, kind, arg) && !saving {
+      if !picker.consume(self, kind, arg) && !url.consume(self, kind, arg) && !saving {
         applyMacHostCommand(kind, arg, &reveal)
       }
     }
@@ -632,7 +640,8 @@ final class SessionView: SessionViewBase {
         break
       }
       applyWindowScheme(UInt32(scheme))
-    case 10...15, 53, 83: sharing.apply(self, kind, arg)
+    case 10...15, 53, 83, 105, 110, 111: sharing.apply(self, kind, arg)
+    case 106: flashIndicators(self, arg)
     case 16...52, 54...56, 100...101, Float.leastNormalMagnitude.bitPattern...:
       reveal.apply(self, arg, kind)
     case 2, 60:
@@ -786,7 +795,7 @@ final class SessionView: SessionViewBase {
   }
 
   func presentRefusal(_ message: String) {
-    selectPicks = MacSelectPicks()
+    finishSelectPicks(refused: true)
     routeSheets.retire()
     openingKeys.stop()
     shortcutInput.cancel()
@@ -977,7 +986,7 @@ final class SessionView: SessionViewBase {
         content.layer?.backgroundColor = (own ?? .windowBackgroundColor).cgColor
       }
     }
-    let still = stillMacCanonical(self)
+    let still = stillMacUniform(self, content)
     cacheMacDisplay(self, content, area, picture)
     for (layer, contents) in still { layer.contents = contents }
     if bare { content.layer?.backgroundColor = nil }
@@ -989,7 +998,7 @@ final class SessionView: SessionViewBase {
   /// without a frame at its size throws and leaves the file alone.
   func captureSnapshotPNG(to url: URL, complete: Bool = false) throws -> Bool {
     let front = macInputWindow(self)
-    let content = front === window ? self : front?.contentView ?? self
+    let content = (front === window ? frontAppDialog(self) : front?.contentView) ?? self
     content.layoutSubtreeIfNeeded()
     guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
       throw CocoaError(.fileWriteUnknown)
@@ -1018,12 +1027,12 @@ final class SessionView: SessionViewBase {
 
   /// The mounted element with this testId. The page of another tab and the page under the top one
   /// stay mounted, so the element that is easiest to reach comes first.
-  func nodeByTestId(_ tid: String, drawn: Bool = true) -> UInt32? {
+  func nodeByTestId(_ tid: String) -> UInt32? {
     guard macosHasTestIdentifiers, let snapshot else { return nil }
-    let named = testIds.filter { id, value in
-      value == tid && (!drawn || views[id] != nil || appSearchField(self, id) != nil)
+    // A box that only lays out has no view. It gives way to a control with the same testId.
+    let ranks = testIds.filter { $0.value == tid }.keys.map {
+      ($0, (reach($0), views[$0] == nil ? 1 : 0, snapshot.place($0) ?? .max))
     }
-    let ranks = named.keys.map { ($0, (reach($0), snapshot.place($0) ?? .max)) }
     return ranks.min { $0.1 < $1.1 }?.0
   }
 
@@ -1044,8 +1053,8 @@ final class SessionView: SessionViewBase {
   }
 
   /// The element that a step of a script takes, or why there is none.
-  func stepTarget(_ tid: String, drawn: Bool = true) -> (id: UInt32?, refusal: String) {
-    guard let id = nodeByTestId(tid, drawn: drawn) else {
+  func stepTarget(_ tid: String) -> (id: UInt32?, refusal: String) {
+    guard let id = nodeByTestId(tid) else {
       return (nil, "No element with this testId is mounted.")
     }
     guard reach(id) < 2 else {
@@ -1298,7 +1307,8 @@ final class SessionView: SessionViewBase {
             continue
           }
           let found = target()
-          guard let view = found.id.flatMap({ views[$0] }), let window = view.window else {
+          guard let view = found.id.flatMap({ mountedMacView(self, $0) }), let window = view.window
+          else {
             miss(found.id == nil ? found.refusal : "The element is not in the window.")
             continue
           }
@@ -1324,7 +1334,9 @@ final class SessionView: SessionViewBase {
           applyWindowScheme(name == "dark" ? 2 : name == "light" ? 1 : 0)
         case "hover":
           let found = target()
-          guard let v = found.id.flatMap({ views[$0] }), v.window === pointerRoot.window else {
+          guard let v = found.id.flatMap({ mountedMacView(self, $0) }),
+            v.window === pointerRoot.window
+          else {
             miss(found.id == nil ? found.refusal : "The element is not in the window.")
             continue
           }
@@ -1346,9 +1358,17 @@ final class SessionView: SessionViewBase {
             miss("Write key:<characters> or key:<characters>:<key code>.")
             continue
           }
+          var took = false
           _ = timed {
-            _ = dispatchMacKeyEvent(event)
+            took = dispatchMacKeyEvent(event)
             return true
+          }
+          let editor = macInputWindow(self)?.firstResponder as? NSTextView
+          if !took, editor?.isEditable == true {
+            miss(
+              "A field has the focus and the app took no key. A key step types nothing: write type:<testId>:<text>, submit:<testId> or tab."
+            )
+            continue
           }
         case "tab":
           let (owner, back) = (macInputWindow(self), parts.last == "back")

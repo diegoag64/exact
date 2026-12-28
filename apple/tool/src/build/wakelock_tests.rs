@@ -33,7 +33,15 @@ fn the_reader_links_only_where_the_plan_binds_wakelock() {
     let (header, registry, sources) = linked(true, "exact_clock_shown_").unwrap();
     assert!(header.contains("bool exact_clock_shown_wakelock(void *, ExactWakeRecord *);"));
     assert!(registry.contains("let readWakelock = exact_clock_shown_wakelock"));
-    assert_eq!(sources, ["WakeCombiner.swift", "Wakelock.swift"]);
+    assert_eq!(
+        sources,
+        [
+            "WindowVisibility.swift",
+            "SceneVisibility.swift",
+            "WakeCombiner.swift",
+            "Wakelock.swift"
+        ]
+    );
     let error = linked(true, "exact_worker_").unwrap_err();
     assert!(error.contains("workerEngine"), "{error}");
 }

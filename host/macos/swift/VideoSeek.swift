@@ -1,6 +1,6 @@
 import AppKit
 
-/// Joins the three words of a `fastSeek`: the node of the video, then the second as two halves.
+/// Joins the three words of a `fastSeek`: the node of the player, then the second as two halves.
 /// The other commands of a video follow them.
 struct MacVideoSeek {
   private var target: UInt32 = 0
@@ -12,7 +12,7 @@ struct MacVideoSeek {
     case 81: low = word
     case 82:
       let second = Double(bitPattern: UInt64(word) << 32 | UInt64(low))
-      (host.views[target] as? SceneVideoView)?.seek(to: second)
+      seekMacPlayer(host.views[target], second)
     default: floatMacVideo(host, kind, word)
     }
   }

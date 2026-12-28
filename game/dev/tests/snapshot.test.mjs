@@ -85,6 +85,26 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     }
   });
 
+  test('a page file may lie behind a linked directory of the game, and never behind one that leaves it', () => {
+    const at = makeTemp('exact-page-'), dir = join(at, 'game'), snap = makeTemp('exact-copy-');
+    const links = { public: 'web/dist', target: '.build', away: '../other' };
+    for (const [link, to] of Object.entries(links)) {
+      mkdirSync(join(dir, to), { recursive: true });
+      for (const name of ['index.html', 'app.js']) writeFileSync(join(dir, to, name), `${name} in ${to}`);
+      symlinkSync(to, join(dir, link), 'dir');
+    }
+    const capture = (htmlFile, ...names) =>
+      captureSnapshot({ dir, own: true, engine: ENGINE }, snap, { pageFiles: new Set(names), htmlFile }).page;
+    for (const link of ['public', 'target']) {
+      const page = capture(`${link}/index.html`, `${link}/app.js`);
+      expect([...page.values()].map(String)).toEqual([`index.html in ${links[link]}`, `app.js in ${links[link]}`]);
+      // A link must not hide a spelling that the published address would miss.
+      expect(() => capture(`${link}/index.html`, `${link}/App.js`)).toThrow(`${link}/App.js`);
+    }
+    expect(() => capture('public/index.html', 'away/app.js')).toThrow('Missing page file away/app.js');
+    expect(() => capture('away/index.html')).toThrow('Missing page file away/index.html');
+  });
+
   test('a web preview refuses a changed or linked page descriptor before compiling', async () => {
     const dir = makeTemp('exact-page-'), snap = makeTemp('exact-copy-');
     const game = { dir, own: true, engine: ENGINE };

@@ -197,7 +197,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
     #[cfg(feature = "pointer-events")]
     fn behind_dialog(&self, node: u32) -> bool {
         let top = self.companion.open_modals.last();
-        top.and_then(|id| self.find(id))
+        top.and_then(|id| crate::paint::dialog(&self.companion, id))
             .is_some_and(|dialog| !self.inside(node, dialog))
     }
 

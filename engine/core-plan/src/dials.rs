@@ -141,6 +141,8 @@ pub(crate) fn has_colour(field: F) -> bool {
         | F::ForegroundBlur => true,
         F::ObjectFit
         | F::SymbolRendering
+        | F::SymbolEffect
+        | F::SymbolValue
         | F::ZIndex
         | F::Opacity
         | F::PressHaptic
@@ -364,7 +366,13 @@ pub(crate) fn readers(
         return None;
     }
     let names: Vec<_> = (p.theme.iter())
-        .map(|row| (p.str(row.name), modes::dialled(p, &row)))
+        .flat_map(|row| {
+            // `accent-color="auto"` reads the design's accent.
+            let accent = p.str(row.role).eq_ignore_ascii_case("AccentColor");
+            let names = [Some(p.str(row.name)), accent.then_some("auto")];
+            let dials = modes::dialled(p, &row);
+            names.into_iter().flatten().map(move |name| (name, dials))
+        })
         .filter(|(_, dials)| *dials != 0)
         .collect();
     let hovers = crate::theme::in_batch(links, p, || hovers(p, links));

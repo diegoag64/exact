@@ -182,6 +182,46 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
     fs::write(&ungrouped_path, ungrouped).unwrap();
     compile(&obs_path, &ungrouped_path, &ungrouped_bin);
 
+    let group_seeds = [
+        (
+            "if passive { return [element] }",
+            "if passive && !forAutomation { return [element] }",
+            "empty tabs, automation true",
+        ),
+        (
+            "covered?.contains(child) != true, accessExposed(child",
+            "accessExposed(child",
+            "covered button",
+        ),
+        (
+            "silentDivider || spokenByParagraph",
+            "false && silentDivider || spokenByParagraph",
+            "silent divider",
+        ),
+        (
+            "spokenByParagraph(self, child, false)",
+            "false",
+            "paragraph text",
+        ),
+        (
+            "role.access?.element == false && !named(child, role)",
+            "false",
+            "empty tabs, automation false",
+        ),
+    ];
+    let seeded_groups = group_seeds
+        .iter()
+        .enumerate()
+        .map(|(i, (old, new, failure))| {
+            let changed = acc_src.replacen(old, new, 1);
+            assert_ne!(changed, acc_src, "missing group seed {old}");
+            let output = tmp.path().join(format!("group_{i}"));
+            fs::write(&seeded_acc_path, changed).unwrap();
+            compile(&obs_path, &seeded_acc_path, &output);
+            (output, failure)
+        })
+        .collect::<Vec<_>>();
+
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
@@ -193,6 +233,15 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
         res.status.success() && stdout.contains("OBSERVATION_AND_LIVE_REGION_PASSED"),
         "Observation + Accessibility test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+
+    for (binary, failure) in seeded_groups {
+        let result = run_on_sim(&sim, &binary);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(*failure),
+            "expected {failure}, got {error}"
+        );
+    }
 
     let silent = run_on_sim(&sim, &dropped_bin);
     assert!(
@@ -232,7 +281,12 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
 
 const STYLE_CORNER_CLIP_HARNESS: &str = concat!(
     include_str!("navigation/StyleCornerClip.swift"),
+    include_str!("../../clip/InsetClip.swift"),
     include_str!("../../swift/SnapAreas.swift"),
+    include_str!("../../scroll/SnapChanges.swift"),
+    include_str!("../../swift/SnapRests.swift"),
+    include_str!("../../list-placement/AppliedPlacement.swift"),
+    include_str!("../../list-placement/ListPlacement.swift"),
 );
 
 #[test]
@@ -518,14 +572,18 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     fs::write(&harness_path, &harness).unwrap();
     let badge_path = swift.join("ChromeBadge.swift");
     let support = [
+        "../panes/BarAxis.swift",
         "../panes/ArrangementBar.swift",
         "ChromeReadout.swift",
         "../confirmation/BarConfirmation.swift",
         "../scroll-edge/ClearBar.swift",
         "LeadingTitle.swift",
         "../title/TitleView.swift",
+        "../title/Wordmark.swift",
         "../controls/RepeatTap.swift",
         "../title/TitleSegments.swift",
+        "../keyboard/CommandTarget.swift",
+        "../title/BackTitle.swift",
         "Control.swift",
         "NoTestIdentifiers.swift",
     ]
@@ -549,7 +607,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     fs::write(&seed, &seeded_chrome).unwrap();
     compile_chrome(&seed, &badge_path, &mutant);
 
-    let Some(sim) = acquire_simulator() else {
+    let Some(sim) = own_simulator::acquire_duo_or_ios_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
     };
@@ -632,6 +690,8 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let options = root.join("apple/scene/SearchOptions.swift");
     let segments = root.join("apple/controls/SearchSegments.swift");
     let scopes = root.join("apple/controls/HeaderScopes.swift");
+    let filters = root.join("apple/scene/SearchFilters.swift");
+    let tokens = root.join("apple/search/SearchTokens.swift");
     let field = include_str!("../../swift/Field.swift");
     let offsets = &field[field.find("extension TextInputView {").unwrap()
         ..field.find("extension Snapshot {").unwrap()];
@@ -643,16 +703,29 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let bars = navigation.find("  func barsMoving(").unwrap();
     let end = bars + navigation[bars..].find("\n  }").unwrap() + 4;
     let applier = fs::read_to_string(root.join("apple/swift/ApplierApply.swift")).unwrap();
+    let gates = &applier[applier.find("  typealias HiddenProjection").unwrap()
+        ..applier.find("  @discardableResult").unwrap()];
+    let retire = &field[field
+        .find("    if let field = input as? UITextField {\n      retireSuggestions")
+        .unwrap()
+        ..field
+            .find("    (fieldValues[id], dirtyFields[id], composingFields[id])")
+            .unwrap()];
     let search = applier.find("    prepareHeaderSearch(").unwrap();
     let after = search + applier[search..].find("\n    var ancestors").unwrap();
     let text = format!(
         r#"{}
 {detach}
 typealias TextInputView = UITextField
+extension UITextField {{ var textInputText: String {{ text ?? "" }} }}
 {offsets}
 {}
 extension SessionView {{
 {}
+{gates}
+  func retireEditor(_ input: UIView) {{
+{retire}
+  }}
   func applySearchRemoval(_ snapshot: Snapshot) {{
     let navChanged = false, generations: Set<UInt32> = [], itemRoutes: Set<UInt32> = [10]
     var revision = Revision()
@@ -706,7 +779,8 @@ extension SessionView {{
     let build = |field: &Path| {
         compile_swift(
             &[
-                &seed, field, &controls, &options, &segments, &scopes, &margins, &probe,
+                &seed, field, &controls, &options, &segments, &scopes, &filters, &tokens, &margins,
+                &probe,
             ],
             &[],
             &bin,
@@ -1081,6 +1155,16 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
         .unwrap();
     let join_path = tmp.path().join("JoinLayout.swift");
     fs::write(&join_path, format!("{owner_report}\n{joins}\n")).unwrap();
+    let mount_path = tmp.path().join("Mount.swift");
+    let (_, placement) = include_str!("../../swift/ApplierMount.swift")
+        .split_once("  func placement(")
+        .unwrap();
+    let (_, stack) = include_str!("../../appearance/SessionAppearance.swift")
+        .split_once("  func stackLayer(")
+        .unwrap();
+    let (stack, _) = stack.split_once("\n  }").unwrap();
+    let mount = format!("import UIKit\nextension SessionView {{\n  func stackLayer({stack}\n  }}\n  func placement({placement}");
+    fs::write(&mount_path, &mount).unwrap();
     let bin = tmp.path().join("arrangement");
     compile_swift(
         &[
@@ -1088,10 +1172,11 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
             &host_source,
             &pane_source,
             &join_path,
+            &mount_path,
             &clock,
             &probe,
         ],
-        &[],
+        &["NAVIGATION", "APPEARANCE"],
         &bin,
     );
     let Some(sim) = own_simulator::acquire_duo_or_ios_simulator() else {
@@ -1151,10 +1236,11 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
                 &host_source,
                 &pane_source,
                 &join_path,
+                &mount_path,
                 &clock,
                 &probe,
             ],
-            &[],
+            &["NAVIGATION", "APPEARANCE"],
             &mutant,
         );
         let result = run_on_sim(&sim, &mutant);
@@ -1172,17 +1258,28 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
             "retained arrangement snapped",
         ),
         (
+            "state.mount(host, pair.panes)",
+            "for child in children { host.mount(child) }",
+            "pane descendants",
+        ),
+        (
+            "arrangedParent(self, UInt32(at)) ?? ",
+            "",
+            "pane descendants",
+        ),
+        (
             "      if controller.view.superview !== target {\n        target.addSubview(controller.view)\n        controller.view.frame = frame\n      }",
             "      if controller.view.superview !== target {\n        target.addSubview(controller.view)\n        joinLayout(host) { controller.view.frame = frame }\n      }",
             "initial arrangement animated",
         ),
     ] {
-        assert_eq!(host_text.matches(from).count(), 1, "{from}");
+        assert_eq!(host_text.matches(from).count() + mount.matches(from).count(), 1, "{from}");
+        fs::write(&mount_path, mount.replace(from, to)).unwrap();
         fs::write(&host_seed, host_text.replace(from, to)).unwrap();
         let mutant = tmp.path().join("mutant_host");
         compile_swift(
-            &[&source, &host_seed, &pane_source, &join_path, &clock, &probe],
-            &[],
+            &[&source, &host_seed, &pane_source, &join_path, &mount_path, &clock, &probe],
+            &["NAVIGATION", "APPEARANCE"],
             &mutant,
         );
         let result = run_on_sim(&sim, &mutant);

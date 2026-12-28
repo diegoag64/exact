@@ -6,8 +6,8 @@
 //! words: drop the width (a block or a stretched flex item fills its parent), or say
 //! `box-sizing="border-box"`. Only what is certain is named. The width is exactly `100%` (a
 //! smaller percentage may fit); the box is a container, a button its rows draw (a native
-//! button's box is `border-box`) or a link in a column (elsewhere a link is inline on the
-//! web and takes no width); its parent takes the percentage of its own content (the window,
+//! button's box is `border-box`), a text field or a link in a column (elsewhere a link is
+//! inline on the web and takes no width); its parent takes the percentage of its own content (the window,
 //! a block, or a column: a row's items shrink to fit, a grid's resolve against a cell); a
 //! padding or border that is written with a positive size. A
 //! computed value, a `class` the compiler would have to look through for an unnamed style,
@@ -393,10 +393,11 @@ impl<'a> Padding<'a, '_> {
                     let sized = match tag.as_str() {
                         "button" => drawn(all),
                         "link" => parent == Parent::Column,
+                        "input" | "textarea" => text_field(tag, attrs),
                         tag => container(tag),
                     };
                     if parent != Parent::Other && sized && wide(all) {
-                        flag(*span, &mut self.seen, self.out);
+                        flag(tag, *span, &mut self.seen, self.out);
                     }
                     let inside = (parent_of(tag, all, in_list), in_list || tag == "list");
                     self.walk(children, inside, slots);
@@ -420,6 +421,14 @@ impl<'a> Padding<'a, '_> {
             }
         }
     }
+}
+
+/// Whether an `input` or a `textarea` is a field whose `box-sizing` is `content-box` on every
+/// host. Browsers size a search field by its border box.
+fn text_field(tag: &str, attrs: &[Attr]) -> bool {
+    contract_syntax::input_control(tag, attrs).is_none()
+        && (attrs.iter().filter(|a| a.name == "type"))
+            .all(|a| matches!(&a.value, Expr::Str(kind, _) if kind != "search"))
 }
 
 /// Whether a button is certainly the author's own box, by `appearance` or by a row that no
@@ -471,14 +480,24 @@ fn shown(rows: AttrSlice<'_>) -> bool {
     )
 }
 
-fn flag(span: Span, seen: &mut BTreeSet<(u32, u32, u32, u32)>, out: &mut Vec<LowerError>) {
+fn flag(
+    tag: &str,
+    span: Span,
+    seen: &mut BTreeSet<(u32, u32, u32, u32)>,
+    out: &mut Vec<LowerError>,
+) {
     // A component used twice is inlined twice: one line for its source.
     if !seen.insert((span.source_id, span.line, span.col, span.end_col)) {
         return;
     }
+    // A field without a width fills a column, but not a block.
+    let repair = match tag {
+        "input" | "textarea" => "say `box-sizing=\"border-box\"`",
+        _ => "drop the width (a block or a stretched flex item fills its parent; give a `flex=1` field `min-width=0`) or say `box-sizing=\"border-box\"`",
+    };
     out.push(LowerError {
         id: "lower-width-padding",
-        message: "`width=\"100%\"` with padding is wider than its parent by the padding (the width is of the content, as in CSS's `content-box`), so it runs past its parent and, on a phone, past the screen's right side: drop the width (a block or a stretched flex item fills its parent; give a `flex=1` field `min-width=0`) or say `box-sizing=\"border-box\"`".into(),
+        message: format!("`width=\"100%\"` with padding is wider than its parent by the padding (the width is of the content, as in CSS's `content-box`), so it runs past its parent and, on a phone, past the screen's right side: {repair}"),
         span,
     });
 }

@@ -63,7 +63,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         extra_args: &[Value],
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let sample = self.prepare_input();
+        let sample = self.prepare_input(Some(id));
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_at_args(id, kind, extra_args, sample);
         self.finish_input(id, kind, None, result, writes)
@@ -76,7 +76,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         release: exact_engine_api::MouseRelease,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let clock = self.prepare_input();
+        let clock = self.prepare_input(Some(id));
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_press_at(id, clock, &|session| {
             let node = self.view.numbers.held(id).expect("shown control");
@@ -92,15 +92,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         payload: Option<Value>,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let sample = self.prepare_input();
+        let sample = self.prepare_input(Some(id));
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_at(id, kind, payload, sample);
         self.finish_input(id, kind, None, result, writes)
     }
 
-    pub(in super::super) fn prepare_input(&mut self) -> Option<f64> {
+    pub(in super::super) fn prepare_input(&mut self, _origin: Option<SlotId>) -> Option<f64> {
         #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
+        self.sync_input_frames(_origin);
         self.sample_turn_clock()
     }
 

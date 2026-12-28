@@ -2,11 +2,12 @@
 //! and a CSS pixel size, and a face Core Text substitutes joins the catalogue
 //! by its PostScript name.
 use crate::{
-    certify::{cmap_ascii_mask, cmap_gid, FaceCert},
+    certify::{cmap_ascii_mask, cmap_gid, follow, follow::Rules, FaceCert},
     ffi::*,
     FastHashMap,
 };
 use exact_layout::{FontId, FontMetrics, Lang};
+use std::rc::Rc;
 
 struct Face {
     name: String,
@@ -18,6 +19,8 @@ struct Face {
     cmap: Option<Option<CfData>>,
     /// Lazily parsed 128-bit coverage mask for printable ASCII (`0x20..=0x7E`).
     ascii_cmap: Option<Option<[u64; 2]>>,
+    /// What the face's default rules do to Latin text, once read.
+    rules: Option<Option<Rc<Rules>>>,
 }
 
 impl Face {
@@ -28,6 +31,7 @@ impl Face {
             cert: None,
             cmap: None,
             ascii_cmap: None,
+            rules: None,
         }
     }
 }
@@ -461,6 +465,23 @@ impl Fonts {
             ));
         }
         (face.cert.as_mut().unwrap(), font)
+    }
+    /// What the face's default rules do to Latin text, or `None` for a face
+    /// that no pair table can describe.
+    pub(crate) fn rules(&mut self, id: FontId) -> Option<Rc<Rules>> {
+        let id = self.concrete_id(id);
+        let face = self.faces.get_mut(id.0 as usize)?;
+        let font = &face.font;
+        face.rules
+            .get_or_insert_with(|| follow::face(font).map(Rc::new))
+            .clone()
+    }
+    /// Core Text contradicted the reading of this face's rules.
+    pub(crate) fn refute_rules(&mut self, id: FontId) {
+        let id = self.concrete_id(id);
+        if let Some(face) = self.faces.get_mut(id.0 as usize) {
+            face.rules = Some(None);
+        }
     }
     pub fn metrics(&mut self, id: FontId) -> FontMetrics {
         let id = self.concrete_id(id);

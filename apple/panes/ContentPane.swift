@@ -1,5 +1,7 @@
 import UIKit
 
+@inline(__always) private func nativeViewsShown(_: some UIResponder) {}
+
 @inline(__always) func applyControllerMinimum(
   _: some UIView, _: UInt32, _: UIViewController
 ) -> Bool { false }
@@ -65,6 +67,7 @@ import UIKit
   func report(layout: Bool = false) {
     guard let host, !isSearchResult || root != 0, let view = viewIfLoaded, view.window != nil
     else { return }
+    if layout && !isSearchResult { nativeViewsShown(host) }
     ownerReport.schedule(on: host, for: view, layout: layout) { [weak self] in self?.deliver() }
   }
 

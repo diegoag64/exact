@@ -78,19 +78,21 @@ fn loaded_sheet_stops_preserve_the_declared_index_after_sorting() {
         r#"
 routes nav:
   home "/":
-    form "/form" modal sizing="form" width=640 detents="large,50%" undimmed="50%" edgeAttached=true scrollExpands=false widthFollowsPreferredContentSize=true:
+    form "/form" modal sizing="form" width=640 -exact-sheet-placement="trailing" detents="large,50%" undimmed="50%" edgeAttached=true scrollExpands=false widthFollowsPreferredContentSize=true:
       child "/form/child" modal sizing="page" detents="medium large" scrollExpands=true widthFollowsPreferredContentSize=false
     panel "/panel" modal detents="300 180" undimmed="300"
     fit "/fit" modal detents="fit-content"
     plain "/plain" modal
 component App:
   view:
-    text "Home"
+    column navigationKey="5" navigationPresentation="modal" navigationDetent="fit-content large":
+      text "Home"
 "#,
     )
     .unwrap();
     #[derive(Default)]
     struct Preferences {
+        placements: Vec<(u32, i32)>,
         sizes: Vec<(u32, bool, f64)>,
         options: Vec<(u32, bool, Option<bool>, Option<bool>, usize)>,
     }
@@ -117,13 +119,22 @@ component App:
             ));
         }
     }
+    extern "C" fn place(raw: *mut c_void, route: u32, placement: i32) {
+        unsafe {
+            (*raw.cast::<Preferences>())
+                .placements
+                .push((route, placement));
+        }
+    }
     let mut rows = Preferences::default();
     exact_apple_session::sheet_preferences(
         &plan,
         std::ptr::from_mut(&mut rows).cast(),
         size,
         options,
+        place,
     );
+    assert_eq!(rows.placements, [(2, 3)]);
     assert_eq!(rows.sizes, [(2, true, 640.), (3, false, 0.)]);
     assert_eq!(
         rows.options,
@@ -146,6 +157,13 @@ component App:
             (4, 0, "pt".into(), 300.),
             (5, 0, "fit".into(), 0.),
         ]
+    );
+    stops.clear();
+    exact_apple_session::page_stops(&plan, std::ptr::from_mut(&mut stops).cast(), add);
+    let page = stops[0].0;
+    assert_eq!(
+        stops,
+        [(page, 0, "fit".into(), 0.), (page, 1, "large".into(), 0.)]
     );
 }
 
@@ -546,6 +564,40 @@ component App:
         emitted
     };
     let output = render(source, true);
+    assert!(!output.contains("preferredPlacement"));
+    let placed = render(
+        &source.replace(
+            "modal detents",
+            r#"modal -exact-sheet-placement="trailing" detents"#,
+        ),
+        true,
+    );
+    assert!(placed.contains("case 2: sheet.preferredPlacement = .trailing"));
+    assert!(!output.contains("reportSelectedStop"));
+    let listener = source
+        .replace(
+            "  view:",
+            "  action recordStop(word: string):\n    stop = word\n  view:",
+        )
+        .replace(
+            "navigationSelectedDetent=stop",
+            "-exact-detent-change=recordStop",
+        );
+    let observed = render(&listener, true);
+    assert!(observed.contains("sheetStopIds(view, root)?.firstIndex(of: id)"));
+    let controlled = render(
+        &listener.replace(
+            "-exact-detent-change",
+            "navigationSelectedDetent=stop -exact-detent-change",
+        ),
+        true,
+    );
+    assert!(controlled.contains("let ids = sheetStopIds(view, root)"));
+    assert!(!controlled.contains("row.sheet_stops"));
+    assert!(observed.contains("old.index == index"));
+    assert!(observed.contains("!snapshot.inert(root.node)"));
+    assert!(observed.contains("node.flags & SceneFlag.disabled == 0"));
+    assert!(observed.contains(".detentchange, request: root.visit"));
     assert!(!output.contains("applyRouteGrabber"));
     let only_grabber = source.replace(
         "navigationSelectedDetent=stop",
@@ -595,4 +647,117 @@ component App:
             .id,
         "lower-attr-value"
     );
+}
+
+#[test]
+fn only_a_page_that_limits_its_stops_links_their_change() {
+    let source = r#"
+routes nav:
+  home "/":
+    detail "/detail" modal detents="large 120" undimmed="120"
+component App:
+  state stop = ""
+  state editing = false
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        if e.name == "detail":
+          column navigationKey=`${e.id}` navigationSelectedDetent=stop navigationDetent=(editing ? "large" : "120 large"):
+            text "Content"
+        else:
+          text "Home"
+"#;
+    let render = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = super::super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&plan, true, false, false, false, false);
+        let mut emitted = String::new();
+        hooks.emit(&mut emitted);
+        (hooks.sheet_stops, emitted)
+    };
+    let (limits, swift) = render(source);
+    assert!(limits);
+    // The page owns one table of identifiers, the change and the report without a limit.
+    for part in [
+        r#"case 2: ids = [.large, .init("exact.route.2.pt.1")]"#,
+        "let ids = sheetStopIds(view, root) else",
+        "sheet.largestUndimmedDetentIdentifier.flatMap(stops.firstIndex(of:))",
+        "\n  limitSheetStops(view, root, sheet)\n}",
+        "if change.offered {",
+        "func limitSheetStops(",
+    ] {
+        assert_eq!(swift.matches(part).count(), 1, "{part}");
+    }
+    let listening = source
+        .replace(
+            "  view:",
+            "  action report(word: string):\n    stop = word\n  view:",
+        )
+        .replace(
+            "navigationSelectedDetent=stop",
+            "navigationSelectedDetent=stop -exact-detent-change=report",
+        );
+    let (_, swift) = render(&listening);
+    assert_eq!(swift.matches("func sheetStopIds(").count(), 1);
+    assert!(swift.contains("sheetStopIds(view, root)?.firstIndex(of: id)"));
+    assert!(swift.contains("if change.offered {"));
+    let plain = source.replace(r#" navigationDetent=(editing ? "large" : "120 large")"#, "");
+    let (limits, swift) = render(&plain);
+    assert!(!limits);
+    for part in ["sheetStopIds", "limitSheetStops", "offered", "sheet_stops"] {
+        assert!(!swift.contains(part), "{part}");
+    }
+    // An installed app without that code refuses an update that needs it.
+    let settings =
+        |source: &str| super::super::numbered_settings(&contract::compile(source).unwrap());
+    assert_eq!(settings(source).replace("limits\n", ""), settings(&plain));
+    assert_ne!(settings(source), settings(&plain));
+    // Without a request or an undimmed limit the page still links the change.
+    let bare = source
+        .replace(" navigationSelectedDetent=stop", "")
+        .replace(r#" undimmed="120""#, "");
+    let (_, swift) = render(&bare);
+    assert!(swift.contains("func routeSheetOptions(") && swift.contains("if change.offered {"));
+    assert!(!swift.contains("requestedSheetStop("));
+    let other = bare.replace(
+        "component App:",
+        "    notes \"/notes\" modal detents=\"medium large\" undimmed=\"medium\"\ncomponent App:",
+    );
+    let (_, swift) = render(&other);
+    assert!(swift.contains("func reportSheetInteraction("));
+    assert!(!swift.contains("requestedSheetStop("));
+}
+
+#[test]
+fn a_page_supplies_stops_only_when_the_route_leaves_them_open() {
+    let plan = contract::compile(r#"routes nav:
+  home "/":
+    edit "/edit"
+    share "/share" modal detents="large 300"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="fit-content large" navigationSelectedDetent="large" navigationGrabber="visible" position="absolute" inset=0:
+          text e.name
+"#).unwrap();
+    let mut hooks = super::super::super::SwiftHooks::default();
+    hooks.configure_window_hosts(&plan, true, false, false, false, false);
+    assert_eq!(hooks.route_detents.len(), 1);
+    assert!(hooks.route_grabber && hooks.selected_stop);
+    let [(page, words)] = hooks.page_detents.as_slice() else {
+        panic!("missing page stops")
+    };
+    assert_eq!(words, &["fit-content", "large"]);
+    let mut out = String::new();
+    hooks.emit(&mut out);
+    assert!(out.contains("switch page.site"));
+    assert!(out.contains(&format!(
+        "case {page}: return [fittedRouteDetent(self, visit,"
+    )));
+    assert!(out.contains(&format!(
+        r#"case {page}: ids = [.init("exact.page.{page}.fit.0"), .large]"#
+    )));
+    assert!(out.contains(r#"case 3: ids = [.large, .init("exact.route.3.pt.1")]"#));
+    assert!(owner_policy(&plan).reports_owners());
 }

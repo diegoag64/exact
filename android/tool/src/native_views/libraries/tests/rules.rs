@@ -69,7 +69,7 @@ fn resolve_with(
     // The host's own runtime would only add its classes to the rules.
     let staged = finish(
         Command::new("python3")
-            .args(["-I", "-c", STAGE, work, KOTLIN, ""])
+            .args(["-I", "-c", STAGE, work, KOTLIN, "", "false"])
             .current_dir(&out)
             .env_remove("KOTLIN_STDLIB"),
     );

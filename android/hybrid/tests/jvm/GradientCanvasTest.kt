@@ -221,6 +221,7 @@ object GradientCanvasTest {
         scene.applyDelta(buildDeltaFrame(2L, false, scene.roots, emptyList(), tail = encodeExgrTail(false, upserts = listOf(solid(red, glow)))))
         requireTrue(scene.gradients.isOpaque(1)) { "an opaque layer under a clear one" }
         requireChannelNear(0xFF7F0080.toInt(), scene.gradients.bottomColor(1, 0), 2, "colour at the bottom")
+        requireChannelNear(red, scene.gradients.topColor(1, 0), 2, "colour at the top")
         val empty = TestGradientRow(1, 5f, 0.5f, 5f, 0.5f, listOf(0f to red, 1f to half), true)
         scene.applyDelta(buildDeltaFrame(3L, false, scene.roots, emptyList(), tail = encodeExgrTail(false, upserts = listOf(empty))))
         requireChannelNear(half, renderBox(scene, 1).getPixel(50, 50), 2, "an ellipse without an area")
@@ -404,6 +405,7 @@ object GradientCanvasTest {
             Triple(2, 0, 0),
             Triple(9, white, white),
         )) requireEquals(ground, scene.gradients.bottomColor(id, surface), "ground of the bar's icons: $id")
+        requireEquals(0xFF112233.toInt(), scene.gradients.topColor(3, 0), "ground of the status icons")
 
         val bmp = renderBox(scene, 2)
         // Bottom pixel: 0xCC (204/255 = 0.8) black over white -> 0x33 gray.

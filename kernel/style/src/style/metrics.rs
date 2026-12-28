@@ -227,6 +227,8 @@ mod tests {
             ("grouped-section-top", Number(35.0), Number(10.0)),
             ("grouped-section-top-first", Number(35.33), Number(20.0)),
             ("grouped-header-weight", Number(600.0), Number(700.0)),
+            ("grouped-heading-font", Text("-exact-title3"), Text("-exact-body")),
+            ("grouped-heading-color", Text("-exact-label"), Text("-exact-label")),
             (
                 "grouped-footer-font",
                 Text("-exact-list-footer"),
@@ -255,8 +257,8 @@ mod tests {
         assert_eq!(card.resolve(false), crate::style::Color(0xf9f9_f9ff));
         assert_eq!(card.resolve(true), crate::style::Color(0x2727_27ff));
         assert!(matches!(card, crate::ColorValue::Platform(_)));
-        // The web shares iOS metrics except for list closing space, heading emphasis, the
-        // grouped header's font, which uses the weighted face on iOS, and the prominent heading.
+        // The web shares iOS metrics except for list spacing, heading emphasis and the
+        // grouped header's font, which uses the weighted face on iOS.
         for m in METRICS {
             let emphasis = match m.name {
                 "heading-title-weight" => Some(700.0),
@@ -276,6 +278,28 @@ mod tests {
                     "{}",
                     m.name
                 );
+            } else if m.name == "grouped-heading-weight" {
+                assert_eq!(m.ios, Number(600.));
+                assert_eq!(
+                    [m.macos, m.web, m.neutral, m.material, m.terminal],
+                    [Number(700.); 5]
+                );
+            } else if m.name == "grouped-compact-section-top" {
+                assert_eq!(
+                    [m.ios, m.macos, m.web],
+                    [Number(0.), Number(10.), Number(12.)]
+                );
+            } else if m.name == "grouped-compact-padding-top" {
+                assert_eq!(m.ios, Number(6.));
+                assert_eq!(
+                    [m.macos, m.web, m.neutral, m.material, m.terminal],
+                    [Text("unset"); 5]
+                );
+            } else if m.name == "grouped-compact-list-top" {
+                assert_eq!(
+                    [m.ios, m.macos, m.web],
+                    [Number(29.), Number(0.), Number(23.)]
+                );
             } else if m.name == "grouped-cell-min-height" {
                 assert_eq!(m.ios, Text("-exact-list-cell-height"));
                 assert_eq!(m.web, Number(52.));
@@ -291,18 +315,6 @@ mod tests {
                 assert_eq!(
                     [m.macos, m.web, m.neutral, m.material, m.terminal],
                     [Text("-exact-body"); 5]
-                );
-            } else if m.name == "grouped-heading-font" {
-                assert_eq!([m.ios, m.macos], [Text("1rem"), Text("-exact-body")]);
-                assert_eq!(
-                    [m.web, m.neutral, m.material, m.terminal],
-                    [Text("-exact-title3"); 4]
-                );
-            } else if m.name == "grouped-heading-color" {
-                assert_eq!(m.ios, Text("-exact-secondary-label"));
-                assert_eq!(
-                    [m.macos, m.web, m.neutral, m.material, m.terminal],
-                    [Text("-exact-label"); 5]
                 );
             } else if m.name == "grouped-card-corner-shape" {
                 // Only the Apple hosts have the curve of the system's cards.
@@ -489,7 +501,7 @@ mod tests {
             assert_eq!(m.length, by_name, "{}", m.name);
             marked += usize::from(m.length);
         }
-        assert_eq!(marked, 63);
+        assert_eq!(marked, 64);
         // A `length` row is a length too; a `number` row is not.
         assert!(METRICS
             .iter()

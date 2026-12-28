@@ -43,6 +43,8 @@ fn only_an_app_with_a_reminder_path_links_the_tap() {
         fs::write(&entry, source).unwrap();
         let plan = contract::compile_path(&entry).unwrap();
         let mut packages = ios(&plan, app.path()).unwrap();
+        // The interface that a reused host compiles against has no provider.
+        assert_eq!(packages.can_register(), expected.is_empty());
         packages.launch = launch.into();
         let mut sources = Vec::new();
         let mut registry = String::new();
@@ -50,6 +52,22 @@ fn only_an_app_with_a_reminder_path_links_the_tap() {
         assert!(!registry.contains("Push"), "{registry}");
         let names: Vec<_> = sources.iter().filter_map(|p| p.file_name()).collect();
         assert_eq!(names, expected);
+    }
+}
+
+#[test]
+fn a_mac_app_with_a_reminder_path_compiles_the_tap_into_its_own_host() {
+    let route = root().join("modules/packages/notifications/tests/route");
+    let app = tempfile::tempdir().unwrap();
+    fs::copy(route.join("app.json"), app.path().join("app.json")).unwrap();
+    let entry = app.path().join("app.contract");
+    let source = fs::read_to_string(route.join("app.contract")).unwrap();
+    let plain = source.replace(r#", tapUrl=path("batch", id)"#, "");
+    for (source, linked) in [(source, true), (plain, false)] {
+        fs::write(&entry, source).unwrap();
+        let packages = macos(&contract::compile_path(&entry).unwrap(), app.path()).unwrap();
+        assert_eq!(packages.reminder_paths, linked);
+        assert_eq!(packages.can_register(), !linked);
     }
 }
 
@@ -242,7 +260,7 @@ component App:
 }
 
 #[test]
-fn quiet_push_requires_routes_and_an_ios_target() {
+fn quiet_push_requires_routes_and_push_registration() {
     let app = tempfile::tempdir().unwrap();
     let entry = app.path().join("app.contract");
     let manifest = app.path().join("app.json");
@@ -256,7 +274,7 @@ fn quiet_push_requires_routes_and_an_ios_target() {
     for (prefix, host, fix) in [
         ("", "ios", "Declare routes"),
         (routes, "ios", "subscribePush"),
-        (routes, "android", "Only iOS"),
+        (routes, "android", "subscribePush"),
         (routes, "macos", "Only iOS"),
         (routes, "web", "Only iOS"),
     ] {

@@ -4,6 +4,7 @@
 
 use crate::generated::{NodeType, PropId};
 use crate::props::PropList;
+pub use exact_schema::control::file_filter;
 pub use exact_schema::control::text_maxlength as maxlength_for_type;
 pub use exact_schema::ControlKind;
 

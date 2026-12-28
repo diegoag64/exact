@@ -19,6 +19,7 @@ mod coverage;
 pub use coverage::Coverage;
 use coverage::Kind;
 mod inputs;
+mod origin;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -253,6 +254,9 @@ struct Pass<'a> {
     visited: Option<coverage::Visited>,
     render_bindings: bool,
     analysis_limit: Option<Input>,
+    origins: origin::Origins,
+    /// The derives that answer the same each time a body reads them, until a write.
+    steady: Vec<bool>,
     #[cfg(test)]
     seed: tests::Seed,
 }
@@ -276,6 +280,8 @@ impl<'a> Pass<'a> {
             visited: None,
             render_bindings: true,
             analysis_limit: None,
+            origins: origin::Origins::new(),
+            steady: origin::steady(plan),
             #[cfg(test)]
             seed: tests::Seed::None,
         };
@@ -1227,6 +1233,7 @@ impl<'a> Pass<'a> {
             form,
             input,
             literal,
+            origin: origin::Origin::UNKNOWN,
         }
     }
 

@@ -562,66 +562,7 @@ fn zoomed_navigation_scroll() {
 #[test]
 #[ignore = "compares view, window and screen edges with AppKit"]
 fn window_content_and_screen_insets() {
-    let source = r#"
-type Rect = { x: number, y: number, width: number, height: number }
-type Insets = { top: number, right: number, bottom: number, left: number }
-type ChainEntry = { number: number?, relation: string?, kinds: string[], frame: Rect?, insets: Insets? }
-type Chain = { available: bool, generation: number, entries: ChainEntry[]? }
-fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case none => -1 }
-fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
-fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
-fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
-type ScrollReading = { adjustedContentInset: Insets, frameLayoutGuide: Rect, contentLayoutGuide: Rect }
-fn describeRect(r: Rect) -> string = `${round(r.x)},${round(r.y)},${round(r.width)},${round(r.height)}`
-type ScrollBox = { scroll: ScrollReading? }
-fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
-type Areas = { auxiliaryTopLeftArea: Rect?, auxiliaryTopRightArea: Rect? }
-type Box = { available: bool, generation: number, frame: Rect?, chrome: Areas? }
-fn area(r: Rect?) -> string = match r { case some(f) => describeRect(f), case none => "missing" }
-fn areas(b: Box) -> string = match b.chrome { case some(c) => area(c.auxiliaryTopLeftArea) + "/" + area(c.auxiliaryTopRightArea), case none => "absent" }
-fn heightOf(b: Box) -> number = match b.frame { case some(r) => r.height, case none => -1 }
-component App
-  resource port = exactGeometry("measured") as shape ScrollBox
-  resource chain = exactNativeChain("sa-mac-content") as shape Chain
-  resource content = exactGeometry("sa-mac-content") as shape Box
-  resource screen = exactGeometry("sa-mac-screen") as shape Box
-  state covered = false
-  state margins = false
-  action adjust
-    margins = !margins
-  state rows = range(80)
-  state answer = ""
-  action sample
-    let box = frame("badge")
-    answer = `${round(box.x)},${round(box.y)},${round(box.width)},${round(box.height)}`
-  action toggle
-    covered = !covered
-  view
-    main viewport-fit=(covered ? "cover" : "auto") width="100%" height="100%"
-      column id="sa-mac-content" height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
-      column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
-      text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
-      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))},${round(relationTop(chain, "root"))}` testId="native"
-      text areas(content) testId="areas"
-      column height="env(safe-area-inset-top)" testId="view"
-      column width=100 height=80 scale=0.5 translate="10% 25%"
-        column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
-      text answer testId="answer"
-      button "Sample" press=sample testId="sample"
-      button "Toggle" press=toggle testId="toggle"
-      button "Adjust" press=adjust testId="adjust"
-      text (match port.scroll { case some(s) => describe(s.adjustedContentInset), case none => "absent" }) testId="adjusted"
-      text (match port.scroll { case some(s) => describeRect(s.frameLayoutGuide), case none => "absent" }) testId="frame-guide"
-      text (match port.scroll { case some(s) => describeRect(s.contentLayoutGuide), case none => "absent" }) testId="content-guide"
-      list id="measured" virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
-        -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
-        -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")
-        -exact-scroll-vertical-indicator-insets=(margins ? "18px 90px 17px" : "unset")
-        -exact-scroll-horizontal-indicator-insets=(margins ? "80px 11px 70px 8px" : "unset")
-        for i in rows key=`r${i}`
-          row height=40
-            text `Message ${i}`
-"#;
+    let source = include_str!("window-insets.contract");
     for worker in [false, true] {
         exercise_list_fixture(worker, "Bands", source, include_str!("WindowInsets.swift"));
     }
@@ -865,6 +806,19 @@ fn a_focused_list_answers_the_delete_command() {
 }
 
 #[test]
+#[ignore = "presses the menu commands of three lists in an offscreen AppKit window"]
+fn list_menus_take_the_keys_of_their_moment() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "Menus",
+            include_str!("list-menus.contract"),
+            include_str!("ListMenusWindow.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "swipes cards in a scrolling page to their Delete in an offscreen AppKit window"]
 fn cards_swipe_to_delete_on_appkit() {
     exercise_list_fixture(
@@ -1036,8 +990,43 @@ fn list_selection_on_appkit() {
     for path in ["app.json", "store.rs", "assets/sender.png"] {
         fs::copy(ws.join("host/macos/tests/mail").join(path), app.join(path)).unwrap();
     }
-    let source =
-        include_str!("app.contract").replace("virtualized=true", "virtualized=true, bind=checked");
+    let source = include_str!("app.contract")
+        .replace(
+            "state checked:",
+            "state selected: string[200] = []\n  state checked:",
+        )
+        .replace(
+            "virtualized=true",
+            r#"virtualized=true, bind=selected, contextPopover="actions""#,
+        )
+        .replace(
+            "for t in visible key=t.id",
+            "for t in visible key=`${t.id}`",
+        )
+        .replace(
+            "contextmenu=aimThread(t.id), contextPopover=\"thread-menu\",",
+            "",
+        )
+        .replace("${checked.length} selected", "${selected.length} selected")
+        .replace(
+            "if checked.length == 0:",
+            r#"if selected.length > 0:
+          done = done.concat(inbox.filter(t => selected.includes(`${t.id}`)).map(t => t.id))
+        elif checked.length == 0:"#,
+        )
+        .replace(
+            "  action openHelp:",
+            r#"  action archive(e: ListActionEvent):
+    done = done.concat(inbox.filter(t => e.keys.includes(`${t.id}`)).map(t => t.id))
+
+  action openHelp:"#,
+        )
+        .replace(
+            "      column id=\"thread-menu\"",
+            r#"      column id="actions" popover="auto" role="menu":
+        button "Archive" id="archive" press=archive -exact-menu="edit"
+      column id="thread-menu""#,
+        );
     fs::write(app.join("app.contract"), source).unwrap();
     exercise_window(
         &app,
@@ -1407,4 +1396,68 @@ fn exercise_pans(worker: bool) {
 "#,
         include_str!("PanClauses.swift"),
     );
+}
+
+#[test]
+#[ignore = "drives nested scroll views in an AppKit window"]
+fn scroll_drag_toolbar() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ScrollDrag",
+            include_str!("scroll-drag.contract"),
+            include_str!("ScrollDrag.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "moves a search label in an AppKit window"]
+fn shared_label_on_appkit() {
+    for rtl in [false, true] {
+        let source = include_str!("../../../../contract/corpus/shared-elements.contract")
+            .replace(
+                "  view:",
+                "  action restore:\n    motion(transition=\"none\")\n    open = true\n  view:",
+            )
+            .replace(
+                "      if open:\n        box",
+                "      button \"Restore\" press=restore testId=\"restore\"\n      if open:\n        box",
+            )
+            .replace(
+                "text \"Find\" sharedElement=\"label\" class=Photo testId=\"leading\"",
+                "text \"Find\" font-size=28 sharedElement=\"label\" class=Photo testId=\"leading\"",
+            )
+            .replace(
+                "column testId",
+                if rtl {
+                    "column direction=\"rtl\" testId"
+                } else {
+                    "column testId"
+                },
+            );
+        let fixture = include_str!("LabelsWindow.swift");
+        exercise_list_fixture(
+            false,
+            "Labels",
+            &source,
+            &format!("private let rtl = {rtl}\n{fixture}"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "settles a shelf in an AppKit window with each engine owner"]
+fn snap_changes_on_appkit() {
+    let shelf = include_str!("../../../../apple/tool/tests/list/shelf.contract");
+    // The worker owns the engine only in a workspace or an app with a virtual list.
+    let with_list = format!(
+        r#"{shelf}      list height=80 estimated-item-height=80 virtualized=true listStyle="none":
+        for chapter in [1, 2, 3, 4] key=chapter:
+          text chapter height=80
+"#
+    );
+    for (worker, source) in [(false, shelf), (true, with_list.as_str())] {
+        exercise_list_fixture(worker, "Shelf", source, include_str!("Shelf.swift"));
+    }
 }

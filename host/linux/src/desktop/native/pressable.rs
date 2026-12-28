@@ -123,7 +123,9 @@ impl Pressable {
         if self.child().is_some() {
             self.set_child(None::<&Widget>);
         }
-        let run = c.runs.first().filter(|_| c.runs.len() == 1).copied();
+        // A run does not hold the colours of its lines, so equal runs can differ in them.
+        let alone = |run: &&text::Run| c.runs.len() == 1 && run.decoration & text::COLOURED == 0;
+        let run = c.runs.first().filter(alone).copied();
         let attrs = LazyCell::new(|| sources.caption(c, run));
         if !caption.borrow().as_ref().is_some_and(|(title, list, old)| {
             *title == c.title && (run.is_some() && run == *old || list == &*attrs)

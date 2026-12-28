@@ -91,11 +91,15 @@ pub(crate) fn units(px: f32) -> i32 {
     (px * SCALE).round() as i32
 }
 
+/// A bit of [`Run::decoration`]: its owner keeps a colour for one of the lines.
+pub(crate) const COLOURED: u8 = 4;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Run {
     pub end: u32,
     pub face: ParagraphFacts,
     italic: bool,
+    /// The lines as in `text_decoration_line`, and [`COLOURED`].
     pub decoration: u8,
     pub ink: Option<u32>,
     language: Language,
@@ -150,6 +154,22 @@ impl Run {
         }
         if self.italic {
             css.push_str("font-style: italic;");
+        }
+    }
+
+    /// Pango has no opacity for a line, which takes the opacity of the letters.
+    pub(crate) fn colour_lines(&self, attrs: &pango::AttrList, from: u32, inks: &[Option<u32>; 2]) {
+        let colours = [
+            pango::AttrColor::new_underline_color,
+            pango::AttrColor::new_strikethrough_color,
+        ];
+        for (rgba, new) in inks.iter().zip(colours) {
+            let Some(rgba) = rgba else { continue };
+            let [r, g, b, _] = rgba.to_be_bytes().map(|n| u16::from(n) * 257);
+            let mut attr: pango::Attribute = new(r, g, b).into();
+            attr.set_start_index(from);
+            attr.set_end_index(self.end);
+            attrs.insert(attr);
         }
     }
 
@@ -455,7 +475,7 @@ impl Measurer {
                 AxisOffer::Definite(w) => {
                     layout.set_wrap(pango::WrapMode::WordChar);
                     layout.set_width(units(w.max(1.)));
-                    if p.text_wrap_style as u8 != 0 {
+                    if p.balances_lines() {
                         balanced(&layout, w.ceil() as i32);
                     }
                 }

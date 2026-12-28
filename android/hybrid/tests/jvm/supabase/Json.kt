@@ -19,6 +19,7 @@ class JSONObject(private val members: MutableMap<String, Any?> = linkedMapOf()) 
 
     val names get() = members.keys
     fun put(name: String, value: Any?) = apply { members[name] = value }
+    fun has(name: String) = name in members
     fun isNull(name: String) = members[name] == null
     fun get(name: String): Any = members[name] ?: throw JSONException("No value for $name")
     fun getString(name: String) = get(name).toString()

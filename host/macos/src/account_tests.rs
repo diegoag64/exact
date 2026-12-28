@@ -61,28 +61,69 @@ fn seeded_macos_account_selects_one_archive_and_its_own_startup() {
     }
 }
 
-/// The release editor in `app`, with a button for the note `other` whose action runs `line`.
+/// Add a link or a button that runs the given action to the release editor.
 #[cfg(test)]
 fn editor_with(app: &std::path::Path, line: &str) -> std::path::PathBuf {
+    if line.starts_with("link ") {
+        return editor_control(
+            app,
+            "",
+            &format!("        {line}:\n          text \"Other\"\n"),
+        );
+    }
+    editor_control(
+        app,
+        &format!("  action other:\n    {line}\n"),
+        "        button \"Other\" press=other\n",
+    )
+}
+
+fn editor_control(app: &std::path::Path, action: &str, control: &str) -> std::path::PathBuf {
     let notes = super::root().join("apps/notes/release");
     fs::copy(notes.join("app.json"), app.join("app.json")).unwrap();
     let mut source = fs::read_to_string(notes.join("app.contract")).unwrap();
     for (at, more) in [
-        (
-            "  action signOut:\n",
-            format!("  action other:\n    {line}\n"),
-        ),
-        (
-            "        button \"Sign out\"",
-            "        button \"Other\" press=other\n".into(),
-        ),
+        ("  action signOut:\n", action),
+        ("        button \"Sign out\"", control),
     ] {
         assert_eq!(source.matches(at).count(), 1);
-        source = source.replace(at, &(more + at));
+        source = source.replace(at, &format!("{more}{at}"));
     }
     let path = app.join("app.contract");
     fs::write(&path, source).unwrap();
     path
+}
+
+/// An account app gets no regional settings, so only its strings tables select their code.
+#[test]
+fn a_macos_account_app_links_the_regional_settings_only_for_its_tables() {
+    use super::{compile_presented_app, MacosAppConfig};
+    let app = tempfile::tempdir().unwrap();
+    let path = editor_with(app.path(), "draftText = wall.formatLocale");
+    let source = fs::read_to_string(&path).unwrap();
+    let clock = "type Clock = {";
+    assert!(source.contains(clock));
+    fs::write(
+        &path,
+        source.replace(clock, "type Clock = { formatLocale: string,"),
+    )
+    .unwrap();
+    for tables in [false, true] {
+        if tables {
+            fs::create_dir(app.path().join("strings")).unwrap();
+            fs::write(app.path().join("strings/en.json"), "{}").unwrap();
+            fs::write(app.path().join("strings/de.json"), "{}").unwrap();
+        }
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        crate::admit::admit_collection(&compiled).unwrap();
+        let presented = compile_presented_app(app.path(), None, false).unwrap();
+        for release in [false, true] {
+            let mut config = MacosAppConfig::load(app.path()).unwrap();
+            let selected = presented.select(&mut config, release);
+            assert!(selected.account.is_some());
+            assert_eq!(selected.archive_plan.localized, tables);
+        }
+    }
 }
 
 /// The windows of an account app share its origin, and an app with one window links nothing for it.
@@ -92,7 +133,8 @@ fn a_macos_account_app_that_can_open_another_window_shares_its_origin() {
     let work = tempfile::tempdir().unwrap();
     for (line, several) in [
         ("nav = push(nav, path(\"note\", \"other\"))", false),
-        ("openWindow(path(\"note\", \"other\"))", true),
+        ("openWindow(path(\"note\", \"other\"), reuse=false)", true),
+        (r#"link href="/notes/42" target="_blank""#, true),
     ] {
         let app = tempfile::tempdir().unwrap();
         let path = editor_with(app.path(), line);
@@ -104,6 +146,9 @@ fn a_macos_account_app_that_can_open_another_window_shares_its_origin() {
             let selected = presented.select(&mut config, release);
             let (header, swift) = emit_links(&selected);
             let sources = host_sources(&selected, work.path(), false);
+            if line.starts_with("link ") {
+                assert!(!selected.hrefs, "account links must reach Core as presses");
+            }
             let begins = |name: &str| swift.contains(&format!("{name}.begin(in: host)"));
             let found = [
                 selected.archive_plan.account_windows,
@@ -158,6 +203,26 @@ fn a_macos_collection_app_binds_the_scroll_entries_of_its_own_view() {
 /// and so does a window's name.
 #[test]
 fn a_macos_account_app_is_refused_the_windows_that_it_cannot_have() {
+    for placement in [r#"window="tab""#, r#"window="separate""#] {
+        let app = tempfile::tempdir().unwrap();
+        let path = editor_with(app.path(), &format!(r#"link href="/notes/42" {placement}"#));
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        let error = crate::admit::admit_collection(&compiled).unwrap_err();
+        assert!(
+            error.contains(placement) && error.contains(r#"target="_blank""#),
+            "{error}"
+        );
+    }
+    for link in [
+        r#"link href="https://example.org/" target="_blank""#,
+        r#"link href="/notes/42""#,
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let path = editor_with(app.path(), link);
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        let error = crate::admit::admit_collection(&compiled).unwrap_err();
+        assert!(error.contains("internal link"), "{error}");
+    }
     let opens = "openWindow(path(\"note\", \"other\"))";
     let stays = "nav = push(nav, path(\"note\", \"other\"))";
     let kept = |on: bool| {
@@ -239,13 +304,13 @@ fn seeded_macos_capture_entitlements_remain_independent_of_apple_sign_in() {
             }
             packages.apple_sign_in = false;
             assert_eq!(
-                crate::plist::module_entitlements(&packages, "test.probe", true),
+                crate::plist::module_entitlements(&packages, "test.probe", true, &[]),
                 format!(
                     r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{keys}</dict></plist>"#
                 )
             );
             packages.apple_sign_in = true;
-            let xml = crate::plist::module_entitlements(&packages, "test.probe", true);
+            let xml = crate::plist::module_entitlements(&packages, "test.probe", true, &[]);
             assert!(xml.contains(&keys));
             assert_eq!(xml.matches("com.apple.developer.applesignin").count(), 1);
         }
@@ -325,6 +390,14 @@ component App:
         "{missing}"
     );
 
+    let mut mixed: serde_json::Value = serde_json::from_str(approved).unwrap();
+    mixed["host"]["macos"]["appGroups"] = serde_json::json!(["ABC1234567.shared"]);
+    fs::write(&manifest, mixed.to_string()).unwrap();
+    let mut blockers = Vec::new();
+    let mut result = serde_json::json!({});
+    super::record_signing_plan(&mut result, root, &Default::default(), false, &mut blockers)
+        .unwrap();
+    assert_eq!(blockers, [build(false, false, None)]);
     fs::write(&manifest, approved).unwrap();
     let result = plan(false, None);
     let xml = result["entitlements"].as_str().unwrap();
@@ -716,4 +789,44 @@ fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
         let error = app(serde_json::json!({(key.clone()): "x"})).err();
         assert!(error.is_some(), "an app can replace {key}");
     }
+}
+
+#[test]
+fn app_group_checks_the_team_reported_by_codesign() {
+    let verify = |output: &str| super::plan::verify_team("ABC1234567.shared", output);
+    verify("Identifier=test.probe\nTeamIdentifier=ABC1234567\nSealed Resources=none").unwrap();
+    for output in [
+        "TeamIdentifier=XYZ1234567",
+        "Signature=adhoc\nTeamIdentifier=not set",
+        "",
+    ] {
+        assert!(verify(output).is_err());
+    }
+}
+
+#[test]
+fn a_macos_account_picture_reports_its_size_to_the_account_view() {
+    use super::{compile_presented_app, emit_links, root, MacosAppConfig};
+    let dir = tempfile::tempdir().unwrap();
+    let notes = root().join("apps/notes/release");
+    fs::copy(notes.join("app.json"), dir.path().join("app.json")).unwrap();
+    let source = fs::read_to_string(notes.join("app.contract"))
+        .unwrap()
+        .replace("whoAmI() -> Profile", "whoAmI() -> Image")
+        .replace(" as shape Profile else empty(subject=\"\")", "")
+        .replace(
+            "if current(profile) && profile.subject == account.subject:",
+            "if current(profile):",
+        )
+        .replace(
+            "text `Profile ${profile.subject}`",
+            "image profile.src alt=\"Profile\" width=40 height=40",
+        );
+    fs::write(dir.path().join("app.contract"), source).unwrap();
+    let app = compile_presented_app(dir.path(), None, false).unwrap();
+    let mut config = MacosAppConfig::load(dir.path()).unwrap();
+    let (header, swift) = emit_links(&app.select(&mut config, true));
+    assert!(header.contains("exact_account_view_image_sizes("));
+    assert!(swift.contains("entries.picture = store.receive"));
+    assert!(!swift.contains("exact_origin_view_"));
 }

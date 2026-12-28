@@ -24,7 +24,7 @@ fn a_row_reveal_keeps_launches_for_acknowledgement_and_command_only_turns() {
     .unwrap();
     let mut session = open_with_kept(&Store::default(), &plan, None);
     let (button, generation) = press(&mut session, 1);
-    let launches = ["app-settings:", "\0Chapters\0Five https://example.com"];
+    let launches = ["app-settings:", "\0\0Chapters\0Five https://example.com"];
     session.take_delta().unwrap();
     assert!(session.engine.android_launches().is_empty());
     assert!(session.acknowledge_in_flight());
@@ -41,6 +41,82 @@ fn a_row_reveal_keeps_launches_for_acknowledgement_and_command_only_turns() {
     assert!(session.acknowledge_in_flight());
     assert!(session.take_delta().is_none());
     assert_eq!(*session.engine.android_launches(), launches);
+}
+
+#[cfg(all(exact_android_open_url, exact_show_file))]
+#[test]
+fn a_file_to_show_waits_for_acknowledgement_and_keeps_its_place() {
+    let plan = contract::compile(
+        r#"component App:
+  state label = "Show"
+  state path = "app:/data/plan.pdf"
+  action go:
+    label = "Again"
+    showFile(path)
+    openURL("app-settings:")
+    showFile("app:/data/plan.pdf", title="Pl\u{0}an")
+    showFile("app:/data/\u{0}plan.pdf")
+    openURL("\u{1}app:/data/plan.pdf\u{0}")
+  view:
+    button label press=go
+"#,
+    )
+    .unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    press(&mut session, 1);
+    session.take_delta().unwrap();
+    assert!(session.engine.android_launches().is_empty());
+    assert!(session.acknowledge_in_flight());
+    assert_eq!(
+        *session.engine.android_launches(),
+        [
+            "\u{1}app:/data/plan.pdf\0",
+            "app-settings:",
+            "\u{1}app:/data/plan.pdf\0Plan",
+            "\u{1}\0",
+            "",
+        ]
+    );
+}
+
+#[cfg(exact_android_share)]
+#[test]
+fn shares_only_the_nodes_of_the_acknowledged_scene_or_nothing() {
+    let source = r##"component App:
+  state label = "Share"
+  state missing = "#gone"
+  state path = "app:/data/notes.txt"
+  action send:
+    label = "Again"
+    share(title="Cards", text="Both", files=["#button", "#card"])
+    share(text="Missing", files=["#card", missing])
+    share(text="Path", files=[path])
+    share(text="Too many", files=[CARDS])
+  view:
+    column(id="card"):
+      button(label, id="button", press=send)
+"##;
+    let cards = [r##""#card""##; 17].join(", ");
+    let plan = contract::compile(&source.replace("CARDS", &cards)).unwrap();
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    let (button, generation) = press(&mut session, 1);
+    session.take_delta().unwrap();
+    assert!(session.engine.android_launches().is_empty());
+    assert!(session.acknowledge_in_flight());
+    let revision = session.snapshot().header.revision;
+    let card = session.roots()[0];
+    let picture = format!("\0{revision},{button},{card}\0Cards\0Both");
+    for time in [1, 2] {
+        if time == 2 {
+            assert!(session.press(revision, button, generation, time));
+            assert!(session.take_delta().is_none());
+        }
+        assert_eq!(
+            *session.engine.android_launches(),
+            [picture.as_str(), "\0\0\0", "\0\0\0", "\0\0\0"]
+        );
+        session.engine.android_launches().clear();
+    }
 }
 
 #[test]
@@ -61,7 +137,7 @@ component App
         panic!("missing page facts");
     };
     assert_eq!(page[0], Value::Bool(cfg!(exact_android_share)));
-    assert_eq!(page[1], Value::Bool(false));
+    assert_eq!(page[1], Value::Bool(cfg!(exact_android_share_pictures)));
 }
 
 #[cfg(exact_android_share)]
@@ -304,7 +380,7 @@ fn a_dialog_that_signs_out_as_it_closes_retires_the_launch_before_it() {
         let mut expected = Vec::new();
         if cancel == "stay" {
             expected.extend(LAUNCHED);
-            expected.push("\0\0Stay");
+            expected.push("\0\0\0Stay");
         }
         assert_eq!(
             *session.engine.android_launches(),

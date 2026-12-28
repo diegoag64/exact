@@ -25,5 +25,6 @@ internal object ExitMotionStub {
     fun cuts(node: SceneNode) = false
     fun forEachParent(visit: (Int) -> Unit) {}
     fun draw(scene: SceneState, canvas: Canvas, parent: Int, primitives: CanvasPrimitives) {}
+    fun drawOver(view: ExactCanvasView, canvas: Canvas) {}
     fun clear() {}
 }

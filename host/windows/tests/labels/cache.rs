@@ -274,3 +274,233 @@ fn seeded_a_frame_restores_only_what_an_earlier_one_drew() {
         }
     }
 }
+
+#[test]
+fn a_button_places_its_wrapped_title_and_updates_its_subtitle_once() {
+    use windows::Win32::Graphics::DirectWrite::*;
+    let source = r#"component App:
+  state n = 0
+  action grade:
+    n = n + 1
+  view:
+    column:
+      button width=120 press=grade flex-direction="column" text-align="left":
+        text "Good work today" font-size=20
+        text (n == 0 ? "4 days" : (n == 1 ? "9 days" : "twice"))
+      button "Good" width=120 press=grade text-align="right"
+"#;
+    let mut d = open(source, (200, 240), 96);
+    let metrics = |d: &Display, text: &str| {
+        let labels = d.view.labels.as_ref().unwrap();
+        let row = labels
+            .layouts
+            .values()
+            .find(|r| r.text.as_ref() == text && r.frame == labels.frame)
+            .unwrap();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { row.layout.GetMetrics(&mut m).unwrap() };
+        m
+    };
+    let title = metrics(&d, "Good work today");
+    assert!(title.lineCount > 1);
+    assert!(metrics(&d, "Good").left > title.left);
+    let controls = &d.host.presented().unwrap().controls;
+    assert_eq!(controls.len(), 2);
+    let rect = controls[0].rect;
+    assert!(title.height + metrics(&d, "4 days").height + 1. <= rect.h as f32);
+    let (x, y) = (rect.x + 10, rect.y + rect.h - 8);
+    for input in [Down(x, y), Up(x, y), Expose] {
+        d.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    assert!(title.height + metrics(&d, "9 days").height + 1. <= rect.h as f32);
+}
+
+#[test]
+fn locale_ranges_follow_the_run_after_collapsing_spaces() -> windows::core::Result<()> {
+    use super::*;
+    let measure = Measurer::new()?;
+    let face = Face::styled(&exact_scene::text::ResolvedStyle::initial());
+    let style = Style {
+        face,
+        space: WhiteSpace::Normal,
+        rtl: false,
+        break_words: false,
+        balance: false,
+        clamp: 0,
+        height: None,
+    };
+    for inner in ["ja", "en"] {
+        let mut runs = Runs::default();
+        for (text, tag) in [("Read  ", "en"), (" 骨", inner)] {
+            runs.push(text, style.space, face, None, Language::parse(tag));
+        }
+        assert_eq!(runs.plain(), inner == "en");
+        let (layout, _) = measure.layout(&runs, &style, (200., 80.))?;
+        for (pos, tag) in [(0, "en"), (5, inner)] {
+            let mut locale = [0; 85];
+            let mut range = DWRITE_TEXT_RANGE::default();
+            unsafe { layout.GetLocaleName(pos, &mut locale, Some(&mut range))? };
+            let end = locale.iter().position(|&c| c == 0).unwrap();
+            assert_eq!(String::from_utf16(&locale[..end]).unwrap(), tag);
+            if inner == "ja" {
+                assert_eq!(
+                    (range.startPosition, range.length),
+                    (pos, if pos == 0 { 5 } else { 1 })
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn removing_the_inner_language_restores_the_paragraph_language() {
+    let source = r#"component App:
+  state own = true
+  state seen = ""
+  action read:
+    seen = langOf("outer") + langOf("inner")
+    own = false
+  view:
+    column:
+      button "Read" width=100 height=40 press=read
+      text lang="en" id="outer":
+        text "Read "
+        if own:
+          text "骨" lang="ja" id="inner"
+        else:
+          text "骨" id="inner"
+      text seen
+"#;
+    let mut d = open(source, (200, 180), 96);
+    assert!(held(&d, "Read 骨").is_empty());
+    for seen in ["enja", "enen"] {
+        for input in [Down(10, 10), Up(10, 10), Expose] {
+            d.dispatch(input, |f, _| Ok(f)).unwrap();
+        }
+        assert_eq!(held(&d, seen).len(), 1);
+        assert_eq!(held(&d, "Read 骨").len(), 1);
+    }
+}
+
+#[test]
+fn a_line_gap_advances_only_the_baselines_after_the_first() {
+    use windows::Win32::Graphics::DirectWrite::*;
+    for text in ["山", "山\\n川\\n海"] {
+        let measure = |style: &str| {
+            let source = format!(
+                "component App:\n  view:\n    text \"{text}\" white-space=\"pre-line\" {style}\n"
+            );
+            let display = open(&source, (200, 240), 96);
+            let labels = display.view.labels.as_ref().unwrap();
+            let layout = &labels.layouts.values().next().unwrap().layout;
+            let mut lines = [DWRITE_LINE_METRICS::default(); 3];
+            let mut count = 0;
+            unsafe { layout.GetLineMetrics(Some(&mut lines), &mut count).unwrap() };
+            assert_eq!(count, if text == "山" { 1 } else { 3 });
+            (
+                unsafe { layout.GetMaxHeight() },
+                lines[0].baseline,
+                lines[0].height,
+            )
+        };
+        let (height, base, advance) = measure("");
+        for style in [
+            r#"line-height="calc(1lh + 4px)""#,
+            r#"line-height="-exact-gap(4px)""#,
+        ] {
+            let extra = if text == "山" { 0. } else { 8. };
+            assert_eq!(measure(style), (height + extra, base, advance + 4.));
+        }
+    }
+}
+
+#[test]
+fn a_gap_stops_at_the_last_visible_line_with_a_clamp() {
+    for (words, visible) in [("HH", 1), ("HH\\nHH", 2), ("HH\\nHH\\nHH", 2)] {
+        let measure = |height: &str| {
+            let source = format!(
+                r##"component App:
+  view:
+    column background-color="#ffffff":
+      text "{words}" white-space="pre-line" line-clamp=2 color="#000000" {height}
+"##
+            );
+            let d = open(&source, (160, 140), 96);
+            let row = d
+                .view
+                .labels
+                .as_ref()
+                .unwrap()
+                .layouts
+                .values()
+                .next()
+                .unwrap();
+            let frame = &d.host.presented().unwrap().frame;
+            let ink: Vec<_> = frame
+                .pixels
+                .chunks_exact(160)
+                .enumerate()
+                .filter(|(_, row)| row.iter().any(|&p| p != 0xffffffff))
+                .map(|(y, _)| y as i32)
+                .collect();
+            (row.shape.2, ink[0], *ink.last().unwrap())
+        };
+        let (height, top, bottom) = measure("");
+        let extra = 4 * (visible - 1);
+        assert_eq!(
+            measure(r#"line-height="calc(1lh + 4px)""#),
+            (height + extra, top, bottom + extra)
+        );
+    }
+}
+
+#[test]
+fn a_title_on_the_button_and_a_text_child_get_the_same_insets() {
+    let show = |button: &str| {
+        let source = format!("component App:\n  view:\n    column:\n      {button}\n");
+        let d = open(&source, (160, 200), 96);
+        let row = d
+            .view
+            .labels
+            .as_ref()
+            .unwrap()
+            .layouts
+            .values()
+            .next()
+            .unwrap();
+        let mut metrics = super::DWRITE_TEXT_METRICS::default();
+        unsafe { row.layout.GetMetrics(&mut metrics).unwrap() };
+        assert_eq!(metrics.layoutWidth, 96.);
+        assert!(metrics.lineCount > 1 && metrics.height <= metrics.layoutHeight);
+        d.host.presented().unwrap().frame.clone()
+    };
+    let direct = show(r#"button "Go on without an account" width=120"#);
+    let child = show("button width=120:\n        text \"Go on without an account\"");
+    assert!(direct == child);
+}
+
+#[test]
+fn a_stacked_caption_measures_collapsed_words_in_the_inherited_direction() {
+    let source = r#"component App:
+  view:
+    column direction="rtl":
+      button flex-direction="column" width=180:
+        text "   Title  "
+        text "  שלום   " text-align="right"
+"#;
+    let d = open(source, (200, 180), 96);
+    let labels = d.view.labels.as_ref().unwrap();
+    for text in ["Title", "שלום"] {
+        let row = labels
+            .layouts
+            .values()
+            .find(|r| r.text.as_ref() == text)
+            .unwrap();
+        let mut metrics = super::DWRITE_TEXT_METRICS::default();
+        unsafe { row.layout.GetMetrics(&mut metrics).unwrap() };
+        assert!(row.shape.0.rtl);
+        assert_eq!(row.shape.4, 2);
+        assert_eq!(row.shape.2, metrics.height.ceil() as i32);
+    }
+}

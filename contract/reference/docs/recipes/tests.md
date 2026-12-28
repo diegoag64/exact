@@ -23,6 +23,7 @@ test "a repeat is refused and keeps its text; the list survives a relaunch":
 | --- | --- |
 | `expect refusal "saved"` | Checks that a send to the mutation `saved` failed since launch or the last check for that name. A successful retry leaves the failure available to this check. |
 | `tap "id"` (`… contextmenu`) | Presses (long-presses) it; `tap "Milk"`: by text or label. A refused or disabled tap fails unless `expect refusal` follows. |
+| `tap "id" action "name"` | Runs an action that the element offers to a screen reader (`aria-actions`) and keeps the focus. |
 | `type "id" "text"` | Sets a field or control. Use an enabled option's value for a `select` or a radio's own value. A checkbox or switch accepts `"true"`, `"on"` or `"1"` for on and `"false"`, `"off"` or `"0"` for off. A range clamps the number to its bounds and snaps to its step. For a date, use a value such as `"2026-10-10"`. Add `expect refusal` to require a refused or dropped edit. |
 | `type "id" key "Enter"` | Submits a single-line field. |
 | `expect text "id" == "…"` | The displayed text and field values under the target, in order. Only spaces written in the app appear between runs. |

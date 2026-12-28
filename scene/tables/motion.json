@@ -4,6 +4,7 @@
   "version": 1,
   "timeline_version": 2,
   "max_linear_stops": 64,
+  "max_steps": 1024,
   "max_anims": 8,
   "max_stops": 32,
   "max_direction": 3,
@@ -13,7 +14,8 @@
     "opacity_absolute": 2,
     "has_scale": 4,
     "has_bg": 8,
-    "up_shift": 4
+    "up_shift": 4,
+    "follows_controls": 32768
   },
   "hover_flags": {
     "has_opacity": 1,
@@ -46,7 +48,8 @@
     "ease_out",
     "ease_in_out",
     "cubic_bezier",
-    "piecewise_linear"
+    "piecewise_linear",
+    "steps"
   ],
   "view_consumers": { "y": 4294967294, "x": 4294967295 },
   "timeline_axis_flags": {

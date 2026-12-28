@@ -49,7 +49,7 @@ data class SceneEntry(
     val isPlaceholder: Boolean,
     val isBackTop: Boolean = false,
     val isBackIncoming: Boolean = false,
-) {
+) : PageParts() {
     /** The node on the page beneath that this page grows out of. */
     var sourceNode = 0
 }
@@ -118,7 +118,7 @@ class SceneNode(var id: Int) : ZoomNode() {
     val cutsMiddle: Boolean get() = (textFlags and 256) != 0
 
     fun layoutText(source: String): String =
-        if (singleLine) source.replace('\n', ' ').replace('\r', ' ') else source
+        if (maxLines == 1) source.replace('\n', ' ').replace('\r', ' ') else source
 
     var lineHeight: Float = 0f
     var letterSpacing: Float = 0f
@@ -287,7 +287,7 @@ internal fun SceneNode.readTextStyle(buf: ByteBuffer) {
     fontFamily = buf.short.toInt() and 0xFFFF
     maxLines = when {
         singleLine -> 1
-        ellipsize -> buf.int.also { require(it > 1) }
+        ellipsize -> buf.int.also { require(it > 0) }
         else -> 0
     }
     letterSpacing = if (alignment and 0x80 != 0) buf.float else 0f
@@ -401,7 +401,9 @@ internal fun ByteBuffer.readFieldHints(tag: Int): FieldHints {
 
 internal fun SceneState.beginFieldMounts(whole: Boolean): Map<Int, Int>? {
     autofocusRequests = null
-    // A theme refresh replaces the scene objects without remounting the editors.
+    if (KEY_SURFACES) newKeys.clear()
+    // A theme refresh replaces the scene objects without remounting the elements.
+    if (whole && KEY_SURFACES) return nodes.mapValues { it.value.generation }
     if (!whole || editableIds.isEmpty()) return null
     return editableIds.associateWith { nodes.getValue(it).generation }
 }
@@ -617,7 +619,7 @@ internal class ObservedMount(node: SceneNode) {
 internal fun SceneState.survivingMounts(removed: IntArray, renewed: IntArray): Map<Int, ObservedMount>? {
     var observed: HashMap<Int, ObservedMount>? = null
     for (node in nodes.values) {
-        if (LIST_PLACEMENT) placements.remember(node, node.y, node.height)
+        if (LIST_PLACEMENT) placements.remember(this, node, node.y, node.height)
         if (node.inputToken == null) continue
         val saved = observed ?: HashMap<Int, ObservedMount>().also { observed = it }
         saved[node.id] = ObservedMount(node)

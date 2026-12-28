@@ -21,7 +21,7 @@
     if(index>=0){
       const slot=list.slots.get(index),{port,rail}=list;
       if(slot)slot.scrollIntoView({block:'nearest',behavior:'instant'});
-      else port.scrollTop+=rail.getBoundingClientRect().top-(port===node?node.getBoundingClientRect().top:0)+list.offsetAt(index);
+      else /*across{*/if(list.across)port.scrollLeft+=rail.getBoundingClientRect().left-node.getBoundingClientRect().left+list.offsetAt(index);else /*}else{*//*}across*/port.scrollTop+=rail.getBoundingClientRect().top-(port===node?node.getBoundingClientRect().top:0)+list.offsetAt(index);
       return !!slot;
     }
 /*}else{*//*}windows*/    return 'no virtualized list here has a row with the key '+JSON.stringify(key);

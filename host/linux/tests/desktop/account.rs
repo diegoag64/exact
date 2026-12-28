@@ -2,7 +2,7 @@
 use super::*;
 use exact_linux_api::{account as package, origin, Payload};
 
-fn login(root: &Path) -> package::AuthConfig {
+pub(super) fn login(root: &Path) -> package::AuthConfig {
     let auth = contract::Manifest::read(root)
         .unwrap()
         .auth()

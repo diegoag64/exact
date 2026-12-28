@@ -2,6 +2,10 @@ use super::*;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+/// Bounds a wait for an event that must come. It only ends a hung test: a busy
+/// machine can hold a runnable thread back for seconds.
+const HANG: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Seed {
     #[default]
@@ -11,6 +15,7 @@ pub(super) enum Seed {
     AcceptedWake,
     QuietDelay,
     LostWake,
+    LostRetry,
     Reorder,
     Unbounded,
 }
@@ -107,7 +112,7 @@ impl Engine for Probe {
         let empty = holds(b"hold empty take");
         if empty || holds(b"hold take") {
             self.entered.send(()).unwrap();
-            self.release.recv_timeout(Duration::from_secs(2)).unwrap();
+            self.release.recv_timeout(HANG).unwrap();
         }
         Ok(revision.filter(|_| !empty))
     }
@@ -239,12 +244,12 @@ fn geometry_admission_is_fenced_from_the_start_of_a_take_until_drain() {
         })
         .unwrap();
     h.worker.mailbox().request_revision();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let sample = || h.worker.post_before_revision(Event::Press { node: 2 });
     assert_eq!(sample(), Err(Verdict::Dropped));
     let ordinary = h.worker.post(Event::Press { node: 1 }).unwrap();
     h.release.send(()).unwrap();
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     assert_eq!(sample(), Err(Verdict::Dropped));
     assert!(h.worker.drain().revision.unwrap().is_some());
     barrier(&h.worker);
@@ -258,10 +263,10 @@ fn geometry_admission_is_fenced_from_the_start_of_a_take_until_drain() {
         })
         .unwrap();
     h.worker.mailbox().request_revision();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     assert_eq!(sample(), Err(Verdict::Dropped));
     h.release.send(()).unwrap();
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     assert!(h.worker.drain().revision.unwrap().is_none());
     assert_eq!(sample(), Ok(ordinary + 2));
     barrier(&h.worker);
@@ -282,17 +287,17 @@ fn pending_input_and_unread_revisions_hold_close_review() {
     assert!(h.worker.is_settled());
     h.sibling.send(Revision::default()).unwrap();
     let first = h.worker.post(Event::Press { node: 1 }).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     assert!(!h.worker.is_settled());
     h.release.send(()).unwrap();
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     assert!(!h.worker.is_settled());
     h.sibling.send(Revision::default()).unwrap();
     let second = h.worker.post(Event::Press { node: 2 }).unwrap();
     barrier(&h.worker);
     assert_eq!(h.worker.drain().revision_through, first);
     assert!(!h.worker.is_settled());
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     assert_eq!(h.worker.drain().revision_through, second);
     assert!(h.worker.is_settled());
 }
@@ -308,7 +313,7 @@ fn seeded_dialog_worker_publishes_without_reading_edit_holds() {
     h.sibling.send(Revision::default()).unwrap();
     let through = h.worker.set_presented_dialogs(vec![7]).unwrap();
     h.wakes
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(HANG)
         .expect("expected a dialog update even with an edit hold");
     assert_eq!(h.log.try_recv().unwrap(), "dialogs [7]");
     let update = h.worker.drain();
@@ -332,7 +337,7 @@ fn a_command_batch_runs_each_turn_before_publishing_through_the_last() {
     assert_eq!(h.log.try_iter().count(), 2);
     assert!(h.worker.drain().revision.unwrap().is_none());
     drop(batch);
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     let published = h.worker.drain();
     assert!(published.revision.unwrap().is_some());
     assert_eq!(published.revision_through, last);
@@ -351,11 +356,11 @@ fn sibling_wakes_an_idle_owner_without_overwriting_an_unread_frame() {
             .unwrap();
         h.worker.mailbox().request_revision();
         if value == 1 {
-            h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+            h.wakes.recv_timeout(HANG).unwrap();
         }
     }
     assert_eq!(h.worker.drain().revision.unwrap().unwrap().utf8, [1]);
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     assert_eq!(h.worker.drain().revision.unwrap().unwrap().utf8, [2]);
     assert!(h.log.try_recv().is_err());
 }
@@ -386,7 +391,7 @@ fn latency(seed: Seed) -> Duration {
     let start = Instant::now();
     h.worker.post(Event::Back).unwrap();
     let initial = start.elapsed();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let mut maximum = initial;
     let mut mailbox_maximum = Duration::ZERO;
     for i in 0..100 {
@@ -440,7 +445,7 @@ fn latency(seed: Seed) -> Duration {
         );
     }
     barrier(&h.worker);
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     assert!(h.worker.drain().notifications.iter().any(|n| matches!(
         n,
         Notification::Verdict {
@@ -488,7 +493,7 @@ fn window_zoom_and_raw_edges_travel_together() {
 fn bounded(seed: Seed) -> bool {
     let h = harness(2, true, seed);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let first = h.worker.post(Event::Press { node: 1 }).unwrap();
     let reserved = h
         .worker
@@ -566,7 +571,7 @@ fn accepted_acknowledgements_are_quiet(seed: Seed) {
             "an accepted acknowledgement woke the host"
         );
         let opened = h.worker.open("/").unwrap();
-        h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+        h.wakes.recv_timeout(HANG).unwrap();
         let published = h.worker.drain();
         assert!(published.revision.unwrap().is_none());
         assert_eq!(published.notifications.len(), sequences.len() + 1);
@@ -601,10 +606,11 @@ fn stress(seed: Seed) -> bool {
         h.worker.drain();
         h.worker.open("/").unwrap();
         let raced = h.worker.drain().notifications.len();
-        if h.wakes.recv_timeout(Duration::from_millis(100)).is_err() {
+        // The worker calls the wake before it answers the barrier.
+        barrier(&h.worker);
+        if h.wakes.try_recv().is_err() {
             return false;
         }
-        barrier(&h.worker);
         if raced + h.worker.drain().notifications.len() != 1 {
             return false;
         }
@@ -650,21 +656,21 @@ fn drain_race(seed: Seed) -> bool {
         },
     )
     .unwrap();
-    start.recv_timeout(Duration::from_secs(2)).unwrap();
+    start.recv_timeout(HANG).unwrap();
     w.mailbox.shared.state.lock().unwrap().seed = seed;
     w.open("/").unwrap();
     w.drain();
     release.send(()).unwrap();
     w.turns(0).unwrap();
     assert_eq!(w.drain().notifications.len(), 1);
-    rx.recv_timeout(Duration::from_millis(100)).is_ok()
+    rx.try_recv().is_ok()
 }
 
 #[test]
 fn drop_reports_queued_input_through_the_retained_mailbox() {
     let h = harness(8, true, Seed::None);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let unrun = h.worker.post(Event::Press { node: 77 }).unwrap();
     let mailbox = h.worker.mailbox();
     let start = Instant::now();
@@ -672,7 +678,7 @@ fn drop_reports_queued_input_through_the_retained_mailbox() {
     assert!(start.elapsed() < Duration::from_millis(5));
     h.release.send(()).unwrap();
     loop {
-        h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+        h.wakes.recv_timeout(HANG).unwrap();
         if let Some(Notification::Stopped {
             unrun: got,
             panicked,
@@ -719,7 +725,7 @@ fn a_constructor_panic_reports_all_unrun_sequences_and_closes_admission() {
     .unwrap();
     let sequence = w.post(Event::Back).unwrap();
     release.send(()).unwrap();
-    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    rx.recv_timeout(HANG).unwrap();
     assert!(
         matches!(w.drain().notifications.as_slice(), [Notification::Stopped { unrun, panicked: true }] if *unrun == [sequence])
     );
@@ -848,7 +854,7 @@ fn worker_shutdown_polls_engine_retire_step_to_completion() {
     let mailbox = w.mailbox();
     drop(w);
     loop {
-        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        rx.recv_timeout(HANG).unwrap();
         if mailbox.drain().notifications.iter().any(|n| {
             matches!(
                 n,
@@ -875,7 +881,7 @@ fn motion(generation: u32, revision: u64, offset: f64) -> Event {
 fn scroll_coalesce_publishes_the_finished_position_while_the_next_is_queued() {
     let h = harness(5, true, Seed::None);
     let first = h.worker.post_scroll_or_wake(motion(1, 4, 120.)).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let second = h.worker.post_scroll_or_wake(motion(1, 4, 240.)).unwrap();
     assert_eq!(
         h.worker.post_scroll_or_wake(motion(1, 4, 360.)).unwrap(),
@@ -891,7 +897,7 @@ fn scroll_coalesce_publishes_the_finished_position_while_the_next_is_queued() {
     }
     h.release.send(()).unwrap();
     for (value, sequence) in [(1, first), (2, second)] {
-        h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+        h.wakes.recv_timeout(HANG).unwrap();
         let shown = h.worker.drain();
         assert_eq!(shown.revision_through, sequence);
         assert_eq!(shown.revision.unwrap().unwrap().utf8, [value]);
@@ -919,14 +925,14 @@ fn scroll_coalesce_keeps_a_different_batch_together() {
     ] {
         let h = harness(5, true, Seed::None);
         h.worker.post_scroll_or_wake(motion(1, 4, 20.)).unwrap();
-        h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        h.entered.recv_timeout(HANG).unwrap();
         let mut last = h.worker.post_scroll_or_wake(next).unwrap();
         if barrier {
             last = h.worker.post(Event::Back).unwrap();
         }
         h.sibling.send(Revision::default()).unwrap();
         h.release.send(()).unwrap();
-        h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+        h.wakes.recv_timeout(HANG).unwrap();
         let shown = h.worker.drain();
         assert_eq!(shown.revision_through, last);
         assert!(shown.revision.unwrap().is_some());
@@ -937,7 +943,7 @@ fn scroll_coalesce_keeps_a_different_batch_together() {
 fn scroll_coalesce_keeps_publication_generations_apart() {
     let h = harness(4, true, Seed::None);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let first = h.worker.post_scroll_coalesced(motion(2, 5, 10.)).unwrap();
     let newer = h.worker.post_scroll_coalesced(motion(2, 6, 20.)).unwrap();
     let stale = h.worker.post_scroll_coalesced(motion(1, 5, 30.)).unwrap();
@@ -971,7 +977,7 @@ fn held_clock_worker(
     let worker = Worker::start_with_clock(
         capacity,
         move || {
-            wait.recv_timeout(Duration::from_secs(2)).unwrap();
+            wait.recv_timeout(HANG).unwrap();
             Probe {
                 log: tx,
                 _log_rx: None,
@@ -1051,7 +1057,7 @@ fn scroll_coalesce_merges_only_contiguous_tail_and_reserves_settlement() {
     };
     // Block the worker thread on a slow event so queued events accumulate deterministically.
     h.worker.post(Event::Press { node: 99 }).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
 
     // Two contiguous scrolls for node 7 coalesce into the latest offset (200), keeping one slot.
     let s1 = h.worker.post_scroll_coalesced(scroll_ev(7, "100")).unwrap();
@@ -1110,7 +1116,7 @@ fn scroll_coalesce_preserves_completion_order_under_pressure() {
         Event::Observed { record, value }
     };
     h.worker.post(Event::Press { node: 99 }).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     h.worker
         .post_reserving_slot(Event::Press { node: 5 })
         .unwrap();
@@ -1142,7 +1148,7 @@ fn scroll_coalesce_bounds_the_completion_reserve_and_keeps_room_to_acknowledge()
         Event::Observed { record, value }
     };
     h.worker.post(Event::Press { node: 99 }).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     h.worker
         .post_reserving_slot(Event::Press { node: 5 })
         .unwrap();
@@ -1163,9 +1169,19 @@ fn scroll_coalesce_bounds_the_completion_reserve_and_keeps_room_to_acknowledge()
 
 #[test]
 fn scroll_backpressure_wakes_after_a_quiet_turn() {
-    let h = harness(3, true, Seed::None);
+    scroll_backpressure(Seed::None);
+}
+
+#[test]
+#[should_panic(expected = "missing retry wake")]
+fn seeded_a_scroll_retry_wake_is_lost() {
+    scroll_backpressure(Seed::LostRetry);
+}
+
+fn scroll_backpressure(seed: Seed) {
+    let h = harness(3, true, seed);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     h.worker
         .post_reserving_slot(Event::Press { node: 5 })
         .unwrap();
@@ -1206,7 +1222,7 @@ fn scroll_backpressure_wakes_after_a_quiet_turn() {
 fn reply_backpressure_preserves_order_and_wakes_without_a_revision() {
     let h = harness(4, true, Seed::None);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let mut pending = (1..=4)
         .map(|i| (i, Reply::Called(Ok(vec![i as u8]))))
         .collect();
@@ -1217,7 +1233,7 @@ fn reply_backpressure_preserves_order_and_wakes_without_a_revision() {
     assert!(settlement.is_ok());
     assert_eq!(pending.len(), 2);
     assert_eq!(pending.front(), Some(&(3, Reply::Called(Ok(vec![3])))));
-    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.wakes.recv_timeout(HANG).unwrap();
     barrier(&h.worker);
     assert!(h.worker.drain().revision.unwrap().is_none());
     h.worker.deliver_pending(&mut pending).unwrap();
@@ -1240,7 +1256,7 @@ fn reply_backpressure_preserves_order_and_wakes_without_a_revision() {
 fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
     let h = harness(3, true, Seed::None);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     let id = ContentOwnerId {
         node: 9,
         generation: 4,
@@ -1287,6 +1303,7 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
                     ..Default::default()
                 },
                 frame: SegmentRect::new(1., -4.5, 100., 200.),
+                phase: 0,
                 content: SegmentRect::new(0., 0., 100., 432.25),
             }),
         )
@@ -1342,7 +1359,7 @@ fn moved(node: u32, x: u32) -> Event {
 fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
     let h = harness(6, true, Seed::None);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     // More moves than the queue holds keep one slot and the newest position.
     let (first, _) = h.worker.post_pointer_coalesced(moved(7, 0)).unwrap();
     for x in 1..128 {

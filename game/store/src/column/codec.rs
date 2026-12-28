@@ -1,29 +1,25 @@
 use super::*;
+use crate::page::Message;
 
 impl Column {
-    /// A row's hash: of its entity's index, then its canonical encoding. One
-    /// component's encoding says where it ends, so the pair is one byte string.
+    /// Seeded: a row's hash with each word folded in by one multiply and one shift.
     #[inline]
-    fn row_hash(&self, index: u32, encoding: &[u8]) -> u64 {
-        if self.work().fault(Fault::FoldRowWords) {
-            // Seeded: each word is folded in by one multiply and one shift.
+    fn folded(&self, index: u64, encoding: &[u8]) -> Option<u64> {
+        self.work().fault(Fault::FoldRowWords).then(|| {
             let fold = |state: u64, word: u64| {
                 let x = (state ^ word).wrapping_mul(0xff51_afd7_ed55_8ccd);
                 x ^ (x >> 29)
             };
             let word = |bytes: &[u8]| bytes.iter().rev().fold(0, |w, b| w << 8 | *b as u64);
             let words = encoding.chunks(8).map(word);
-            return words.fold(fold(0x9e37_79b9_7f4a_7c15, index as u64), fold);
-        }
-        let mut hash = Hasher::new();
-        hash.u64(index as u64);
-        hash.raw(encoding);
-        hash.finish()
+            words.fold(fold(0x9e37_79b9_7f4a_7c15, index), fold)
+        })
     }
 
     /// The hash of the column's rows, or zero when it holds none.
     ///
-    /// A row hashes as its entity's index and its canonical encoding. A page's
+    /// A row hashes as its entity's index and its canonical encoding. One component's
+    /// encoding says where it ends, so the pair is one byte string. A page's
     /// value is the wrapping sum of its rows' hashes, cached until the page is
     /// written (`cached` false computes every one again); the root is the sum of
     /// the pages' values, mixed with the column's id. A sum does not depend on how
@@ -43,16 +39,13 @@ impl Column {
             let ptr = self.page(page);
             if !(cached && side.hashed.get()) {
                 let (mut value, mut bytes) = (0u64, 0u64);
-                // SAFETY (both): a non-null slot is a page this table holds, each
-                // row named by its mask is present, and the read hold keeps every
-                // writer away.
-                let rows = (!ptr.is_null()).then(|| unsafe { kind.present(ptr) });
-                for row in rows.into_iter().flatten() {
-                    scratch.clear();
-                    unsafe { kind.encode_row(ptr, row, scratch) };
-                    let hash = self.row_hash(self.index(page, row), scratch.as_bytes());
-                    value = value.wrapping_add(hash);
-                    bytes += scratch.as_bytes().len() as u64;
+                if !ptr.is_null() {
+                    let message = Message::Row(u64::from(self.index(page, 0)));
+                    let one = |index, encoding: &[u8]| self.folded(index, encoding);
+                    // SAFETY: a non-null slot is a page this table holds, each row
+                    // named by its mask is present, and the read hold keeps every
+                    // writer away.
+                    (value, bytes) = unsafe { kind.hash_rows(ptr, scratch, message, one) };
                 }
                 if value != 0 && self.work().fault(Fault::HashPageNumber) {
                     value = value.wrapping_add(page as u64 + 1);

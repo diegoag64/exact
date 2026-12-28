@@ -1,7 +1,10 @@
 package exact.android
 
+import android.text.style.CharacterStyle
+import android.text.style.ParagraphStyle
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 
 /** What Return or leaving a field sends, in this order. A step runs only when the app took the one before it. */
 internal class FieldEnd(
@@ -116,4 +119,27 @@ internal fun ExactFieldHost.commitAndEnd(id: Int, binding: ExactFieldHost.FieldB
     }
     if (FIELD_COMPOSITION && binding.hasMark && finishComposition(binding, end)) return
     if (submit || end.edit || end.change) dispatchEnd(id, binding, target.generation, end)
+}
+
+/**
+ * Write the app's text and keep the input connection. `setText` replaces the connection, and Android
+ * drops a letter that the keyboard has already sent to the old one. Only a move of the caret to [selection] tells
+ * the keyboard that the text changed, so where the caret stays this writes nothing and returns false.
+ */
+internal fun EditText.replaceText(value: String, selection: Pair<Int, Int>): Boolean {
+    val text = text ?: return false
+    if (selectionStart == selection.first && selectionEnd == selection.second) return false
+    // A pasted style can stay without its text and would apply to the next letter.
+    for (type in arrayOf(CharacterStyle::class.java, ParagraphStyle::class.java)) {
+        text.getSpans(0, text.length, type).forEach(text::removeSpan)
+    }
+    // The key listener limits what a person types, not what the app writes.
+    val filters = text.filters
+    text.filters = filters.filter { it !== keyListener }.toTypedArray()
+    try {
+        text.replace(0, text.length, value)
+    } finally {
+        text.filters = filters
+    }
+    return true
 }

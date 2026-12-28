@@ -1,10 +1,17 @@
 import AVFoundation
 @_spi(Playback) import ExactAppModules
 import MediaToolbox
-import UIKit
 import os
 
 import enum ExactModules.ModuleCallError
+
+#if os(macOS)
+  import AppKit
+  private let playbackActivation = NSApplication.didBecomeActiveNotification
+#else
+  import UIKit
+  private let playbackActivation = UIScene.didActivateNotification
+#endif
 
 /// The peaks that a player took from its file, one for every 10 ms of the file's time. A tap writes
 /// them on the player's own thread, a little before the sound is heard.
@@ -14,14 +21,18 @@ private final class AudioPeaks: Sendable {
     var value: Float = 0
   }
   private struct State {
-    var floats = false
+    var floats: Bool
     /// Where the last look was, and the place that the player went to last.
-    var (last, from) = (0, 0)
+    var last = 0, from = 0
     // Twenty seconds, since a fast player reads far ahead.
     var peaks = [Peak](repeating: Peak(), count: 2000)
   }
   private static let perSecond = 100.0
-  private let state = OSAllocatedUnfairLock(initialState: State())
+  private let state: OSAllocatedUnfairLock<State>
+
+  init(floats: Bool = false) {
+    state = OSAllocatedUnfairLock(initialState: State(floats: floats))
+  }
 
   static func of(_ tap: MTAudioProcessingTap) -> AudioPeaks {
     Unmanaged<AudioPeaks>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
@@ -56,7 +67,7 @@ private final class AudioPeaks: Sendable {
     return tap
   }
 
-  private func add(
+  fileprivate func add(
     _ buffers: UnsafeMutableAudioBufferListPointer, _ frames: Int, _ time: CMTimeRange
   ) {
     let start = time.start.seconds * Self.perSecond
@@ -97,9 +108,57 @@ private final class AudioPeaks: Sendable {
   }
 }
 
+#if compiler(>=6.4)
+  /// HLS has no asset track. Pull only through the current playback window, since a buffered
+  /// playlist can supply minutes of audio ahead of the player.
+  @available(iOS 27, macOS 27, *)
+  private final class PlaylistOutput: AVPlayerItemSampleBufferOutput, @unchecked Sendable {
+    @MainActor private var peaks = AudioPeaks(floats: true)
+    @MainActor private var lastRead = 0.0
+    @MainActor private var through = 0.0
+
+    override init() {
+      let config = AVPlayerItemSampleBufferOutputAudioConfiguration()
+      config.requestedAudioFormat =
+        AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!.formatDescription
+      super.init(configuration: config)
+    }
+
+    @MainActor func level(at seconds: Double, rate: Float) -> Double {
+      level(at: seconds, rate: rate, next: __copyNextSampleBuffer)
+    }
+
+    @MainActor func level(at seconds: Double, rate: Float, next: () -> CMSampleBuffer?) -> Double {
+      guard seconds.isFinite else { return 0 }
+      if seconds < lastRead || seconds - lastRead >= 20 {
+        peaks = AudioPeaks(floats: true)
+        through = 0
+      }
+      lastRead = seconds
+      let earliest = seconds - 0.06 * Double(rate)
+      var remaining = 32
+      while remaining > 0, through <= seconds + 0.1, let sample = next() {
+        let start = sample.outputPresentationTimeStamp
+        let time = CMTimeRange(start: start, duration: sample.duration)
+        // A reader can join a playing sound with many old packets waiting.
+        if time.end.isNumeric, time.end.seconds <= earliest { continue }
+        remaining -= 1
+        guard sample.numSamples > 0, start.isNumeric, sample.duration.isNumeric,
+          let format = sample.formatDescription?.audioStreamBasicDescription,
+          format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32
+        else { continue }
+        try? sample.withAudioBufferList { buffers, _ in
+          peaks.add(buffers, sample.numSamples, time)
+        }
+        through = time.end.seconds
+      }
+      return peaks.level(at: seconds, rate: rate)
+    }
+  }
+#endif
+
 extension AudioPlayer {
-  /// Taps the sound of an item, which waits for it. A live stream has no track to tap and gets an
-  /// empty mix.
+  /// An empty mix lets a playlist or an unmeasurable item start without waiting for a tap.
   func measure(_ item: AVPlayerItem) {
     Task { @MainActor [weak self] in
       let mix = AVMutableAudioMix()
@@ -110,6 +169,13 @@ extension AudioPlayer {
         input.audioTapProcessor = tap
         mix.inputParameters = [input]
       }
+      #if compiler(>=6.4)
+        if #available(iOS 27, macOS 27, *), mix.inputParameters.isEmpty,
+          let asset = item.asset as? AVURLAsset, asset.url.pathExtension.lowercased() == "m3u8"
+        {
+          item.add(PlaylistOutput())
+        }
+      #endif
       item.audioMix = mix
       if let self, player?.currentItem === item { start() }
     }
@@ -120,6 +186,16 @@ extension AudioPlayer {
   /// How loud the player is now, or nil while it is stopped or the app is in the background.
   fileprivate func level() throws -> Double? {
     guard isHeard, let player else { return nil }
+    #if compiler(>=6.4)
+      if #available(iOS 27, macOS 27, *),
+        let output = player.currentItem?.outputs.first(where: { $0 is PlaylistOutput })
+          as? PlaylistOutput
+      {
+        guard player.timeControlStatus == .playing else { return 0 }
+        let peak = output.level(at: player.currentTime().seconds, rate: player.rate)
+        return player.isMuted ? 0 : min(1, peak) * Double(player.volume)
+      }
+    #endif
     guard let tap = player.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor else {
       throw ModuleCallError.declaredRefusal(reason: "The sound has no track to measure.")
     }
@@ -138,7 +214,7 @@ extension SessionView: ExactPlaybackLevels {
         let (wakes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let center = NotificationCenter.default
         let observers = [
-          AVPlayer.rateDidChangeNotification, UIScene.didActivateNotification,
+          AVPlayer.rateDidChangeNotification, playbackActivation,
         ].map { center.addObserver(forName: $0, object: nil, queue: nil) { _ in wake.yield() } }
         defer { observers.forEach(center.removeObserver) }
         var waiting = wakes.makeAsyncIterator()

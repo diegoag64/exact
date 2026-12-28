@@ -61,7 +61,9 @@ internal open class GradientLine(buf: ByteBuffer, countMask: Int = 0xFF) {
     fun shader(w: Float, h: Float): Shader =
         LinearGradient(startX * w, startY * h, endX * w, endY * h, colors, positions, Shader.TileMode.CLAMP)
 
-    fun bottomColor(surface: Int): Int = over(if (endY < startY) colors.first() else colors.last(), surface)
+    /** The colour at the top of the box, where [y] is 0, or at its bottom, where it is 1. */
+    fun edgeColor(surface: Int, y: Float): Int =
+        over(if ((y == 1f) == (endY < startY)) colors.first() else colors.last(), surface)
 
     protected fun over(top: Int, below: Int): Int {
         val alpha = top ushr 24
@@ -113,10 +115,15 @@ internal class ExactGradients {
     fun isPainted(id: Int): Boolean = entries.isNotEmpty() && entries[id]?.painted == true
 
     /** The colour at the bottom of a node on [surface], which is opaque or transparent. */
-    fun bottomColor(id: Int, surface: Int): Int {
+    fun bottomColor(id: Int, surface: Int): Int = edgeColor(id, surface, 1f)
+
+    /** The colour at the top of a node, on the same surface. */
+    fun topColor(id: Int, surface: Int): Int = edgeColor(id, surface, 0f)
+
+    private fun edgeColor(id: Int, surface: Int, y: Float): Int {
         val entry = entries[id] ?: return surface
         if (surface == 0 && !entry.isOpaque) return surface
-        return entry.bottomColor(surface)
+        return entry.edgeColor(surface, y)
     }
 
     /** Goes on with the gradient of [node], from [above] pixels over it to [end], both from its top. */

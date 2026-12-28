@@ -28,9 +28,13 @@ struct TabStackProbeMain {
     session.navDelegate = spy
 
     let nav0 = session.makePrimaryNavigationController(outlet: 10)
-    let tab0Root = UIViewController()
-    session.controllers[1] = tab0Root
-    nav0.setViewControllers([tab0Root], animated: false)
+    let library = [UIViewController(), UIViewController(), UIViewController()]
+    let visits = [
+      ExactSceneEntry(visit: 1, node: 10), ExactSceneEntry(visit: 4, node: 11),
+      ExactSceneEntry(visit: 5, node: 12),
+    ]
+    for (entry, page) in zip(visits, library) { session.controllers[entry.visit] = page }
+    nav0.setViewControllers(library, animated: false)
     owner.addChild(nav0)
     session.addSubview(nav0.view)
     nav0.view.frame = session.bounds
@@ -41,8 +45,8 @@ struct TabStackProbeMain {
     snap.all = [1, 10, 2, 3, 4, 5]
     snap.parents = [1: -1, 10: 1, 2: 1, 3: 2, 4: 2, 5: 2]
     snap.kids = [1: [10, 2], 2: [3, 4, 5]]
-    snap.sideTexts.texts[3] = "4:Home10:house.fill0:"
-    snap.sideTexts.texts[4] = "8:Settings4:gear0:"
+    snap.sideTexts.texts[3] = "7:Library10:house.fill0:"
+    snap.sideTexts.texts[4] = "6:Search15:magnifyingglass0:"
     snap.sideTexts.texts[5] = "6:Locked4:lock0:"
     session.snapshot = snap
 
@@ -52,7 +56,7 @@ struct TabStackProbeMain {
       snap.itemRows[3] = ExactSceneTabBarItem(
         node: 3, bar: 2, ordinal: 0, flags: selected == 0 ? 1 : 0)
       snap.itemRows[4] = ExactSceneTabBarItem(
-        node: 4, bar: 2, ordinal: 1, flags: selected == 1 ? 1 : 0)
+        node: 4, bar: 2, ordinal: 1, flags: (1 << 2) | (selected == 1 ? 1 : 0))
       snap.itemRows[5] = ExactSceneTabBarItem(
         node: 5, bar: 2, ordinal: 2, flags: 1 << 1)
     }
@@ -103,13 +107,18 @@ struct TabStackProbeMain {
     check(
       nav0.parent === slot0 && nav0.view.superview === slot0.view,
       "tab 0 stack must remain attached in slot0")
-    check(nav0.viewControllers == [tab0Root], "tab 0 stack viewControllers must stay intact")
+    check(nav0.viewControllers == library, "tab 0 stack viewControllers must stay intact")
 
     session.syncTabBarHost()
     check(nav0.parent === slot0, "syncTabBarHost must not detach outgoing tab 0 stack")
     check(
       nav1.parent === slot1 && tbc.selectedTab === tbc.tabs[1],
       "syncTabBarHost must select slot1 with nav1")
+
+    check(tbc.selectedTab is UISearchTab, "the search role must create a native search tab")
+    session.pressedNodes.removeAll()
+    _ = host.tabBarController(tbc, shouldSelectTab: tbc.tabs[1])
+    check(session.pressedNodes == [4], "reselecting Search must send one press to the router")
 
     // 3b. Inert, unacknowledged, or retired-controller tabs must defer UIKit selection.
     snap.inertNodes.insert(3)
@@ -128,7 +137,7 @@ struct TabStackProbeMain {
     check(
       !host.tabBarController(tbc, shouldSelectTab: tbc.tabs[0]),
       "retired controller in inactive slot must defer UIKit selection")
-    session.controllers[1] = tab0Root
+    session.controllers[1] = library[0]
 
     // 4. Now tapping realized tab 0 dispatches Press and returns true directly in the touch transaction.
     //    If the engine refuses (no revision arrives), post-turn reconciliation reverts UIKit selection.
@@ -158,8 +167,7 @@ struct TabStackProbeMain {
       "in-place multi-column transition must clear nav autoresizingMask")
 
     setBar(selected: 0)
-    prepareTabStack(
-      session, 10, [ExactSceneEntry(visit: 1, node: 10, outlet: 10, presented_stack: 1, column: 0)])
+    prepareTabStack(session, 10, visits)
     session.splitCounts[10] = 1
     session.secondaryNavs.removeAll()
     secNav.willMove(toParent: nil)
@@ -170,6 +178,9 @@ struct TabStackProbeMain {
       nav1.parent == nil && nav1.delegate == nil && slot1.children.isEmpty,
       "leaving multi-column tab must detach its narrow split nav from slot1")
     session.syncTabBarHost()
+    check(
+      tbc.selectedTab === tbc.tabs[0] && nav0.viewControllers == library,
+      "returning from Search must restore every Library controller")
     check(
       slot0.children.count == 1 && slot0.children.first === nav0,
       "slot0 must hold only nav0 without duplicates")
@@ -197,10 +208,7 @@ struct TabStackProbeMain {
 
       // Switch back to tab 0 in single-column mode so both nav0 and nav1b are attached in their slots.
       setBar(selected: 0)
-      prepareTabStack(
-        session, 10,
-        [ExactSceneEntry(visit: 1, node: 10, outlet: 10, presented_stack: 1, column: 0)]
-      )
+      prepareTabStack(session, 10, visits)
       session.syncTabBarHost()
       check(nav0.parent === slot0, "single-column nav0 must stay attached in slot0")
       check(nav1b.parent === slot1, "single-column nav1b must stay attached in slot1")

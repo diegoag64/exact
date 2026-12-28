@@ -687,6 +687,11 @@ impl CtFont {
         // SAFETY: the handle is a live font.
         unsafe { CTFontHasTable(self.0.as_ptr(), u32::from_be_bytes(tag)) }
     }
+    /// Whether the font itself turns OpenType or AAT features on or off.
+    pub fn has_feature_settings(&self) -> bool {
+        // SAFETY: the handle is a live font; the returned array is owned or null.
+        unsafe { CfData::own(CTFontCopyFeatureSettings(self.0.as_ptr())) }.is_some()
+    }
     /// Copies the raw font table bytes for `tag`, if present on the face.
     pub fn table(&self, tag: [u8; 4]) -> Option<CfData> {
         // SAFETY: the handle is a live font; the returned `CFData` is owned or null.
@@ -717,6 +722,20 @@ impl CtFont {
             }
             tags
         }
+    }
+    /// The glyph that each UTF-16 unit starts as, 0 where the face has none.
+    pub fn glyphs(&self, units: &[u16]) -> Vec<CGGlyph> {
+        let mut glyphs = vec![0; units.len()];
+        // SAFETY: the handle is a live font, `units` and `glyphs` have equal length `units.len()`.
+        unsafe {
+            CTFontGetGlyphsForCharacters(
+                self.0.as_ptr(),
+                units.as_ptr(),
+                glyphs.as_mut_ptr(),
+                units.len() as CFIndex,
+            );
+        }
+        glyphs
     }
     /// Computes the horizontal glyph bounding rectangles for `glyphs`.
     pub fn bounding_rects(&self, glyphs: &[CGGlyph]) -> Vec<CGRect> {

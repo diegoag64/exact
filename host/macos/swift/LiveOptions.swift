@@ -1,6 +1,6 @@
 /// A pop-up whose options can come and go. AppKit drops the highlight of an open menu when its
 /// items are replaced, or puts another choice under it, so new options wait until the menu closes.
-final class LiveSelectView: SceneSelectView, NSMenuDelegate {
+final class LiveSelectView: MacMenuView, NSMenuDelegate {
   // The generation of the control when its menu opened, until the choice has arrived.
   private var opened: UInt32?
   private var held = false

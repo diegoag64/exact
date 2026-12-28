@@ -18,7 +18,7 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
   state log = ""
   action onDrop(item: string, before: option<string>, ev: ReorderEvent)
     let b = match before { case some(v) => v, case none => "end" }
-    log = `${item}->${b}:${ev.from}->${ev.to}`
+    log = `${item}->${b}:${ev.from}->${ev.to} ${ev.dropEffect}`
   view
     column
       list id="left" testId="left" virtualized=true reorderGroup="board" reorderdrop=onDrop estimated-item-height=40 height=200
@@ -93,6 +93,17 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
     );
     assert_eq!(engine.run(), Verdict::Dropped);
 
+    // A payload cannot opt a move-only grip into copying.
+    assert_eq!(
+        post_drop(
+            &mut engine,
+            left_target,
+            r#"["c","a","left","left","copy"]"#
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Dropped);
+
     // Valid single-list reorder: move "c" before "a".
     assert_eq!(
         post_drop(&mut engine, left_target, r#"["c","a","left","left"]"#),
@@ -113,7 +124,7 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
             .texts
             .get(&u64::from(log_target.node))
             .map(|(_, s)| s.as_str()),
-        Some("c->a:left->left")
+        Some("c->a:left->left move")
     );
 
     // Valid cross-list move: move "b" from "left" to end of "right".
@@ -136,7 +147,7 @@ fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
             .texts
             .get(&u64::from(log_target.node))
             .map(|(_, s)| s.as_str()),
-        Some("b->end:left->right")
+        Some("b->end:left->right move")
     );
 }
 

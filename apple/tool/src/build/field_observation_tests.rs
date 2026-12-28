@@ -261,3 +261,79 @@ fn only_a_field_that_can_refuse_an_edit_inserts_its_own_paste() {
         );
     }
 }
+
+#[test]
+fn search_controls_link_only_with_their_header() {
+    let search = r#"routes nav:
+  home "/"
+component App:
+  state scope = "all"
+  action choose(value: string):
+    scope = value
+  view:
+    main:
+      header:
+        input id="q" type="search" aria-label="Find"
+        select value=scope change=choose aria-controls="q" aria-label="Scope" toolbarPlacement="search":
+          option "All" value="all"
+"#;
+    let plain = search.replace(" toolbarPlacement=\"search\"", "");
+    let button = search.split("        select").next().unwrap().to_owned()
+        + "        button \"All\" aria-pressed=true aria-controls=\"q\" toolbarPlacement=\"search\" press=choose(\"all\")\n";
+    let tokens = search
+        .replace(
+            "action choose(value: string):",
+            "action choose(ids: string[]):",
+        )
+        .replace("scope = value", "scope = ids.join(\",\")")
+        .replace("select value=scope", "select multiple")
+        .replace("option \"All\"", "option \"All\" selected=true");
+    for (source, placed, select, multiple) in [
+        (search, true, true, false),
+        (&tokens, true, true, true),
+        (&plain, false, true, false),
+        (&button, true, false, false),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: crate::build::swift_hooks::owner_policy(&plan),
+            select_control: select,
+            field: true,
+            window_host: true,
+            ..Default::default()
+        };
+        let mut sources = vec![];
+        hooks.select_editors(crate::selection::header_search(&plan), true, &mut sources);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("SearchControls.swift")),
+            placed
+        );
+        assert_eq!(links.contains("func syncSearchControls("), !placed);
+        for file in ["SearchFilters.swift", "SearchTokens.swift"] {
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with(file)),
+                multiple,
+                "{file}"
+            );
+        }
+        assert_eq!(links.contains("inlineSearchTokens("), multiple);
+        for file in [
+            "SearchOptions.swift",
+            "SearchSegments.swift",
+            "HeaderScopes.swift",
+        ] {
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with(file)),
+                placed && select,
+                "{file}"
+            );
+        }
+        assert_eq!(links.contains("func deliverSelectValue("), select);
+        assert_eq!(
+            links.contains("SearchSegments)?.removeOptions()"),
+            placed && select
+        );
+    }
+}

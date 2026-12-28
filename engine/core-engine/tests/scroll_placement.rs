@@ -1100,3 +1100,120 @@ mod shown;
 mod reveals;
 
 mod covered;
+
+const SNAP: &str = r#"component App:
+  state count = 200
+  action add:
+    count = count + 1
+  view:
+    column width=320 height=400:
+      button "Add" press=add testId="add"
+      list virtualized=true estimated-item-height=100 listStyle="none" testId="list" width=320 height=200 scroll-snap-type="y mandatory":
+        for i in range(count) key=i:
+          row height=100 scroll-snap-align="start":
+            text `Row ${i}`
+"#;
+
+fn runs(lab: &Lab) -> &str {
+    &lab.snapshot
+        .row::<exact_scene::SnapPort>(lab.list)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn virtual_snap() {
+    let src = SNAP;
+    let eager_src = src.replace("virtualized=true estimated-item-height=100", "");
+    let eager = Lab::from_source(&eager_src, Some(0.));
+    let eager_rows = eager.snapshot.rows::<exact_scene::SnapArea>();
+    assert_eq!(eager_rows.len(), 200);
+    assert!(runs(&eager).is_empty());
+    let mut lab = Lab::from_source(src, Some(0.));
+    let mounted = lab.snapshot.rows::<exact_scene::SnapArea>();
+    assert!(mounted.len() < eager_rows.len());
+    assert!(!mounted.values().any(|(area, _)| area.y == 17200.));
+    assert!(eager_rows.values().any(|(area, _)| area.y == 17200.));
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(17200., 19800.);
+    lab.press("add");
+    assert_eq!(runs(&lab), "1 0 0 0 201 100");
+    let mixed = src.replace(
+        "row height=100",
+        "row height=(i == 1 || i == 172 ? 120 : 100)",
+    );
+    let mut lab = Lab::from_source(&mixed, Some(0.));
+    assert_eq!(runs(&lab), "1 0 0 0 1 100 1 120 198 100");
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(17200., 19820.);
+    assert_eq!(runs(&lab), "1 0 0 0 1 100 1 120 170 100 1 120 27 100");
+}
+
+#[test]
+fn virtual_snap_border() {
+    let source = SNAP.replace(
+        "height=200",
+        r#"height=200 border-top-width=10 border-top-style="solid" border-top-color="red""#,
+    );
+    let lab = Lab::from_source(&source, Some(0.));
+    let first = lab
+        .snapshot
+        .rows::<exact_scene::SnapArea>()
+        .values()
+        .map(|(row, _)| row.y)
+        .reduce(f32::min)
+        .unwrap();
+    assert_eq!(first, 10.);
+    assert_eq!(runs(&lab), "1 0 10 0 200 100");
+}
+
+#[test]
+fn virtual_snap_inner_area() {
+    let source = SNAP.replace(
+        "text `Row",
+        "column scroll-snap-align=\"end\":\n              text `Row",
+    );
+    let lab = Lab::from_source(&source, Some(0.));
+    assert!(lab
+        .snapshot
+        .rows::<exact_scene::SnapArea>()
+        .values()
+        .any(|(row, _)| row.y_align == 2));
+    assert!(runs(&lab).is_empty());
+}
+
+#[test]
+fn virtual_snap_style() {
+    let source = SNAP
+        .replace("count = count + 1", "change = !change")
+        .replace("state count", "state change = false\n  state count")
+        .replace(
+            r#"scroll-snap-align="start""#,
+            r#"scroll-snap-align=(change && i == 1 ? "end" : "start")"#,
+        );
+    let mut lab = Lab::from_source(&source, Some(0.));
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+    lab.press("add");
+    assert!(runs(&lab).is_empty());
+    lab.press("add");
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+}
+
+#[test]
+fn virtual_snap_in_flight() {
+    let source = SNAP.replace("row height=100", "row height=(i == 100 ? 120 : 100)");
+    let mut lab = Lab::from_source(&source, Some(0.));
+    assert_eq!(runs(&lab), "1 0 0 0 200 100");
+    lab.notice(1, 0.);
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(9900., 19800.);
+    assert!(lab.row().is_none(), "the visible rows did not move");
+    assert_eq!(runs(&lab), "1 0 0 0 100 100 1 120 99 100");
+    lab.scroll(17220., 19820.);
+    assert!(lab
+        .snapshot
+        .rows::<exact_scene::SnapArea>()
+        .values()
+        .any(|(row, _)| row.y == 17220.));
+}

@@ -160,6 +160,21 @@ fn a_disabled_prominent_button_on_ios_says_the_platform_draws_it() {
     assert!(said[0].starts_with("accent-color on iOS disabled prominent buttons: iOS draws a disabled prominent glass button grey"), "{said:?}");
 }
 
+/// The design's `AccentColor` reaches every control, so the line says when to leave it and how to
+/// colour only what names a token. A token on a control has no such choice.
+#[test]
+fn an_accent_role_says_what_to_use_instead() {
+    let instead = "name the token otherwise, as in `brand.accent`";
+    let view = SWITCHES.replace(" accent-color=\"accent.brand\"", "");
+    let design = "  AccentColor = #0b66d6\n";
+    let said = unreachable(&app("role", "\"macos\": {}", design, &view));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains(instead), "{said:?}");
+    let design = "  accent.brand = #0b66d6\n";
+    let said = unreachable(&app("row", "\"macos\": {}", design, SWITCHES));
+    assert!(!said[0].contains(instead), "{said:?}");
+}
+
 /// a class may set the button's style; a conditional class's accent counts; a type in
 /// capitals is the same control; a control of the author's own (`appearance="none"`) is not
 /// judged.
@@ -392,6 +407,27 @@ fn a_pale_accent_under_a_prominent_button_is_said_once() {
     );
 }
 
+// The accent passes both checks at the default, and has its lowest ratio at another hue.
+#[test]
+fn an_accent_that_follows_a_dial_is_judged_at_its_lowest_ratio() {
+    let view = "component App\n  view\n    column\n      button \"Save\" buttonStyle=\"bordered-prominent\"\n      link \"Read\" href=\"https://example.org\"\n";
+    let path = app("accent-dial", "\"ios\": {}", "", view);
+    let said = |words: &str| {
+        let text = format!("forma t\n\ndials\n  hue: number = 295  in 0..360  step=1{words}\n\ntheme\n  AccentColor = light-dark(oklch(0.54 0.13 hue), oklch(0.66 0.15 hue))\n");
+        std::fs::write(path.with_file_name("app.forma"), text).unwrap();
+        contrast(&path)
+    };
+    assert_eq!(said(""), Vec::<String>::new());
+    let said = said("  runtime");
+    assert_eq!(said.len(), 2, "{said:?}");
+    for expected in [
+        "2.75:1 under a prominent button's white label in dark at hue=191:",
+        "4.47:1 as a link's text on the page in light at hue=186:",
+    ] {
+        assert!(said.iter().any(|s| s.contains(expected)), "{said:?}");
+    }
+}
+
 // WCAG asks 4.5:1 of text, and a link is text in the accent, so an accent that passes under a
 // white label can fail there.
 #[test]
@@ -530,6 +566,42 @@ component App:
     }
     std::fs::write(&path, view.replace("row role=\"tablist\"", "row")).unwrap();
     refused("ios", "needs the root");
+    let favorites = include_str!("../../../../apps/duo-lab/favorites.contract");
+    std::fs::write(&path, favorites).unwrap();
+    use exact_core_plan::BindingKey;
+    let positions = |plan: &exact_plan::Plan| {
+        plan.bindings
+            .iter()
+            .filter(|b| b.is_style(exact_kernel_style::StyleId::PositionType))
+            .map(|b| b.direct_text(plan).unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let ios = || {
+        let contract::PortCompiled::Ordinary(plan, _) = check("ios").unwrap() else {
+            unreachable!()
+        };
+        positions(&plan)
+    };
+    let mut expected = positions(&contract::compile(favorites).unwrap());
+    expected.push("absolute".into());
+    assert_eq!(ios(), expected);
+    *expected.last_mut().unwrap() = "relative".into();
+    for attrs in [
+        r#"position="relative" toolbarPlacement="sidebar""#,
+        r#"toolbarPlacement="sidebar" position="relative""#,
+    ] {
+        let explicit = favorites.replace(r#"toolbarPlacement="sidebar""#, attrs);
+        std::fs::write(&path, explicit).unwrap();
+        assert_eq!(ios(), expected);
+    }
+    std::fs::write(&path, favorites).unwrap();
+    for host in ["macos", "android", "windows", "linux", "web"] {
+        let errors = check(host).err().expect("unsupported sections");
+        assert!(
+            errors.iter().any(|e| e.message.contains("requires iOS 18")),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]
@@ -887,5 +959,163 @@ fn a_selection_action_follows_the_editor_it_names() {
             8,
             "`status`, `selection` or `selection only` alone",
         );
+    }
+}
+
+#[test]
+fn bar_axis_requires_an_ios_bar_item() {
+    let view = r#"routes nav:
+  home "/"
+component App:
+  state reset = false
+  action play:
+    reset = !reset
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Review"
+            button "12 of 40" press=play -exact-bar-axis="horizontal-only"
+          row role="toolbar" toolbarPlacement="bottom":
+            button "Play" press=play -exact-bar-axis=(reset ? "automatic" : "vertical-preferred")
+"#;
+    let path = app("bar-axis", "", "", view);
+    let check = |host| contract::compile_path_ported_for_target(&path, host);
+    let (plan, map) = contract::compile_path_source_mapped(&path, view).unwrap();
+    for &host in contract::MODULE_TARGETS {
+        let saved = contract::check_plan_target(&plan, host, None, &path);
+        if host == "ios" {
+            check(host).unwrap();
+            saved.unwrap();
+        } else {
+            let errors = check(host).err().expect("unsupported bar axis");
+            assert!(errors[0].message.contains("-exact-bar-axis"), "{errors:?}");
+            let built = contract::check_plan_target(&plan, host, Some(&map), &path).unwrap_err();
+            assert_eq!(built[0].span.line, 13);
+            assert_eq!(saved.unwrap_err()[0].message, built[0].message);
+        }
+    }
+    for invalid in [
+        view.replace("horizontal-only", "vertical-only"),
+        view.replace("vertical-preferred", "vertcal-preferred"),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        let errors = check("ios").err().expect("invalid bar axis");
+        assert!(
+            errors[0].message.contains(
+                r#"`-exact-bar-axis` takes "automatic", "horizontal-only" or "vertical-preferred""#
+            ),
+            "{errors:?}"
+        );
+    }
+    for invalid in [
+        view.replace("role=\"toolbar\" ", ""),
+        view.replace("header:", "text \"Before\"\n          header:"),
+        view.replace("button \"12 of 40\" press=play", "button \"12 of 40\""),
+        view.replace("button \"Play", "column:\n              button \"Play"),
+        view.replace("button \"Play", "text \"Other\"\n            button \"Play"),
+        format!("{view}          text \"After\"\n"),
+        view.replace("header:", "header appearance=\"none\":"),
+        view.replace(
+            "button \"12",
+            "dialog aria-label=\"Actions\":\n              button \"12",
+        ),
+        view.replace(
+            "button \"12",
+            "column popover=\"auto\":\n              button \"12",
+        ),
+        view.replace("header:", "column:"),
+    ] {
+        std::fs::write(&path, &invalid).unwrap();
+        let errors = check("ios").err().unwrap_or_else(|| panic!("{invalid}"));
+        assert!(
+            errors.iter().any(|e| e.message.contains("-exact-bar-axis")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn only_an_ios_route_shows_the_title_of_its_back_control() {
+    let path = std::path::Path::new("app.contract");
+    let view = r#"type Page = { platform: string }
+routes nav:
+  home "/":
+    edit "/edit"
+component App:
+  resource page = exactPage() as shape Page
+  state draft = false
+  action cancel:
+    nav = back(nav)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBackDisplay="text":
+          header:
+            button "Cancel" id="back" press=cancel
+            h2 "Sentence"
+          text "Body"
+"#;
+    let (plan, map) = contract::compile_path_source_mapped(path, view).unwrap();
+    for &host in contract::MODULE_TARGETS {
+        let built = contract::check_plan_target(&plan, host, Some(&map), path);
+        let saved = contract::check_plan_target(&plan, host, None, path);
+        if host == "ios" {
+            built.unwrap();
+            saved.unwrap();
+            continue;
+        }
+        let built = built.unwrap_err();
+        assert_eq!(built[0].span.line, 13);
+        assert!(built[0].message.contains("navigationBackDisplay"));
+        assert_eq!(saved.unwrap_err()[0].message, built[0].message);
+    }
+    let display = r#" navigationBackDisplay="text""#;
+    let root = (view.replace(display, "")).replace(
+        r#"navigationBack="back""#,
+        r#"navigationBack="back" navigationBackDisplay="text""#,
+    );
+    contract::compile(&root).unwrap();
+    for manual in [view, &root] {
+        contract::compile(&manual.replace(r#" navigationKey=`${top(nav).id}`"#, "")).unwrap();
+    }
+    let (prefix, _) = view.split_once("        column").unwrap();
+    let arms = format!(
+        r#"{prefix}        if page.platform == "ios":
+          column navigationKey=`${{e.id}}` navigationBackDisplay="text":
+            text "Editor"
+        else:
+          column navigationKey=`${{e.id}}`:
+            text "Editor"
+"#
+    );
+    let mut session = contract::CompileSession::new();
+    session.set_contract_overlay(path, arms);
+    for host in ["ios", "android", "macos"] {
+        let admitted = session.check_target(path, Some(host), &mut Default::default());
+        assert!(admitted.is_ok(), "{host}: {:?}", admitted.err());
+    }
+    let chosen = r#" navigationBackDisplay=(draft ? "text" : "automatic")"#;
+    contract::compile(&view.replace(display, chosen)).unwrap();
+    for (bad, reason) in [
+        (view.replace(r#"="text""#, r#"="title""#), "takes \"text\""),
+        (
+            view.replace(display, &chosen.replace("automatic", "chevron")),
+            "takes \"text\"",
+        ),
+        (
+            (view.replace(display, "")).replace("header:", &format!("header{display}:")),
+            "belongs on a route",
+        ),
+        (
+            format!(
+                "component App:\n  view:\n    main:\n      column navigationKey=\"1\"{display}\n"
+            ),
+            "belongs on a route",
+        ),
+    ] {
+        let error = contract::compile(&bad).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
     }
 }

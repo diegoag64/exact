@@ -88,6 +88,7 @@ pub(crate) fn emit_router_and_href_links(
             r#"struct AppRouteOwners {
   @inline(__always) func fitChanged() {}
   @inline(__always) var hasMounts: Bool { false }
+  @inline(__always) var panes: [UInt32: NSView] { [:] }
   @inline(__always) func pane(_ id: UInt32, _ generation: UInt32) -> NSView? { nil }
   @inline(__always) func localOrigin(_ id: UInt32, _ generation: UInt32, _ origin: CGPoint) -> CGPoint { .zero }
   @inline(__always) func retainMounted(_ snapshot: Snapshot) {}
@@ -142,9 +143,22 @@ extension SessionView {
 "#.replace("$schemes", &crate::links::href_schemes())] else "struct AppExternalLinks {}\n");
     // Like a native button, a control takes the click that also activates its window. A box, a
     // scroll area or the space around a switch inside a control can take the hit and pass it on.
-    swift_sources!(swift; selected.first_click => [r#"@MainActor func macAcceptsFirstClick(_ hit: NSView) -> Bool {
-  if macMovesWindow(hit) == true { return true }
+    swift_sources!(swift; selected.first_click => [
+        optional(selected.archive_plan.mac_first_click, r#"@MainActor func macDeclinesFirstClick(_ hit: NSView) -> Bool {
   for view in sequence(first: hit, next: \.superview) {
+    guard let box = view as? SceneBoxView, box.isPressable else { continue }
+    guard let hints: ExactSceneKeyboardHints = box.enclosingSessionView()?.snapshot?.row(box.nodeId, .keyboardhints)
+    else { return false }
+    return hints.flags & 16 != 0
+  }
+  return false
+}
+"#),
+        r#"@MainActor func macAcceptsFirstClick(_ hit: NSView) -> Bool {
+  if macMovesWindow(hit) == true { return true }
+"#,
+        optional(selected.archive_plan.mac_first_click, "  if macDeclinesFirstClick(hit) { return false }\n"),
+        r#"  for view in sequence(first: hit, next: \.superview) {
     guard let box = view as? SceneBoxView, box.isPressable else { continue }
     return !box.isDisabled && !box.pointerEventsNone
   }

@@ -21,9 +21,16 @@ fn join(stack: &mut Stack, other: &Stack) -> Option<()> {
 }
 
 fn reserved(key: &str) -> bool {
-    // The painter reads a dialog's backdrop from its dataset.
-    !matches!(key, "exact-backdrop-color" | "exact-backdrop-filter")
-        && matches!(key.split('-').next(), Some("exact" | "bitmap" | "symbol"))
+    // The painter reads a dialog's backdrop from its dataset. Pages change at once here. A frame
+    // without a height always takes that of its document.
+    !matches!(
+        key,
+        "exact-backdrop-color"
+            | "exact-backdrop-filter"
+            | "exact-frame-sizing"
+            | "exact-view-transition-new"
+            | "exact-view-transition-old"
+    ) && matches!(key.split('-').next(), Some("exact" | "bitmap" | "symbol"))
 }
 
 pub(super) fn passive(plan: &Plan, expr: exact_plan::Code) -> Option<()> {

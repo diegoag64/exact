@@ -32,16 +32,17 @@ struct Snapshot {
 }
 
 pub enum SourceTarget {
-    Web,
-    Macos,
+    Web = 1,
+    Macos = 2,
+    Ios = 4,
 }
 
 pub struct InputWatch {
     root: PathBuf,
     app_dirs: Option<Vec<(u64, u64)>>,
     surface_path: PathBuf,
-    web: BTreeSet<PathBuf>,
-    macos: BTreeSet<PathBuf>,
+    /// Each path stays until the last target that reads it retires it.
+    readers: BTreeMap<PathBuf, u8>,
     seen: Snapshot,
     scratch: Snapshot,
     ts_imports: Option<Vec<(PathBuf, Option<Stamp>)>>,
@@ -132,8 +133,7 @@ impl InputWatch {
             app_dirs: directory_ids(&root),
             root,
             surface_path,
-            web: BTreeSet::new(),
-            macos: BTreeSet::new(),
+            readers: BTreeMap::new(),
             ts_imports: None,
             data: None,
             captured,
@@ -195,6 +195,14 @@ impl InputWatch {
         }
     }
 
+    pub fn draws_ios_canvas(&mut self, enabled: bool) {
+        if !enabled {
+            self.data = None;
+        } else if self.data.is_none() {
+            self.watch_data(super::ios::drawing_inputs);
+        }
+    }
+
     pub fn watch_typescript(&mut self) {
         self.ts_imports = Some(
             exact_js_ts_build::calls::watch_inputs(&self.root)
@@ -208,6 +216,7 @@ impl InputWatch {
     }
 
     pub fn watch_data(&mut self, find: Find) {
+        self.captured = SystemTime::now();
         let (paths, seen) = Default::default();
         let mut data = Data { find, paths, seen };
         data.find(&self.root);
@@ -241,28 +250,35 @@ impl InputWatch {
     }
 
     pub fn observe(&mut self, target: SourceTarget, paths: Vec<PathBuf>, complete: bool) {
-        let observed = match target {
-            SourceTarget::Web => &mut self.web,
-            SourceTarget::Macos => &mut self.macos,
-        };
+        let target = target as u8;
         if complete {
-            observed.clear();
+            self.readers.retain(|_, readers| {
+                *readers &= !target;
+                *readers != 0
+            });
         }
-        observed.extend(paths.into_iter().filter(|p| {
-            p.is_absolute()
-                && p != &self.surface_path
-                && self.seen.files.binary_search_by(|(k, _)| k.cmp(p)).is_err()
-        }));
+        for path in paths {
+            if path.is_absolute()
+                && path != self.surface_path
+                && self
+                    .seen
+                    .files
+                    .binary_search_by(|(k, _)| k.cmp(&path))
+                    .is_err()
+            {
+                *self.readers.entry(path).or_default() |= target;
+            }
+        }
         // A retired edge cannot race the build that removed it.
         let imports = &mut self.seen.imports;
-        imports.retain(|(p, _)| self.web.contains(p) || self.macos.contains(p));
-        if self.app_dirs.is_none() || imports.len() == self.web.len() + self.macos.len() {
+        imports.retain(|(p, _)| self.readers.contains_key(p));
+        if self.app_dirs.is_none() || imports.len() == self.readers.len() {
             return;
         }
         // A new input has no pre-build stamp. Sample it before checking for changes
         // so the next poll can still detect a save during the check.
         let known = imports.len();
-        for path in self.web.union(&self.macos) {
+        for path in self.readers.keys() {
             if imports[..known]
                 .binary_search_by(|(p, _)| p.cmp(path))
                 .is_err()
@@ -288,7 +304,7 @@ impl InputWatch {
         loop {
             self.captured = SystemTime::now();
             self.scratch
-                .capture_into(&self.root, &self.surface_path, self.web.union(&self.macos));
+                .capture_into(&self.root, &self.surface_path, self.readers.keys());
             if !manual
                 && self.scratch == self.seen
                 && self

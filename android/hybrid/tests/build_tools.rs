@@ -3,7 +3,10 @@
 
 #[test]
 fn a_build_says_that_it_compiles_new_tools() {
-    let script = include_str!("../build.sh");
+    let script = concat!(
+        include_str!("../build.sh"),
+        include_str!("../host-sources.sh")
+    );
     let start = script.find("compile_tools() {").unwrap();
     let end = start + script[start..].find("\n}\n").unwrap() + 3;
     let compile_tools = &script[start..end];

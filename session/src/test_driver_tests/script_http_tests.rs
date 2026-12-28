@@ -533,7 +533,10 @@ fn a_file_upload_says_where_it_can_be_tested() {
 "#;
     let rows = reported(APP, &script, grants, test);
     let failed = rows[0].2.join("\n");
-    assert!(failed.contains("no app files to send"), "{failed}");
+    assert!(
+        failed.contains("only a file that a `pick` step chose"),
+        "{failed}"
+    );
     assert!(!failed.contains("expect no requests"), "{failed}");
 }
 

@@ -380,7 +380,7 @@ fn a_missing_standard_module_has_a_named_refusal_and_a_fix() {
 }
 
 #[cfg(unix)]
-fn install_driver(app: &App) -> std::path::PathBuf {
+pub(super) fn install_driver(app: &App) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
     let tools = app.0.join("tools");
@@ -1278,6 +1278,159 @@ component App:
     diagnostics(&build(), 0);
     let plan = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
     assert!(contract::reached_module_slices(&plan).is_empty());
+}
+
+#[test]
+fn a_viewfinder_shares_the_camera_slice_and_framing_is_web_only() {
+    let app = App::new("viewfinder");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"example.scan","name":"Scan"},"packages":["@exact/media"],"grants":["media.camera"],"permissions":{"android.permission.CAMERA":"Photograph a card."},"apple":{"permissions":{"NSCameraUsageDescription":"Photograph a card."}}}"#,
+    );
+    let source = r#"use Viewfinder as camera-view, takePhoto from "@exact/media"
+component Scan:
+  state why = ""
+  state near = 1
+  mutation shot as shape string
+  action snap:
+    send shot = takePhoto()
+  action failed(reason: string):
+    why = reason
+  view:
+    column:
+      camera-view facingMode="environment" src=(why == "zoom" ? "" : "object-fit") object-fit="cover" zoom=near unavailable=failed width="100%" height=300 aria-label="Camera"
+      button "Take photo" press=snap
+      text why
+"#;
+    let file = app.0.join("out.plan");
+    let build = |text: &str| {
+        app.write("app.contract", text);
+        app.run(&[
+            "app.contract",
+            "--target",
+            "web",
+            "--json",
+            "-o",
+            "out.plan",
+        ])
+    };
+    diagnostics(&build(source), 0);
+    let plan = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        contract::reached_module_slices(&plan),
+        [("@exact/media".into(), "camera".into())]
+    );
+    contract::preflight(&app.0, Some("web")).unwrap();
+    contract::check_plan_target(&plan, "web", None, &file).unwrap();
+    let shared = source.replace(r#" object-fit="cover" zoom=near"#, "");
+    diagnostics(&build(&shared), 0);
+    let plain = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
+    for target in ["macos", "linux", "windows", "tvos"] {
+        let errors = contract::preflight(&app.0, Some(target)).unwrap_err();
+        assert_eq!(errors.len(), 1, "{target}: {errors:?}");
+        assert_eq!(errors[0].code, "contract-module-target-unsupported");
+        assert!(
+            errors[0].remedy.contains("Viewfinder") && errors[0].remedy.contains("web"),
+            "{target}: {errors:?}"
+        );
+        assert!(contract::check_plan_target(&plain, target, None, &file).is_err());
+    }
+    for target in ["ios", "android"] {
+        contract::preflight(&app.0, Some(target)).unwrap();
+        contract::check_plan_target(&plain, target, None, &file).unwrap();
+        let errors = contract::check_plan_target(&plan, target, None, &file).unwrap_err();
+        for prop in ["zoom", "object-fit"] {
+            assert!(
+                errors.iter().any(|e| e.message.contains(prop)),
+                "{errors:?}"
+            );
+        }
+    }
+    for (remove, named) in [
+        (r#" object-fit="cover""#, "zoom"),
+        (" zoom=near", "object-fit"),
+    ] {
+        for target in ["ios", "android"] {
+            app.write("app.contract", &source.replace(remove, ""));
+            let errors = contract::CompileSession::new()
+                .check_target(
+                    &app.0.join("app.contract"),
+                    Some(target),
+                    &mut Default::default(),
+                )
+                .err()
+                .unwrap();
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.message.contains(named) && e.message.contains("web")),
+                "{errors:?}"
+            );
+        }
+    }
+
+    for (from, to, named) in [
+        (r#""environment""#, r#""back""#, "user"),
+        (r#""cover""#, r#""fill""#, "contain"),
+        ("unavailable=failed", "error=failed", "error"),
+        ("facingMode=", "facing=", "facingMode"),
+    ] {
+        let refused = build(&source.replace(from, to));
+        assert!(
+            !refused.status.success() && String::from_utf8_lossy(&refused.stdout).contains(named),
+            "{to}: {refused:?}"
+        );
+    }
+
+    app.write(
+        "app.contract",
+        &shared.replace("takePhoto", "takeStillPhoto"),
+    );
+    contract::preflight(&app.0, Some("android")).unwrap();
+    for target in ["ios", "web", "macos"] {
+        let errors = contract::preflight(&app.0, Some(target)).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.remedy.contains("takeStillPhoto")
+                    && error.remedy.contains("takePhoto")),
+            "{target}: {errors:?}"
+        );
+    }
+
+    let still = source
+        .replace("Viewfinder as camera-view, ", "")
+        .lines()
+        .filter(|line| !line.contains("camera-view"))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    diagnostics(&build(&still), 0);
+    let plan = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
+    assert!(plan.views.is_empty());
+    assert_eq!(
+        contract::reached_module_slices(&plan),
+        [("@exact/media".into(), "camera".into())]
+    );
+    for target in ["ios", "android"] {
+        let errors = contract::check_plan_target(&plan, target, None, &file).unwrap_err();
+        assert!(errors.iter().any(|e| e.message.contains("Viewfinder")));
+    }
+    app.write(
+        "app.contract",
+        &still.replace("takePhoto", "takeStillPhoto"),
+    );
+    diagnostics(&app.run(PLAIN), 0);
+    let plan = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
+    let errors = contract::check_plan_target(&plan, "ios", None, &file).unwrap_err();
+    let standalone = exact_module_schema::local::standalone_ios_refusals(&plan).collect::<Vec<_>>();
+    assert!(
+        standalone.is_empty()
+            && errors.iter().all(|e| !e.message.contains("Viewfinder"))
+            && errors
+                .iter()
+                .any(|e| e.message.contains("Android") && e.message.contains("takePhoto")),
+        "{standalone:?} {errors:?}"
+    );
 }
 
 #[test]

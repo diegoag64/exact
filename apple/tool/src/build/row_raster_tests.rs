@@ -227,3 +227,31 @@ fn worker_engine_disqualifies_incompatible_companion_features() {
         ..list()
     }));
 }
+
+#[test]
+fn pinned_rows_keep_native_views() {
+    for pins in ["", " keep-mounted=[50]"] {
+        let source = format!(
+            r#"component App:
+  view:
+    list virtualized=true height=96{pins}:
+      for i in range(100) key=i:
+        text `Row ${{i}}`
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut hooks = SwiftHooks {
+            row_recycle: crate::selection::reports(&plan),
+            ..Default::default()
+        };
+        hooks.attach_optional_bridges(
+            std::path::Path::new("."),
+            false,
+            &plan,
+            false,
+            &mut String::new(),
+            &mut Vec::new(),
+        );
+        assert_eq!(hooks.row_raster, pins.is_empty());
+    }
+}

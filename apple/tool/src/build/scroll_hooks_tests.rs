@@ -193,10 +193,7 @@ fn scroll_drag_listeners_select_the_delegate_and_shown_input() {
         assert_eq!(links.contains(".scrolldragend"), releases);
         assert_eq!(links.contains("func scrollViewWillEndDragging("), releases);
         assert!(!links.contains("typealias PlatformScroll = CompletionScroll"));
-        assert_eq!(
-            exact_core_link::emit_appkit(&plan, false, false, true, true).is_err(),
-            releases
-        );
+        exact_core_link::emit_appkit(&plan, false, false, true, true).unwrap();
     }
     let column = contract::compile(&source.replace("scroll height", "column height")).unwrap();
     let refusals = crate::admit::admit_ios_plan(&column, &crate::root(), false).unwrap_err();
@@ -907,6 +904,70 @@ fn only_sibling_scrollers_or_a_reloadable_host_link_page_pans() {
                 assert!(links.contains(&format!("typealias ChainScrollBase = {base}")));
                 assert!(links.contains("typealias PlatformScroll = ChainScroll"));
             }
+        }
+    }
+}
+
+#[test]
+fn a_single_line_field_does_not_add_a_second_status_bar_target() {
+    for (field, expected) in [("input", false), ("textarea", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column navigationScroll="page":
+      scroll id="page" height=120:
+        {field} aria-label="Name"
+"#
+        ))
+        .unwrap();
+        assert_eq!(
+            crate::build::swift_hooks::owner_policy(&plan).status_bar_ports,
+            expected
+        );
+    }
+}
+
+#[test]
+fn snap_changes_link_only_for_a_listener_on_a_snapping_plan() {
+    let source = r#"component App:
+  state n = 0
+  action tick:
+    n = n + 1
+  view:
+    scroll height=80 scroll-snap-type="y mandatory" HEAR:
+      text `${n}` height=160 scroll-snap-align="start"
+"#;
+    let inert = source
+        .replace("HEAR", "scrollsnapchange=tick")
+        .replace(r#"scroll-snap-type="y mandatory""#, "")
+        .replace(r#"scroll-snap-align="start""#, "");
+    let plan = contract::compile(&inert).unwrap();
+    assert!(!exact_core_plan::snap_changes(&plan));
+    assert!(!crate::selection::reports(&plan));
+    for binding in ["", "scrollsnapchange=tick"] {
+        let plan = contract::compile(&source.replace("HEAR", binding)).unwrap();
+        let listens = !binding.is_empty();
+        assert_eq!(crate::selection::reports(&plan), listens);
+        let inputs = crate::build::CapturedInputs::for_plan(&plan, false, true, false, false);
+        assert_eq!(inputs.unwrap().shown, listens);
+        let mut links = String::new();
+        SwiftHooks {
+            scroll: true,
+            snap: true,
+            row_recycle: listens,
+            native_hints: true,
+            owner: crate::build::swift_hooks::owner_policy(&plan),
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(links.contains(".scrollsnapchange"), listens);
+        assert_eq!(
+            links.contains("typealias PlatformScroll = CompletionScroll"),
+            listens
+        );
+        for (canvas, origin) in [(true, false), (false, true)] {
+            let refusal = crate::build::sharing::command_refusal(&plan, canvas, origin);
+            assert_eq!(refusal.is_some(), listens);
         }
     }
 }

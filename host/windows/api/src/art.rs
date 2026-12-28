@@ -90,8 +90,10 @@ impl Art {
                 }
                 let domain = exact_linux_api::image_sources(plan, &node, &binding);
                 for source in exact_linux_api::packaged_sources(plan, domain) {
-                    // A module of the app writes the file later.
-                    if source.starts_with("app:/data/") && !plan.modules.is_empty() {
+                    // The app writes the file at run time.
+                    if source.starts_with("app:/data/")
+                        && (!plan.modules.is_empty() || exact_core_plan::has_app_sources(plan))
+                    {
                         continue;
                     }
                     if let Err(message) = art.add(root, &source, &mut left) {
@@ -182,7 +184,7 @@ impl Art {
         }
         if !source.starts_with("assets/") {
             return Err(
-                "Windows shows a picture from the app's assets folder, by HTTPS or numeric loopback HTTP, or from `app:/data/` in an app with native modules."
+                "Windows shows a picture from the app's assets folder, by HTTPS or numeric loopback HTTP, or from `app:/data/` in an app that calls TypeScript or a native module."
                     .into(),
             );
         }
@@ -231,7 +233,7 @@ fn font(root: &Path, source: &str) -> Result<Vec<u8>, String> {
 /// A symbol in this platform's shape where the table has one.
 fn symbol(name: &str) -> Result<Vec<u8>, String> {
     let art = exact_schema::symbol_path_in(name, exact_schema::SymbolSet::Fluent)
-        .ok_or("no portable drawing has this symbol name.")?;
+        .ok_or("no portable drawing has this symbol name. Use a portable symbol or text.")?;
     let mut glyph = exact_vector::lower::template(art.view_box, art.d, art.even_odd)?;
     if !art.filled {
         for shape in glyph.nodes.iter_mut().filter_map(|n| n.shape.as_mut()) {

@@ -1,6 +1,8 @@
 package exact.android
 
 import android.graphics.Canvas
+import android.text.Layout
+import android.text.Spannable
 import android.text.TextPaint
 import java.util.TreeMap
 
@@ -9,6 +11,8 @@ internal typealias PlanTextMeasurer = TextMeasurer
 
 internal inline fun CharSequence.visitInlinePaints(start: Int, end: Int, visit: (TextPaint, Int, Int) -> Unit) = false
 internal inline fun CharSequence.hasInlineGap() = false
+internal inline fun CharSequence.mixesHeights(strut: TextPaint) = false
+internal inline fun Spannable.keepLastLine(whole: Layout, index: Int) {}
 internal inline fun CharSequence.inlinePaintAt(at: Int): TextPaint? = null
 internal inline fun CharSequence.nextInlineChange(at: Int) = length
 

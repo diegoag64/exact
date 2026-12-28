@@ -199,6 +199,54 @@ fn a_role_outside_every_accent_keeps_its_own_pair() {
     assert_eq!(fill(&mut engine, &scene, "wash"), share);
 }
 
+#[test]
+fn only_the_mode_that_selects_a_role_tracks_the_tint() {
+    let dir = tempfile::tempdir().unwrap();
+    let design = "forma modes\n\naxes\n  look = plain | tinted\n\ntheme\n  brand = #112233\n    when look=tinted: AccentColor\n";
+    std::fs::write(dir.path().join("app.forma"), design).unwrap();
+    let app = dir.path().join("app.contract");
+    let source = r##"component App:
+  state tint = "#8844cc"
+  action tinted:
+    setMode("look", "tinted")
+  action plain:
+    setMode("look", "plain")
+  action recolour:
+    tint = "#cc5500"
+  action reset:
+    tint = "auto"
+  view:
+    main accent-color=tint:
+      button "Tinted" testId="tinted" press=tinted
+      button "Plain" testId="plain" press=plain
+      button "Recolour" testId="recolour" press=recolour
+      button "Reset" testId="reset" press=reset
+      text "Direct" testId="direct" color="AccentColor"
+      text "Inside" testId="text" color="brand"
+      view testId="fill" height=20 background-color="brand"
+"##;
+    std::fs::write(&app, source).unwrap();
+    let (mut engine, mut scene) = open_plan(contract::compile_path(&app).unwrap());
+    let literal = [0x112233ff; 2];
+    let purple = [0x8844ccff; 2];
+    let orange = [0xcc5500ff; 2];
+    for (action, accent, expected) in [
+        ("", purple, literal),
+        ("tinted", purple, purple),
+        ("recolour", orange, orange),
+        ("plain", orange, literal),
+        ("reset", SYSTEM, literal),
+        ("tinted", SYSTEM, SYSTEM),
+    ] {
+        if !action.is_empty() {
+            press(&mut engine, &mut scene, action);
+        }
+        assert_eq!(text(&mut engine, &scene, "direct"), accent, "{action}");
+        assert_eq!(text(&mut engine, &scene, "text"), expected, "{action}");
+        assert_eq!(fill(&mut engine, &scene, "fill"), expected, "{action}");
+    }
+}
+
 /// An `accent-color` that names a token takes the token's colour in the mode in force.
 #[test]
 fn a_mode_changes_the_accent_around_a_role() {
@@ -367,5 +415,146 @@ fn a_drawing_takes_the_accent_in_its_own_and_its_inherited_paint() {
         assert_eq!(row("own"), [(1, accent), (1, 0xffffffff), (1, accent)]);
         assert_eq!(row("inherited")[1], (1, accent));
         assert_eq!(row("fixed")[1], (1, 0xcc4411ff));
+    }
+}
+
+const HUES: &str = r##"component App:
+  state picked = 0
+  action pick(value: number):
+    picked = value
+    setDial("hue", value)
+  view:
+    main testId="page":
+      button "100" testId="100" press=pick(100)
+      button "270" testId="270" press=pick(270)
+      input type="checkbox" checked=true aria-label="On" testId="box"
+      text "Outside" testId="text" color="AccentColor"
+      text "On" testId="ink" color="AccentColorText"
+      view testId="fill" height=20 background-color="AccentColor"
+      view testId="edge" height=20 border-width=2 border-style="solid" border-color="AccentColor"
+      view testId="same" height=20 background-color="same"
+      view testId="shadow" height=20 box-shadow="0 1px 2px AccentColor"
+      column testId="own" accent-color="#cc4411":
+        text "Own" testId="own-text" color="AccentColor"
+        column testId="auto" accent-color="AUTO":
+          text "Auto" testId="auto-text" color="AccentColor"
+          view testId="auto-fill" height=20 background-color="AccentColor"
+"##;
+
+/// `HUES` with a design. The first page has a dial, and the second one the accent at `hue` as
+/// two fixed colours, which its root and its `auto` name.
+fn hues(view: &str, hue: Option<f64>) -> exact_plan::Plan {
+    let (dial, accent) = match hue {
+        None => (
+            "runtime",
+            "light-dark(oklch(0.565 0.15 hue), oklch(0.8 0.15 hue))".to_owned(),
+        ),
+        Some(_) => ("", {
+            let [light, dark] = hued(hue.unwrap()).map(|c| format!("#{c:08x}"));
+            format!("light-dark({light}, {dark})")
+        }),
+    };
+    let design = format!(
+        "forma accent\n\ndials\n  hue: number = 295  in 0..360  step=1  {dial}\n\ntheme\n  AccentColor = {accent}\n  other = oklch(0.5 0.1 hue)\n  same = AccentColor\n"
+    );
+    let source = match hue {
+        None => view.replace("AUTO", "auto"),
+        Some(_) => view
+            .replace("AUTO", &accent)
+            .replace(
+                "main testId",
+                &format!("main accent-color=\"{accent}\" testId"),
+            )
+            .replace("    setDial(\"hue\", value)\n", ""),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.forma"), design).unwrap();
+    let app = dir.path().join("app.contract");
+    std::fs::write(&app, source).unwrap();
+    contract::compile_path(&app).unwrap()
+}
+
+/// The accent at `hue`, from the formula written out by hand.
+fn hued(hue: f64) -> [u32; 2] {
+    [(0.565, 0.15), (0.8, 0.15)].map(|(l, c)| {
+        let colour = exact_color::Wide::new(exact_color::Space::Oklch, [l, c, hue], 1.);
+        colour.srgb8().packed()
+    })
+}
+
+/// `auto` under another accent goes back to the design's at the hue in force.
+#[test]
+fn an_accent_that_follows_a_dial_moves_every_control_and_colour() {
+    let (mut engine, mut scene) = open_plan(hues(HUES, None));
+    for hue in [295., 100., 270.] {
+        if hue != 295. {
+            press(&mut engine, &mut scene, &hue.to_string());
+        }
+        let accent = hued(hue);
+        for id in ["text", "auto-text"] {
+            assert_eq!(text(&mut engine, &scene, id), accent, "{id} {hue}");
+        }
+        for id in ["fill", "same", "auto-fill"] {
+            assert_eq!(fill(&mut engine, &scene, id), accent, "{id} {hue}");
+        }
+        assert_eq!(text(&mut engine, &scene, "own-text"), [0xcc4411ff; 2]);
+        // The rest of the scene is the one of a design with these two colours.
+        let (_, twin) = open_plan(hues(HUES, Some(hue)));
+        let [ours, theirs] = [&scene, &twin].map(|scene| format!("{:#?}", scene.tables()));
+        let lines = ours.lines().zip(theirs.lines());
+        let differ: Vec<_> = lines.filter(|(a, b)| a != b).take(9).collect();
+        assert!(differ.is_empty(), "{hue}: {differ:#?}");
+    }
+}
+
+/// `AccentColorText` is black or white, whichever has more contrast with the accent of the hue.
+#[test]
+fn the_ink_on_an_accent_follows_its_hue() {
+    let luminance = |colour: u32| {
+        let [r, g, b, _] = colour.to_be_bytes().map(|v| {
+            let v = f64::from(v) / 255.;
+            match v <= 0.04045 {
+                true => v / 12.92,
+                false => ((v + 0.055) / 1.055).powf(2.4),
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (mut engine, mut scene) = open_plan(hues(HUES, None));
+    let mut inks = Vec::new();
+    for hue in [100., 270.] {
+        press(&mut engine, &mut scene, &hue.to_string());
+        let ink = text(&mut engine, &scene, "ink");
+        let expected = hued(hue).map(|accent| {
+            let y = luminance(accent) + 0.05;
+            if y / 0.05 >= 1.05 / y {
+                0x000000ff
+            } else {
+                0xffffffff_u32
+            }
+        });
+        assert_eq!(ink, expected, "{hue}");
+        inks.push(ink);
+    }
+    assert_ne!(
+        inks[0], inks[1],
+        "the light accent is on both sides of the change"
+    );
+}
+
+#[test]
+fn clearing_the_root_accent_restores_the_current_hue() {
+    for reset in [r#""auto""#, r#""inherit""#, r#""unset""#, "none"] {
+        let view = HUES.replace(
+            "main testId",
+            &format!(r##"main accent-color=(picked == 0 ? "#e0218a" : {reset}) testId"##),
+        );
+        let (mut engine, mut scene) = open_plan(hues(&view, None));
+        assert_eq!(text(&mut engine, &scene, "text"), [0xe0218aff; 2]);
+        assert_eq!(text(&mut engine, &scene, "auto-text"), hued(295.));
+        press(&mut engine, &mut scene, "100");
+        assert_eq!(text(&mut engine, &scene, "text"), hued(100.), "{reset}");
+        press(&mut engine, &mut scene, "270");
+        assert_eq!(text(&mut engine, &scene, "text"), hued(270.), "{reset}");
     }
 }

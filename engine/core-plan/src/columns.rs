@@ -82,6 +82,8 @@ pub const COLUMNS: ColumnLink = ColumnLink {
         || support::VIDEO_POLICY
         || support::WAKE_ROWS
         || support::ORIENTATION_ROWS
+        || support::KEYBOARD_CONTEXT
+        || support::WINDOW_REQUESTS
         || support::KEYBOARD_ACCESSORY
         || support::WRITING_SUGGESTIONS
         || (support::WHEEL_ROWS && cfg!(exact_host_appkit))
@@ -181,6 +183,20 @@ fn publish(
             if support::ORIENTATION_ROWS
                 && column == crate::vocab::PropId::Orientationlock as u16
                 && !exact_plan::orientation::WORDS.contains(&word) =>
+        {
+            Some(Operand::Other)
+        }
+        Some(Operand::Text(word))
+            if support::WINDOW_REQUESTS
+                && column == crate::vocab::PropId::Screencapture as u16
+                && word != "none" =>
+        {
+            Some(Operand::Other)
+        }
+        Some(Operand::Number(level))
+            if support::WINDOW_REQUESTS
+                && column == crate::vocab::PropId::Screenbrightness as u16
+                && !(0.0..=1.0).contains(&level) =>
         {
             Some(Operand::Other)
         }

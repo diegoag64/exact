@@ -329,3 +329,37 @@ fn inline_limit_counts_utf8_bytes_and_both_styles() {
         }
     }
 }
+
+unsafe extern "C" fn wrap_style(
+    _: *const MeasureRun,
+    _: usize,
+    paragraph: *const MeasureParagraph,
+    _: *const u8,
+    _: usize,
+    _: f32,
+    out: *mut Metrics,
+) {
+    (*out).width = (*paragraph).wrap_style as f32;
+}
+
+#[test]
+fn only_balance_asks_the_callback_to_even_out_lines() {
+    use exact_schema::TextWrapStyle::{Auto, Balance, Pretty};
+    let base = TextStyle::initial();
+    let runs = [TextRun::new("one two", base)];
+    for (style, balances) in [(Auto, 0.), (Pretty, 0.), (Balance, 1.)] {
+        let request = Measurement {
+            runs: &runs,
+            paragraph: Paragraph {
+                text_wrap_style: style,
+                ..Paragraph::initial(base)
+            },
+            width: AxisOffer::Definite(40.),
+            height: AxisOffer::MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        };
+        let measured = PlatformStyledMeasure(wrap_style).measure(&request);
+        assert_eq!(measured.width, balances, "{style:?}");
+    }
+}

@@ -361,6 +361,22 @@ export function createClipboardSession(env = globalThis) {
   const BlobCtor = env?.Blob ?? globalThis.Blob;
   const maxBytes = typeof env?.maxBytes === "number" ? env.maxBytes : MAX_CLIPBOARD_BYTES;
   let destroyed = false;
+  let pending;
+
+  // Start an idle write inside the press. Later writes wait to prepare their
+  // data until the browser has accepted or refused the previous item.
+  function ordered(write) {
+    return (...args) => {
+      const run = () => write(...args);
+      const result = pending ? pending.then(run) : run();
+      const release = () => {
+        if (pending === done) pending = undefined;
+      };
+      const done = result.then(release, release);
+      pending = done;
+      return result;
+    };
+  }
 
   /** Refuses, or answers the clipboard to use: it is read only after admission. */
   function admit(operation, context, grant, needsActivation) {
@@ -406,7 +422,7 @@ export function createClipboardSession(env = globalThis) {
       return { text: value };
     },
 
-    async writeText(text, context) {
+    writeText: ordered(async (text, context) => {
       const clipboard = admit("writeText", context, "clipboard.write", false);
       const value = String(text);
       checkText(value, maxBytes);
@@ -414,27 +430,27 @@ export function createClipboardSession(env = globalThis) {
         throw makeError("UNAVAILABLE", "navigator.clipboard.writeText is unavailable");
       }
       await clipboard.writeText(value);
-    },
+    }),
 
-    /*html{*/async writeHtml(rawHtml, context, text) {
+    /*html{*/writeHtml: ordered(async (rawHtml, context, text) => {
       const clipboard = admit("writeHtml", context, "clipboard.write", false);
       const clean = sanitizeHtml(String(rawHtml), maxBytes);
       const plain = text ?? plainText(clean);
       checkText(plain, maxBytes);
       await writeItem(clipboard, "writeHtml", { "text/html": clean, "text/plain": plain });
       return clean;
-    },
+    }),
     /*}else{*//*}html*//*link{*/
-    async writeUrl(url, title, context) {
+    writeUrl: ordered(async (url, title, context) => {
       const clipboard = admit("writeUrl", context, "clipboard.write", false);
       const html = linkHtml(String(url), title, maxBytes);
       const parts = { "text/plain": String(url) };
       if (html) parts["text/html"] = html;
       await writeItem(clipboard, "writeUrl", parts);
-    },
+    }),
     /*}else{*//*}link*/
 
-    async writePng(png, context) {
+    writePng: ordered(async (png, context) => {
       const clipboard = admit("writePng", context, "clipboard.write", false);
       if (!(png instanceof Uint8Array || png instanceof ArrayBuffer || Array.isArray(png))) {
         throw makeError("INVALID_ARGUMENT", "writePng takes PNG bytes");
@@ -447,7 +463,7 @@ export function createClipboardSession(env = globalThis) {
         throw makeError("INVALID_PNG", err.code);
       }
       await writeItem(clipboard, "writePng", { "image/png": clean });
-    },
+    }),
 
     destroy() {
       destroyed = true;
@@ -463,8 +479,8 @@ export function createClipboardSession(env = globalThis) {
  * A refusal's string code: the host takes no other. A browser's `DOMException` has a numeric
  * legacy `code`, which is 0 for a permission the person denied.
  */
-function refusalCode(err) {
-  if (err?.name === "NotAllowedError") return "PERMISSION_DENIED";
+function refusalCode(err, denied) {
+  if (err?.name === "NotAllowedError" || err?.code === "PERMISSION_DENIED") return denied;
   return typeof err?.code === "string" ? err.code : "UNAVAILABLE";
 }
 
@@ -484,15 +500,15 @@ export function implementation(context, host = globalThis) {
   });
   const callContext = () => ({
     grants: context?.grants ?? "",
-    foreground: context?.foreground?.() === true,
+    get foreground() { return context?.foreground?.() === true; },
     userActivation: host.navigator?.userActivation?.isActive === true,
   });
-  const answer = (run) => run().then(
+  const answer = (run, denied = "PERMISSION_DENIED") => run().then(
     (value) => value ?? null,
-    (err) => ({ error: refusalCode(err) }),
+    (err) => ({ error: refusalCode(err, denied) }),
   );
   return {
-    readText: () => answer(() => session.readText(callContext())),
+    readText: () => answer(() => session.readText(callContext()), "PermissionDenied"),
     writeText: (args) => answer(() => session.writeText(args?.text, callContext())),
     /*html{*/writeHtml: (args) => answer(() => session.writeHtml(args?.html, callContext(), args?.text)),
     /*}else{*//*}html*//*link{*/writeUrl: (args) => answer(() => session.writeUrl(args?.url, args?.title, callContext())),

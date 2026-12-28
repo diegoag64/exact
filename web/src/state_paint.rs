@@ -251,6 +251,7 @@ pub(crate) fn control_paint(
         let selector = match look.held() {
             1 => ":hover",
             2 => ":focus-visible",
+            _ if look.follows_controls() => ":has(:active)",
             _ => ":active",
         };
         let owner = owner.ok_or_else(|| (site, "an element whose state shows it".into()))?;

@@ -16,6 +16,8 @@ import android.widget.FrameLayout
 import android.widget.ListPopupWindow
 import android.widget.ListView
 import android.widget.TextView
+import exact.android.power.WINDOW_REQUESTS
+import exact.android.power.secureNewWindow
 
 internal const val OPTION_LINES = true
 
@@ -132,6 +134,7 @@ internal fun showRows(
     }
     list.setOnDismissListener(closed)
     list.show()
+    if (WINDOW_REQUESTS) context.secureNewWindow()
     val rowsView = list.listView
     rowsView?.choiceMode = ListView.CHOICE_MODE_SINGLE
     if (choices.selected >= 0) {

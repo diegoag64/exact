@@ -43,8 +43,10 @@ fn adds_up(
         && s.flex_direction.is_column()
         && s.flex_wrap == FlexWrap::Nowrap
         && px(s.gap[1]);
-    // The layout of a text at a given height does not keep the height of its lines.
+    // The layout of a text at a given height does not keep the height of its lines, nor that of
+    // a block whose content overflows upwards the height of the content.
     let block = given
+        && !s.align_content.split_unsafe().1
         && s.display == Display::Block
         && s.block.is_none()
         && !info.has_text

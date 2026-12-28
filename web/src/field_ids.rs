@@ -25,8 +25,8 @@ const USED: &str = "addEventListener animate append appendChild blur checkVisibi
     insertBefore isConnected isContentEditable lastElementChild localName \
     matches namespaceURI nextElementSibling nextSibling nodeType \
     offsetHeight offsetWidth onclick ownerDocument parentElement parentNode \
-    popover previousElementSibling querySelector querySelectorAll \
-    releasePointerCapture remove removeAttribute removeEventListener \
+    popover previousElementSibling previousSibling querySelector \
+    querySelectorAll releasePointerCapture remove removeAttribute removeEventListener \
     replaceChildren replaceWith requestSubmit scroll scrollBy scrollHeight \
     scrollIntoView scrollLeft scrollTo scrollTop scrollWidth setAttribute \
     setPointerCapture shadowRoot style tabIndex tagName textContent \

@@ -20,8 +20,13 @@ fn enabled(name: &str) -> bool {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_destructive_button)");
     println!("cargo:rustc-check-cfg=cfg(exact_header_default)");
+    println!("cargo:rustc-check-cfg=cfg(exact_bar_axis)");
+    println!("cargo:rustc-check-cfg=cfg(exact_back_display)");
+    println!("cargo:rustc-check-cfg=cfg(exact_tab_placement)");
     println!("cargo:rustc-check-cfg=cfg(exact_title_segments)");
+    println!("cargo:rustc-check-cfg=cfg(exact_sheet_stops)");
     println!("cargo:rustc-check-cfg=cfg(exact_modal_blur)");
     println!("cargo:rustc-check-cfg=cfg(exact_field_decorations)");
     println!("cargo:rustc-check-cfg=cfg(exact_access_sets)");
@@ -36,6 +41,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_font_smoothing)");
     println!("cargo:rustc-check-cfg=cfg(exact_popover_anchor)");
     println!("cargo:rustc-check-cfg=cfg(exact_dialog_backdrop)");
+    println!("cargo:rustc-check-cfg=cfg(exact_full_size_sheets)");
+    println!("cargo:rustc-check-cfg=cfg(exact_page_keyframes)");
     println!("cargo:rustc-check-cfg=cfg(exact_apple_backdrop)");
     println!("cargo:rustc-check-cfg=cfg(exact_background_layers)");
     println!("cargo:rustc-check-cfg=cfg(exact_interest)");
@@ -54,16 +61,22 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_audio_level)");
     println!("cargo:rustc-check-cfg=cfg(exact_media_seek)");
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_capture)");
+    println!("cargo:rustc-check-cfg=cfg(exact_show_file)");
+    println!("cargo:rustc-check-cfg=cfg(exact_apple_motion)");
     println!("cargo:rustc-check-cfg=cfg(exact_motion_transaction)");
     println!("cargo:rustc-check-cfg=cfg(exact_motion_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_alpha)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_poster)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_picture)");
+    println!("cargo:rustc-check-cfg=cfg(exact_frame_counts)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_part)");
     println!("cargo:rustc-check-cfg=cfg(exact_reveal_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_swipe_toggles)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_ranges)");
+    println!("cargo:rustc-check-cfg=cfg(exact_share_results)");
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_metrics)");
+    println!("cargo:rustc-check-cfg=cfg(exact_point_reads)");
+    println!("cargo:rustc-check-cfg=cfg(exact_page_scroll)");
     println!("cargo:rustc-check-cfg=cfg(exact_range_frames)");
     println!("cargo:rustc-check-cfg=cfg(exact_android_slider)");
     println!("cargo:rustc-check-cfg=cfg(exact_slider_text)");
@@ -73,23 +86,32 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_select_push)");
     println!("cargo:rustc-check-cfg=cfg(exact_slider_thumbless)");
     println!("cargo:rustc-check-cfg=cfg(exact_select_wheel)");
+    println!("cargo:rustc-check-cfg=cfg(exact_multiple_dates)");
+    println!("cargo:rustc-check-cfg=cfg(exact_search_tokens)");
     println!("cargo:rustc-check-cfg=cfg(exact_slider_limits)");
+    println!("cargo:rustc-check-cfg=cfg(exact_keyboard_context)");
     println!("cargo:rustc-check-cfg=cfg(exact_suggestions)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_list_selection)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_type_select)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_first_click)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_key_groups)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_swipes)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_text_export)");
     println!("cargo:rustc-check-cfg=cfg(exact_document_commands)");
     println!("cargo:rustc-check-cfg=cfg(exact_copy_image)");
     println!("cargo:rustc-check-cfg=cfg(exact_share_html)");
+    println!("cargo:rustc-check-cfg=cfg(exact_share_preview)");
+    println!("cargo:rustc-check-cfg=cfg(exact_share_files)");
     println!("cargo:rustc-check-cfg=cfg(exact_show_picker)");
     println!("cargo:rustc-check-cfg=cfg(exact_no_shared_streams)");
+    println!("cargo:rustc-check-cfg=cfg(exact_no_lossless_changes)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_focus)");
     println!("cargo:rustc-check-cfg=cfg(exact_focus_pairs)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_characters)");
     println!("cargo:rustc-check-cfg=cfg(exact_reader_links)");
+    println!("cargo:rustc-check-cfg=cfg(exact_reader_edges)");
+    println!("cargo:rustc-check-cfg=cfg(exact_reader_lost)");
     println!("cargo:rustc-check-cfg=cfg(exact_reader_place)");
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_labels)");
@@ -98,11 +120,19 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_clip)");
     println!("cargo:rustc-check-cfg=cfg(exact_hover_look)");
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_zoom)");
+    println!("cargo:rustc-check-cfg=cfg(exact_inset_clip)");
+    println!("cargo:rustc-check-cfg=cfg(exact_shared_labels)");
+    println!("cargo:rustc-check-cfg=cfg(exact_box_edges)");
+    println!("cargo:rustc-check-cfg=cfg(exact_text_size_limit)");
+    println!("cargo:rustc-check-cfg=cfg(exact_text_line_ink)");
+    println!("cargo:rustc-check-cfg=cfg(exact_image_fade)");
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_dynamic_host)");
     println!("cargo:rustc-check-cfg=cfg(exact_engine_development)");
     product::selected("../../plan");
+    product::fixed_boxes();
+    product::marked("exact_numerals", product::code_links::NUMERALS);
     product::marked("exact_accent_roles", product::code_links::ACCENT_ROLES);
     println!("cargo:rustc-check-cfg=cfg(exact_family_headings)");
     if family_headings() {
@@ -112,7 +142,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_pans)");
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_drags)");
     println!("cargo:rustc-check-cfg=cfg(exact_snap_changes)");
+    println!("cargo:rustc-check-cfg=cfg(exact_load_sizes)");
     println!("cargo:rustc-check-cfg=cfg(exact_pointer_events)");
+    println!("cargo:rustc-check-cfg=cfg(exact_pointer_samples)");
     println!("cargo:rustc-check-cfg=cfg(exact_android_image_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_dispatch_receipt)");
     let no_std = enabled("CORE_NO_STD");
@@ -126,6 +158,9 @@ fn main() {
     }
     if general && env::var_os("CARGO_FEATURE_SOCKET_STREAMS").is_some() {
         println!("cargo:rustc-cfg=exact_socket_streams");
+    }
+    if general && env::var_os("CARGO_FEATURE_SHOW_PICKER").is_some() {
+        println!("cargo:rustc-cfg=exact_show_picker");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_names_issuers)");
     if !no_std && (development || enabled("IOS_DEVELOPMENT") || enabled("CORE_DEVELOPMENT")) {
@@ -172,11 +207,14 @@ fn main() {
     if general {
         if enabled("NATIVE") && !uikit && !enabled("NO_SCENE_COLOURS") {
             println!("cargo:rustc-cfg=exact_slider_limits");
+            println!("cargo:rustc-cfg=exact_keyboard_context");
             println!("cargo:rustc-cfg=exact_suggestions");
         }
         println!("cargo:rustc-cfg=exact_dynamic_host");
         if enabled("HOST_APPKIT") && enabled("NATIVE") {
             println!("cargo:rustc-cfg=exact_reader_links");
+            println!("cargo:rustc-cfg=exact_reader_edges");
+            println!("cargo:rustc-cfg=exact_reader_lost");
             println!("cargo:rustc-cfg=exact_reader_place");
         }
         if development {
@@ -187,6 +225,7 @@ fn main() {
             println!("cargo:rustc-cfg=exact_selection_events");
             println!("cargo:rustc-cfg=exact_scroll_drags");
             println!("cargo:rustc-cfg=exact_snap_changes");
+            println!("cargo:rustc-cfg=exact_load_sizes");
             println!("cargo:rustc-cfg=exact_pinch");
         }
     }
@@ -230,11 +269,15 @@ fn sides_visit() -> String {
             match t["feature"].as_str() {
                 None => "#[cfg(not(any(target_os = \"ios\", exact_no_scene_colours)))] ".into(),
                 Some("native") if name == "SliderLimits" => "#[cfg(all(exact_native, any(exact_slider_limits, not(any(target_os = \"ios\", exact_no_scene_colours)))))] ".into(),
+                Some("native") if name == "KeyboardContext" => "#[cfg(all(exact_native, any(exact_keyboard_context, not(any(target_os = \"ios\", exact_no_scene_colours)))))] ".into(),
                 Some("native") if name == "Suggestion" => "#[cfg(all(exact_native, any(exact_suggestions, not(any(target_os = \"ios\", exact_no_scene_colours)))))] ".into(),
+                Some("inset_clip") => "#[cfg(exact_inset_clip)] ".into(),
+                Some("shared_labels") => "#[cfg(exact_shared_labels)] ".into(),
+                Some("box_edges") => "#[cfg(exact_box_edges)] ".into(),
                 Some("sdui") => {
                     "#[cfg(all(not(any(target_os = \"ios\", exact_no_scene_colours)), any(not(target_os = \"android\"), exact_sdui)))] ".into()
                 }
-                Some(named @ ("text_language" | "scroll_clip" | "hover_look" | "scroll_zoom")) => format!(
+                Some(named @ ("text_language" | "scroll_clip" | "hover_look" | "scroll_zoom" | "text_size_limit" | "text_line_ink" | "image_fade")) => format!(
                     "#[cfg(any(exact_{named}, not(any(target_os = \"android\", target_os = \"ios\", exact_no_scene_colours))))] "
                 ),
                 Some(other) => panic!("map the sparse scene feature {other} to its selection"),
@@ -264,7 +307,7 @@ fn sides_visit() -> String {
         visits += &format!("{cfg}add::<exact_scene::{name}>(scene, identities, {rows});\n");
     }
     let any =
-        "#[cfg(any(all(exact_native, any(exact_slider_limits, exact_suggestions)), exact_text_language, exact_scroll_clip, exact_hover_look, exact_scroll_zoom, not(any(target_os = \"ios\", exact_no_scene_colours))))] ";
+        "#[cfg(any(all(exact_native, any(exact_slider_limits, exact_suggestions, exact_keyboard_context)), exact_text_language, exact_scroll_clip, exact_hover_look, exact_scroll_zoom, exact_text_size_limit, exact_text_line_ink, exact_image_fade, exact_shared_labels, exact_box_edges, exact_inset_clip, not(any(target_os = \"ios\", exact_no_scene_colours))))] ";
     let destructure = format!(
         "let exact_scene::Sides {{\n{fields}{any}sparse,\n}} = sides;\n\
          {any}let exact_scene::SparseSides {{\n{sparse}}} = sparse.take();\n"

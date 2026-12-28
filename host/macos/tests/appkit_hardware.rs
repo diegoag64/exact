@@ -33,6 +33,15 @@ fn run_with_probe_and_script(
     probe_path: &Path,
     script: Option<&str>,
 ) -> serde_json::Value {
+    run_with_probe_and_options(exec, probe_path, script, &[])
+}
+
+fn run_with_probe_and_options(
+    exec: &Path,
+    probe_path: &Path,
+    script: Option<&str>,
+    more: &[&str],
+) -> serde_json::Value {
     let _ = fs::remove_file(probe_path);
     let mut cmd = Command::new(exec);
     cmd.args([
@@ -41,6 +50,7 @@ fn run_with_probe_and_script(
         probe_path.to_str().unwrap(),
         "--exact-exit-after-probe",
     ]);
+    cmd.args(more);
     if let Some(s) = script {
         cmd.args(["--exact-script", s]);
     }
@@ -413,14 +423,19 @@ fn build_window_fixture(
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     let shipped = product.bundle.join("Contents");
     let bundle_id = package::window_plist(&shipped, &contents, &root, name, mode);
-    if name == "ListVideo" {
+    if matches!(name, "ListVideo" | "ListAudio") {
         // Offscreen windows can mount the first row before exerciseWindow runs.
         let data = root
             .join("Library/Application Support")
             .join(bundle_id)
             .join("data");
         fs::create_dir_all(&data).unwrap();
-        fs::copy(app.join("assets/clip.mp4"), data.join("saved.mp4")).unwrap();
+        let (source, saved) = if name == "ListAudio" {
+            ("tone.wav", "next.wav")
+        } else {
+            ("clip.mp4", "saved.mp4")
+        };
+        fs::copy(app.join("assets").join(source), data.join(saved)).unwrap();
     }
     assert!(Command::new("/bin/cp")
         .arg("-R")
@@ -440,7 +455,7 @@ fn build_window_fixture(
             .replace("app.run()", exercise)
             .replace("RunLoop.main.run()", exercise)
     };
-    let fixture = if name == "ListWindows" {
+    let fixture = if matches!(name, "ListWindows" | "Links") {
         fixture.replace("NSApplication.shared", "PageApplication.shared")
     } else {
         fixture
@@ -622,7 +637,19 @@ private let macSendSplitWidth = ";
         (selected.video_picture, "MacVideoPicture"),
         (selected.video_reports, "MacVideoReports"),
     ] {
-        if enabled {
+        if name == "ListScrollDrag" && file == "Scroll" {
+            let source = fs::read_to_string(host.join("Scroll.swift")).unwrap();
+            let scroll = root.join("Scroll.swift");
+            fs::write(
+                &scroll,
+                source.replace(
+                    "SceneScrollView: NSScrollView",
+                    "SceneScrollView: ReplayScrollView",
+                ),
+            )
+            .unwrap();
+            compile.arg(scroll);
+        } else if enabled {
             compile.arg(host.join(format!("{file}.swift")));
         }
     }
@@ -645,7 +672,10 @@ private let macSendSplitWidth = ";
         compile.args(["-D", "TEST_WORKER_ENGINE"]);
         compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
     }
-    if selected.archive_plan.images || selected.video {
+    if selected.audio {
+        compile.arg(ws.join("apple/video/AudioPlayer.swift"));
+    }
+    if selected.archive_plan.images || selected.video || selected.audio {
         compile.arg(ws.join("apple/image-pipeline/ExactAppFiles.swift"));
     }
     if selected.video_part {
@@ -665,7 +695,7 @@ private let macSendSplitWidth = ";
     if !config.url_schemes.is_empty() {
         compile.arg(work.join("ProtocolRoutes.swift"));
     }
-    if matches!(name, "Presenter" | "Size") {
+    if matches!(name, "Presenter" | "Size" | "Frames") {
         compile
             .arg(work.join("AppModules.swift"))
             .arg(ws.join("modules/apple-runtime/ExactAppModules.swift"))
@@ -679,6 +709,7 @@ private let macSendSplitWidth = ";
         "ListFileDrop" | "Paste" | "PasteDirect" => Some("-lLocalReader"),
         "Activation" => Some("-lLocalAsker"),
         "Streams" => Some("-lLocalDeck"),
+        "Pads" => Some("-lLocalGamepad"),
         "Definitions" => Some("-lExactDictionary"),
         "Pasteboard" | "Article" | "Copied" => Some("-lExactClipboard"),
         _ => None,
@@ -691,20 +722,22 @@ private let macSendSplitWidth = ";
             .arg(&work)
             .args([provider, "-lExactAppModules", "-lExactModules"]);
     }
-    if name == "Library" {
-        for file in [
-            "NativeCalls",
-            "NativeProviders",
-            "NativeMount",
-            "NativeViewHost",
-        ] {
+    if matches!(name, "Library" | "Forms" | "Meter") {
+        if name == "Library" {
+            compile.arg(ws.join("apple/native-views/NativeCalls.swift"));
+        }
+        for file in ["NativeProviders", "NativeMount", "NativeViewHost"] {
             compile.arg(ws.join(format!("apple/native-views/{file}.swift")));
         }
         compile
             .arg(work.join("AppModules.swift"))
             .arg("-L")
             .arg(&work)
-            .args(["-lLocalLibrary", "-lLocalProbe"])
+            .args(match name {
+                "Forms" => &["-lLocalDeckPopup", "-lLocalImportBar"][..],
+                "Meter" => &["-lLocalDesktopWindow"],
+                _ => &["-lLocalLibrary", "-lLocalProbe"],
+            })
             .args(["-lExactAppModules", "-lExactModules"]);
     }
     if selected.archive_plan.clipboard_writer {
@@ -723,6 +756,14 @@ private let macSendSplitWidth = ";
     }
     if selected.vector_dashes {
         compile.arg(ws.join("apple/vectors/swift/VectorDashes.swift"));
+    }
+    if selected.uniform {
+        compile.args([host.join("Uniform.swift"), host.join("DrawnTexts.swift")]);
+        compile.args([ws.join("apple/uniform/Pages.swift"), work.join("uniform.o")]);
+        compile.arg("-I").arg(ws.join("uniform/apple/include"));
+        for framework in ["Metal", "MetalPerformanceShaders", "Accelerate"] {
+            compile.args(["-framework", framework]);
+        }
     }
     let core = if selected.tier2 {
         "rust-core-tier2"

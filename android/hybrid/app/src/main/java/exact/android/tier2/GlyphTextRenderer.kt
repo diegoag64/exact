@@ -72,6 +72,7 @@ class GlyphTextRenderer {
 
         // The wire names only the light color of a run, and joins neighbours that differ in the dark one.
         val inks = if (INLINE_PARAGRAPHS) scene.runInks(node, defaultArgb) else null
+        val lineInks = scene.runLineInks(node)
         for (line in doc.lines) {
             for (run in line.runs) {
                 val count = run.glyphIds.size
@@ -87,14 +88,16 @@ class GlyphTextRenderer {
                 }
                 var from = 0
                 while (from < count) {
-                    val color = run.ink(from, inks, defaultArgb)
+                    val color = run.styleAt(from, inks) ?: defaultArgb
+                    val lines = run.styleAt(from, lineInks)
                     var to = from + 1
-                    while (to < count && run.ink(to, inks, defaultArgb) == color) to++
+                    while (to < count && (run.styleAt(to, inks) ?: defaultArgb) == color && run.styleAt(to, lineInks) == lines) to++
                     paint.color = color
-                    canvas.drawGlyphs(run.glyphIds, from, pos, from * 2, to - from, font, paint)
-                    if (run.decorations != 0 && run.advances.size == count) {
+                    scene.drawInk(node, canvas, paint, density) {
                         val baseline = (line.originY + line.baseline) * density
-                        drawDecorations(canvas, run, from, to, baseline, fontSizePx, density, color)
+                        drawDecorated(canvas, run, from, to, baseline, fontSizePx, density, lines) {
+                            canvas.drawGlyphs(run.glyphIds, from, pos, from * 2, to - from, font, paint)
+                        }
                     }
                     from = to
                 }
@@ -103,17 +106,19 @@ class GlyphTextRenderer {
         return true
     }
 
-    private fun ExglWire.GlyphRun.ink(glyph: Int, inks: TreeMap<Int, Int>?, paragraph: Int): Int {
-        if (inks == null || sourceStarts.size != glyphIds.size) return paragraph
-        // An ellipsis stands for no text and takes the color beside it.
+    /** What [runs] says of the run that holds a glyph. */
+    private fun <T> ExglWire.GlyphRun.styleAt(glyph: Int, runs: TreeMap<Int, T>?): T? {
+        if (runs == null || sourceStarts.size != glyphIds.size) return null
+        // An ellipsis stands for no text and takes the style beside it.
         val at = if (sourceStarts[glyph] < sourceEnds[glyph]) glyph else if (glyph > 0) glyph - 1 else 1
-        return if (at < sourceStarts.size) inks.higherEntry(sourceStarts[at])?.value ?: paragraph else paragraph
+        return if (at < sourceStarts.size) runs.higherEntry(sourceStarts[at])?.value else null
     }
 
-    private fun drawDecorations(
+    private inline fun drawDecorated(
         canvas: Canvas, run: ExglWire.GlyphRun, from: Int, to: Int,
-        baseline: Float, fontSizePx: Float, density: Float, color: Int,
+        baseline: Float, fontSizePx: Float, density: Float, inks: LineInks?, glyphs: () -> Unit,
     ) {
+        if (run.decorations == 0 || run.advances.size != run.glyphIds.size) return glyphs()
         var minX = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         for (i in from until to) {
@@ -122,17 +127,14 @@ class GlyphTextRenderer {
             minX = min(minX, min(x0, x0 + adv))
             maxX = max(maxX, max(x0, x0 + adv))
         }
-        if (maxX <= minX) return
+        if (maxX <= minX) return glyphs()
         val thickness = max(1f, round(fontSizePx / 16f))
-        decoPaint.color = color
-        if ((run.decorations and ExglWire.DECO_UNDERLINE) != 0) {
-            val uy = baseline + max(1.8f * density, fontSizePx * 0.12f)
-            canvas.drawRect(minX, uy, maxX, uy + thickness, decoPaint)
-        }
-        if ((run.decorations and ExglWire.DECO_LINE_THROUGH) != 0) {
-            val sy = baseline - fontSizePx * 0.30f
-            canvas.drawRect(minX, sy, maxX, sy + thickness, decoPaint)
-        }
+        val uy = baseline + max(1.8f * density, fontSizePx * 0.12f)
+        val sy = baseline - fontSizePx * 0.30f
+        canvas.drawInkedLines(inks, minX, maxX, uy, sy, thickness, paint, glyphs)
+        val plain = run.decorations and inks.plain
+        if (plain and ExglWire.DECO_UNDERLINE != 0) canvas.drawRect(minX, uy, maxX, uy + thickness, paint)
+        if (plain and ExglWire.DECO_LINE_THROUGH != 0) canvas.drawRect(minX, sy, maxX, sy + thickness, paint)
     }
 
     /**
@@ -180,7 +182,7 @@ class GlyphTextRenderer {
         decoPaint.isAntiAlias = true
     }
 
-    private fun resolveApi31Font(faceKey: String): Font? {
+    internal fun resolveApi31Font(faceKey: String): Font? {
         if (Build.VERSION.SDK_INT < 31) return null
         if (fontCache.containsKey(faceKey)) return fontCache[faceKey]
         val resolved = try {

@@ -18,6 +18,25 @@ pub(super) fn place(
     Ok(Path::new("@exact").join(path.strip_prefix(packages)?))
 }
 
+/// Swift's job cache sees the plugin path even when SwiftPM replaces the executable
+/// there. Include its digest in the generated source of the whole-module compile.
+pub(super) fn plugin_inputs(plugins: &[String]) -> std::result::Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut inputs = String::new();
+    for pair in plugins.chunks_exact(2) {
+        let (path, module) = pair[1].rsplit_once('#').ok_or("missing macro module")?;
+        let mut hash = Sha256::new();
+        fs::File::open(path)
+            .and_then(|mut file| std::io::copy(&mut file, &mut hash))
+            .map_err(|e| format!("read Swift macro {path}: {e}"))?;
+        inputs.push_str(&format!(
+            "\n// Swift macro {module} {:x}\n",
+            hash.finalize()
+        ));
+    }
+    Ok(inputs)
+}
+
 pub(in crate::build) fn cache_flags(out: &Path) -> Result<Vec<String>> {
     let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
     Ok(swift_cache_options(out, &help))

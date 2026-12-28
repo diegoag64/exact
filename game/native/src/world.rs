@@ -225,6 +225,10 @@ pub trait Display {
     ) -> Result<Shown, String> {
         self.show(frame, read)
     }
+    /// The last frame shown, for its storage: the next frame is written in it.
+    fn spent(&mut self) -> Option<Frame> {
+        None
+    }
     /// Whether a frame may be shown: not while a lost surface is made again.
     /// Refuses when it cannot be.
     fn ready(&mut self) -> Result<bool, String> {
@@ -851,6 +855,9 @@ impl World {
             kept.extend(encoded);
         }
         let shown = self.display.show_for(frame, read, Some(&self.session))?;
+        if let Some(frame) = self.display.spent() {
+            self.session.reuse(frame);
+        }
         self.observe(&shown, true)?;
         if let (Shown::Lost(generation), false) = (&shown, self.is(Seed::RebuildSkipped)) {
             self.session.rebuild(*generation)?;

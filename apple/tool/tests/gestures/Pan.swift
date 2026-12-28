@@ -1,4 +1,50 @@
+import PencilKit
+
+enum SceneNativeEvent {
+  case activate, controlchange, hoverenter, hoverleave, focus, blur, key, submit, load, message
+}
+
+final class SessionView: UIView {
+  var views: [UInt32: UIView] = [:]
+  var snapshot: SessionView? { self }
+  var header: SessionView { self }
+  let revision = 1
+  let generation: UInt32 = 1
+  func node(_: UInt32) -> SessionView? { self }
+  func hiddenInScene(_: UInt32) -> Bool { false }
+  func postNativeSize(_: UInt32, _: String, _: (Bool) -> Void) {}
+  func deliverNativeViewEvent(nodeId: UInt32, kind: SceneNativeEvent, value: String) {}
+}
+
+private func searchCovers(_: SessionView, _: UIView) -> Bool { false }
+
+private final class Drawing: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    ["ink": ExactNativeFactory(for: Drawing.self) { _, _, events in Ink(events: events) }]
+  }
+}
+
+@MainActor func exactAppModule(_ tag: String) -> (ExactModule.Type, String)? {
+  (Drawing.self, tag)
+}
+
+private final class Ink: ExactNativeInstance {
+  let canvas = PKCanvasView()
+  var starts = 0
+  override var view: UIView { canvas }
+}
+
+extension Ink: ExactTouchOwner {
+  func claims(_ touch: UITouch) -> Bool {
+    starts += 1
+    return touch.type == .pencil
+      || (touch.type == .direct && canvas.drawingPolicy == .anyInput)
+  }
+}
+
 private final class PanTouch: UITouch {
+  var kind: UITouch.TouchType = .direct
+  override var type: UITouch.TouchType { kind }
   var point = CGPoint(x: 83, y: 170)
   weak var target: UIView?
   override var view: UIView? { target }
@@ -195,10 +241,92 @@ private final class TestPan: LayoutPan {
     drag(from: 140, by: -12, bounces: false)
   }
 
+  @MainActor static func checkInk() {
+    let card = UIView()
+    let box = SceneNativeViewContainer()
+    let session = SessionView()
+    session.views[1] = box
+    card.addSubview(box)
+    try! box.configure(nodeId: 1, payload: "ink\0{}", sessionView: session, accepted: true)
+    let ink = box.instance as! Ink
+    let hit = UIView()
+    ink.canvas.addSubview(hit)
+    let pan = TestPan { _ in }
+    card.addGestureRecognizer(pan)
+    pan.delegate = pan
+    let touch = pan.touch
+    func receives(_ view: UIView) -> Bool {
+      touch.target = view
+      return pan.delegate!.gestureRecognizer?(pan, shouldReceive: touch) ?? true
+    }
+    for policy in [PKCanvasViewDrawingPolicy.pencilOnly, .anyInput] {
+      ink.canvas.drawingPolicy = policy
+      for kind in [UITouch.TouchType.pencil, .direct] {
+        touch.kind = kind
+        precondition(receives(card))
+        let allowed = kind == .direct && policy == .pencilOnly
+        guard receives(hit) == allowed else {
+          print("wrong ink decision")
+          exit(2)
+        }
+      }
+    }
+    precondition(ink.starts == 4)
+    touch.point = .zero
+    precondition(receives(card))
+    pan.touchDown(.zero, on: card)
+    touch.point = CGPoint(x: 200, y: 0)
+    touch.target = hit
+    precondition(pan.accepts(touch.point) && ink.starts == 4)
+    box.addGestureRecognizer(pan)
+    precondition(receives(hit) && receives(box))
+    ink.canvas.addGestureRecognizer(pan)
+    precondition(receives(hit))
+    card.addGestureRecognizer(pan)
+    box.removeFromSuperview()
+    precondition(receives(hit) && ink.starts == 4)
+    card.addSubview(box)
+    box.teardown()
+    precondition(receives(box))
+    precondition(receives(hit))
+  }
+
   @MainActor static func main() {
+    checkInk()
     checkVerticalCard()
     checkScrollPolicy()
     checkSelection()
+    if #available(iOS 17, *) {
+      let surface = InkSurface()
+      surface.show("A")
+      let first = surface.sheet!
+      precondition(first.isAccessibilityElement && first.accessibilityLabel == "Draw A")
+      precondition(first.accessibilityTraits.contains(.allowsDirectInteraction))
+      precondition(first.accessibilityDirectTouchOptions == [.requiresActivation])
+      precondition(first.strokes.isEmpty)
+      surface.show("A")
+      precondition(surface.sheet === first)
+      final class Stroke: UIPanGestureRecognizer {
+        override var state: UIGestureRecognizer.State {
+          get { .began }
+          set {}
+        }
+      }
+      first.drawStroke(Stroke())
+      precondition(first.strokes.count == 1)
+      first.undoStroke()
+      precondition(first.strokes.isEmpty)
+      first.drawStroke(Stroke())
+      first.clear()
+      precondition(first.strokes.isEmpty)
+      first.drawStroke(Stroke())
+      surface.show("B")
+      precondition(first.superview == nil && !first.isAccessibilityElement)
+      precondition(!first.accessibilityTraits.contains(.allowsDirectInteraction))
+      precondition(surface.sheet!.strokes.isEmpty && surface.sheet!.accessibilityLabel == "Draw B")
+      surface.retire()
+      precondition(surface.subviews.isEmpty)
+    }
     var moves: [CGPoint] = []
     var releases: [CGPoint] = []
     var cancellations = 0

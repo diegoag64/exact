@@ -293,6 +293,14 @@ fn native_mount_applies_changed_props_and_restores_masks() -> exact_apple_tool::
 
     let temp = tempfile::tempdir().unwrap();
     let harness = temp.path().join("ContainerMaskHarness.swift");
+    let runtime = temp.path().join("ExactAppModules.swift");
+    fs::write(
+        &runtime,
+        concat!(
+            include_str!("../../../modules/apple-runtime/ExactAppModules.swift"),
+            include_str!("native_views/frames/Clock.swift")
+        ),
+    )?;
     fs::write(
         &harness,
         r#"
@@ -319,7 +327,8 @@ final class MaskModule: ExactModule {
   }
 }
 
-final class MaskedInstance: ExactNativeInstance {
+final class MaskedInstance: ExactNativeInstance, ExactTouchOwner {
+  func claims(_ touch: UITouch) -> Bool { touch.type == .pencil }
   private let surface = UIView()
   private var mask: UIView.AutoresizingMask = .flexibleHeight
   private(set) var titleLengths: [Int] = []
@@ -361,7 +370,7 @@ struct ContainerMaskMain {
     }
   }
 
-  static func main() {
+  static func main() async {
     let owner = NSObject()
     let host = AppModuleHost.owned(by: owner)
     let superview = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
@@ -371,6 +380,7 @@ struct ContainerMaskMain {
     let mount = NativeMount()
     // 1. Mount applies containerAutoresizingMask and resizes container + child with superview.
     try! mount.configure(owner: owner, parent: container, node: 1, generation: 1, payload: "masked\0{}", accepted: true) { _, _ in }
+    check(mount.instance is ExactTouchOwner, "mounted policy missing")
     check(container.autoresizingMask == .flexibleHeight, "mount must apply containerAutoresizingMask")
     superview.bounds = CGRect(x: 0, y: 0, width: 200, height: 180)
     superview.layoutIfNeeded()
@@ -411,6 +421,7 @@ struct ContainerMaskMain {
     // 7. Explicit teardown resets containerAutoresizingMask.
     try! mount.configure(owner: owner, parent: container, node: 1, generation: 9, payload: "masked\0{}", accepted: true) { _, _ in }
     mount.teardown()
+    check(mount.instance == nil, "teardown must drop the touch owner")
     check(container.autoresizingMask == [], "teardown must reset containerAutoresizingMask")
 
     // 8. Default empty mask preserves an externally installed autoresizingMask (e.g. tab accessory).
@@ -465,6 +476,8 @@ struct ContainerMaskMain {
     check(mount.instance === instance && instance.titleLengths == [1, 2], "identical props must skip setProps")
     mount.teardown()
 
+    let clock = host.module(MaskModule.self)!.context
+    await clock.checkFrames(owner)
     print("NATIVE_CONTAINER_MASK_PASSED")
     exit(0)
   }
@@ -492,7 +505,7 @@ struct ContainerMaskMain {
                 "-target",
                 target,
             ])
-            .arg(repo_root().join("modules/apple-runtime/ExactAppModules.swift"))
+            .arg(&runtime)
             .arg(repo_root().join("apple/native-views/NativeProviders.swift"))
             .arg(&mount_path)
             .arg(&harness)
@@ -1075,6 +1088,61 @@ fn supabase_through_generated_calls() -> exact_apple_tool::Result<()> {
             run_swift_in(out, &args, out)?;
             run(out.join("probe").to_str().unwrap(), &[])?;
         }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "taps and holds Undo on an owned iOS simulator"]
+fn repeat_button() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "f-modules-undo",
+        local_fixture::UNDO,
+        "testUndo",
+        include_str!("native_views/undo/Observe.swift"),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "covers drawing views with a page and with search results on an owned iOS simulator"]
+fn a_covered_view_takes_no_frames() -> exact_apple_tool::Result<()> {
+    for (contract, test) in [("app", "testFrames"), ("search", "testSearch")] {
+        check_native_fixture(
+            &format!("frames-{contract}"),
+            &format!("native_views/frames/{contract}.contract"),
+            test,
+            include_str!("native_views/frames/Observe.swift"),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requests a grade reversal on an owned simulator"]
+fn review_undo() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "k-apple-module-examples-review",
+        "native_views/review/app.contract",
+        "testReview",
+        include_str!("native_views/review/Observe.swift"),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens and closes a TipKit lesson with fresh simulator history"]
+fn inline_tip() -> exact_apple_tool::Result<()> {
+    for test in ["testBrowse", "testClose", "testAdd"] {
+        check_fixture_on(
+            exact_apple_tool::simulator::Simulator::fresh_named,
+            "k-apple-module-examples-tip",
+            "../../../apps/apple-alerts/inline-tip/app.contract",
+            test,
+            include_str!("native_views/InlineTip.swift"),
+        )?;
     }
     Ok(())
 }

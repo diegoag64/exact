@@ -19,6 +19,12 @@ extension ExactMacAppDelegate {
       let pinItem = status.items[pin], let direct = pinItem.button,
       let tools = status.items[tray], let symbol = tools.button
     else { fatalError("no native buttons") }
+    #if canImport(AppKit, _version: 2700)
+      if #available(macOS 27, *) {
+        precondition(
+          pinItem.expandedInterfaceDelegate == nil && tools.expandedInterfaceDelegate == nil)
+      }
+    #endif
     func press(_ name: String) {
       guard host.performAccessiblePress(find(name)) else { fatalError("press \(name)") }
     }
@@ -36,12 +42,67 @@ extension ExactMacAppDelegate {
       )
     }
     guard let initial = tools.menu,
-      initial.items.map(\.title) == ["Mute", "", "Pin message", "Show window"],
+      initial.items.prefix(3).map(\.title) == ["Mute", "", "Pin message"],
+      initial.items.suffix(3).map(\.title) == ["Reset formatting", "Archive", "Show window"],
       initial.items[1].isSeparatorItem, initial.items[0].state == .off, initial.items[2].isEnabled
     else {
       fatalError(
         "status menu \(String(describing:tools.menu?.items)) rows \(collectAppContextMenuItems(scene,find("tools")))"
       )
+    }
+    let archive = initial.items[initial.items.count - 2]
+    precondition(archive.image != nil && archive.accessibilityLabel() == "Folder Archive Personal")
+    if #available(macOS 14.4, *) { precondition(archive.subtitle == "Personal") }
+    #if compiler(>=6.4)
+      if #available(macOS 27, *) { precondition(archive.preferredImageVisibility == .visible) }
+    #endif
+    if #available(macOS 14, *) {
+      guard initial.presentationStyle == .regular, let palette = initial.items[3].submenu,
+        palette.presentationStyle == .palette,
+        palette.items.map(\.title) == ["Left", "Center", "Right"],
+        palette.items.allSatisfy({ $0.image != nil }),
+        palette.items.map({ $0.accessibilityLabel() }) == ["Align left", "Center", "Right"],
+        initial.items[4].submenu == nil
+      else { fatalError("alignment palette \(initial.items)") }
+      palette.presentationStyle = .regular
+      send(palette.items[1])
+      precondition(tools.menu === initial)
+      palette.presentationStyle = .palette
+      send(palette.items[1])
+      guard let selected = tools.menu?.items[3].submenu,
+        selected.items.map(\.state) == [.off, .on, .off]
+      else { fatalError("Center did not become the only selected choice") }
+      window.becomeKey()
+      precondition(host.triggerContextMenu(for: find("toolsButton"), at: .zero))
+      guard let open = menus.activeContextMenu,
+        let strip = open.items.first(where: { $0.submenu?.presentationStyle == .palette })?.submenu
+      else { fatalError("missing context palette") }
+      let limit = Date().addingTimeInterval(10)
+      let observe: @MainActor () -> Void = {
+        let frames = strip.items.map { $0.accessibilityFrame() }
+        guard Date() < limit else { fatalError("context palette frames \(frames)") }
+        guard frames.count == 3, frames.allSatisfy({ !$0.isEmpty }) else { return }
+        precondition(frames[0].midY == frames[2].midY && frames[0].maxX <= frames[1].minX)
+        open.cancelTracking()
+        strip.performActionForItem(at: 0)
+      }
+      let timer = Timer(timeInterval: 0.05, repeats: true) { _ in
+        MainActor.assumeIsolated { observe() }
+      }
+      RunLoop.main.add(timer, forMode: .eventTracking)
+      open.popUp(positioning: nil, at: NSPoint(x: 100, y: 100), in: nil)
+      timer.invalidate()
+      precondition(tools.menu?.items[3].submenu?.items.first?.state == .on)
+      precondition(host.triggerContextMenu(for: find("formatButton"), at: .zero))
+      guard let context = menus.activeContextMenu,
+        context.items.map(\.title) == ["Alignment", "One", "Two", "Action", "Heart"],
+        let nested = context.items.first?.submenu,
+        let choices = nested.items.first(where: { $0.submenu?.presentationStyle == .palette })?
+          .submenu,
+        choices.items.map(\.title) == ["Left", "Center", "Right"]
+      else { fatalError("context choices \(String(describing: menus.activeContextMenu?.items))") }
+      choices.performActionForItem(at: 2)
+      precondition(tools.menu?.items[3].submenu?.items.map(\.state) == [.off, .off, .on])
     }
     window.performClose(nil)
     guard !applicationShouldTerminateAfterLastWindowClosed(NSApp), !host.retired, !window.isVisible,

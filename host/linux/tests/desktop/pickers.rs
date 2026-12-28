@@ -761,7 +761,11 @@ fn keeps_recent_files_apart(test: &str) -> bool {
 
 /// `NARROW` with an action that adds each failure and each dismissal to the log.
 fn listening() -> Host {
-    let source = NARROW
+    listening_to(NARROW)
+}
+
+fn listening_to(source: &str) -> Host {
+    let source = source
         .replace("change=picked", "change=picked error=failed cancel=dismissed")
         .replace(
             "  action narrow:",
@@ -821,6 +825,42 @@ fn a_failed_import_leaves_the_file_button_ready_for_another_try() {
         until(|| caption(title));
         assert!(controls(&host).iter().any(|c| c.title == log), "{log}");
     }
+    glib::MainContext::default().block_on(native::destroy(&parent));
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn a_folder_input_opens_a_folder_dialog_and_hands_over_the_files() {
+    let name = "a_folder_input_opens_a_folder_dialog_and_hands_over_the_files";
+    if !keeps_recent_files_apart(name) {
+        return;
+    }
+    let source = NARROW.replace("type=\"file\"", "type=\"file\" webkitdirectory=true");
+    let mut host = listening_to(&source);
+    let mut staged = input::Pickers::default();
+    let (parent, field, (tx, rx)) = attach_button_to(&staged.stage(controls(&host), 0));
+    let home = tempfile::tempdir().unwrap();
+    let album = home.path().join("photos");
+    std::fs::create_dir(&album).unwrap();
+    std::fs::write(album.join("one.png"), "1").unwrap();
+    field.button.emit_clicked();
+    let dialog = until(file_dialog);
+    assert_eq!(dialog.action(), gtk4::FileChooserAction::SelectFolder);
+    dialog.set_file(&gtk4::gio::File::for_path(&album)).unwrap();
+    // Until the dialog has read the disk, its answer is the folder that it opened with.
+    until(|| (dialog.file()?.path()? == album).then_some(()));
+    dialog.response(gtk4::ResponseType::Accept);
+    let mut store = forms::files::Store::default();
+    for _ in 0..2 {
+        let Action::Files(job) = until(|| rx.try_recv().ok()) else {
+            panic!("missing selection")
+        };
+        store.handle(*job, &tx, None, &mut host).unwrap();
+    }
+    host.frame().unwrap();
+    until(|| (field.button.label()? == "photos").then_some(()));
+    assert!(controls(&host).iter().any(|c| c.title == "one.png"));
     glib::MainContext::default().block_on(native::destroy(&parent));
 }
 

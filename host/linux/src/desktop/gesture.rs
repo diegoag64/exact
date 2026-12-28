@@ -68,6 +68,8 @@ struct Drag {
     start_ms: u32,
     receipt: u64,
     base: (f64, f64),
+    target: Target,
+    follow: Option<motion::Dragged>,
 }
 
 pub(super) fn history(event: &gdk::Event, start: u32) -> impl Iterator<Item = PointerSample> {
@@ -120,6 +122,14 @@ impl Drag {
             widget.set_height_request(h);
         } else {
             parent.move_(widget, self.base.0, self.base.1);
+            self.follow(self.start);
+        }
+    }
+
+    /// Take the animations that name this drag where it is.
+    fn follow(&self, position: exact_motion::Value) {
+        if let Some(follow) = &self.follow {
+            follow(self.target, [position.x, position.y]);
         }
     }
 
@@ -156,13 +166,18 @@ impl Drag {
     }
 }
 
-pub(super) fn gesture_target(widget: &Widget, event: &gdk::Event) -> Option<Widget> {
+/// The innermost widget of a window under an event.
+pub(super) fn hit(widget: &Widget, event: &gdk::Event) -> Option<Widget> {
     // Pick where GTK routed the event. Converting to the scaled child's
     // coordinates first can round a point on its edge outside the child.
     let native = widget.native()?;
     let (dx, dy) = native.surface_transform();
     let (x, y) = event.position()?;
-    let hit = native.pick(x - dx, y - dy, gtk4::PickFlags::DEFAULT)?;
+    native.pick(x - dx, y - dy, gtk4::PickFlags::DEFAULT)
+}
+
+pub(super) fn gesture_target(widget: &Widget, event: &gdk::Event) -> Option<Widget> {
+    let hit = hit(widget, event)?;
     let mut child = hit.clone();
     while child != *widget {
         if child.is::<gtk4::Editable>()
@@ -185,7 +200,7 @@ pub(super) fn button_around(widget: &Widget) -> Option<Button> {
 
 /// Gives the contact to the gesture, which cancels the press of a button. GTK shows everything
 /// under a held pointer as pressed until the release, so that look ends here.
-fn claim(gesture: &GestureDrag, hit: &Widget) -> bool {
+pub(super) fn claim(gesture: &GestureDrag, hit: &Widget) -> bool {
     let claimed = gesture.set_state(EventSequenceState::Claimed);
     let mut shown = claimed.then(|| hit.clone());
     while let Some(widget) = shown {
@@ -200,11 +215,20 @@ fn row(gesture: &GestureDrag) -> Option<(Fixed, Widget)> {
     Some((widget.parent()?.downcast().ok()?, widget))
 }
 
+pub(super) type Attach = fn(
+    &Control,
+    &Widget,
+    Sender<Action>,
+    Rc<Cell<Receipt>>,
+    Option<motion::Dragged>,
+) -> Result<Rc<Cell<photo::Pose>>, String>;
+
 pub(super) fn attach(
     c: &Control,
     widget: &Widget,
     tx: Sender<Action>,
     receipt: Rc<Cell<Receipt>>,
+    follow: Option<motion::Dragged>,
 ) -> Result<Rc<Cell<photo::Pose>>, String> {
     let rest = Rc::new(Cell::new(photo::Pose::from_control(c)?));
     let rest_position = rest.clone();
@@ -231,7 +255,7 @@ pub(super) fn attach(
         }
     });
     if kind == api::Gesture::Photo {
-        photo::attach(widget, spec, target, tx, receipt, rest_position);
+        photo::attach(widget, spec, target, tx, receipt, rest_position, follow);
         return Ok(rest);
     }
     let key = u64::from(target.node);
@@ -344,6 +368,8 @@ pub(super) fn attach(
             start_ms: event.time(),
             receipt: shown.get().id,
             base: parent.child_position(&widget),
+            target,
+            follow: follow.clone(),
         });
     });
     let moving = active.clone();
@@ -378,6 +404,9 @@ pub(super) fn attach(
         let x = drag.base.0 + position.x - drag.start.x;
         let y = drag.base.1 + position.y - drag.start.y;
         let resized = drag.height.is_some();
+        if !resized {
+            drag.follow(position);
+        }
         let scroll = drag.handoff.as_ref().map(|h| (h.axis.clone(), h.offset));
         drop(held);
         if claims && !claim(g, &hit) {

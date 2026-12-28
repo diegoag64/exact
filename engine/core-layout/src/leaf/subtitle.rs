@@ -72,7 +72,7 @@ impl CoreLayoutDriver {
             let size = if control == 1 { 9 } else { 11 };
             *title_font = title_font.map(|font| font.resized(size * 64, first.style.text.start));
         }
-        if !second.style.text.font() {
+        if !cfg!(windows) && !second.style.text.font() {
             font = font.resized((own * 64.) as i32, second.style.text.start);
         }
         Some(Subtitle {

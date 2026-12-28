@@ -154,6 +154,33 @@ pub(in crate::desktop) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
+/// Several AT-SPI calls can run before the next idle. Share one pending
+/// clear across the window so an edit in another field cannot overtake it.
+#[derive(Default)]
+pub(super) struct PendingClear {
+    pending: Cell<Option<(glib::Source, std::rc::Weak<FieldEdit>)>>,
+}
+
+impl PendingClear {
+    fn finish(&self, refill: Option<(Target, &glib::Source)>) {
+        let Some((source, weak)) = self.pending.take() else {
+            return;
+        };
+        let Some(edit) = weak.upgrade() else { return };
+        if refill != Some((edit.target, &source)) {
+            edit.typed(String::new());
+        }
+    }
+}
+
+impl Mounts {
+    pub(in crate::desktop) fn finish_edit(&self) {
+        if let Some(clear) = self.clear.get() {
+            clear.finish(None);
+        }
+    }
+}
+
 pub(super) struct FieldEdit {
     target: Target,
     serial: Rc<Cell<u64>>,
@@ -165,14 +192,30 @@ pub(super) struct FieldEdit {
     pub(super) marked: Cell<bool>,
     pub(super) settling: Cell<bool>,
     deferred: Cell<bool>,
+    /// Whether the current outermost buffer action has changed the text.
+    action: Cell<Option<bool>>,
+    clear: Rc<PendingClear>,
     /// Whether the text view leaves the primary selection alone.
     #[cfg(feature = "commands")]
     pub(super) apart: Cell<bool>,
+    /// Each `format` that waits for this field's composition to end.
+    #[cfg(feature = "commands")]
+    pub(super) waiting: RefCell<Vec<aim::Request>>,
+    #[cfg(feature = "commands")]
+    pub(super) steps: RefCell<history::Steps>,
+    /// Whether the app shows this field as Markdown now.
+    #[cfg(feature = "commands")]
+    pub(super) markdown: Cell<bool>,
     pub(super) selection: Cell<u64>,
 }
 
 impl FieldEdit {
-    pub(super) fn new(target: Target, serial: Rc<Cell<u64>>, input: Sender<Action>) -> Rc<Self> {
+    pub(super) fn new(
+        target: Target,
+        serial: Rc<Cell<u64>>,
+        input: Sender<Action>,
+        mounts: &Mounts,
+    ) -> Rc<Self> {
         Rc::new(Self {
             target,
             serial,
@@ -184,8 +227,16 @@ impl FieldEdit {
             marked: Cell::default(),
             settling: Cell::default(),
             deferred: Cell::default(),
+            action: Cell::default(),
+            clear: mounts.clear.get_or_init(Default::default).clone(),
             #[cfg(feature = "commands")]
             apart: Cell::default(),
+            #[cfg(feature = "commands")]
+            waiting: RefCell::default(),
+            #[cfg(feature = "commands")]
+            steps: RefCell::default(),
+            #[cfg(feature = "commands")]
+            markdown: Cell::default(),
             selection: Cell::default(),
         })
     }
@@ -227,9 +278,14 @@ impl FieldEdit {
                 if let Some(view) = area.and_then(|v| v.upgrade()) {
                     view.queue_draw();
                 }
-                if !edit.marked.get() && edit.deferred.take() {
+                if edit.marked.get() {
+                    return;
+                }
+                if edit.deferred.take() {
                     let _ = input.send(Action::RefreshField(edit.target));
                 }
+                #[cfg(feature = "commands")]
+                aim::run(edit.waiting.take());
             });
         }
     }
@@ -239,10 +295,79 @@ impl FieldEdit {
         move |text| {
             if !applying.get() {
                 if let Some(edit) = weak.upgrade() {
-                    edit.publish(text);
+                    edit.clear.finish(None);
+                    edit.typed(text);
                 }
             }
         }
+    }
+
+    fn typed(&self, text: String) {
+        #[cfg(feature = "commands")]
+        self.steps.borrow_mut().typed(&text);
+        self.send(text);
+    }
+
+    /// A paste deletes the selection and inserts the replacement in one
+    /// outermost user action. Only the final value may reach the app.
+    pub(super) fn watch_buffer(self: &Rc<Self>, buffer: &TextBuffer, applying: Rc<Cell<bool>>) {
+        let weak = Rc::downgrade(self);
+        buffer.connect_begin_user_action(move |_| {
+            if let Some(edit) = weak.upgrade() {
+                edit.clear.finish(None);
+                edit.action.set(Some(false));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let guard = applying.clone();
+        buffer.connect_end_user_action(move |b| {
+            let Some(edit) = weak.upgrade() else { return };
+            if edit.action.take() == Some(true) && !guard.get() {
+                edit.read_buffer(b);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        buffer.connect_changed(move |b| {
+            keep_language(b);
+            let Some(edit) = weak.upgrade() else { return };
+            if applying.get() {
+                return;
+            }
+            if edit.action.get().is_some() {
+                edit.action.set(Some(true));
+            } else {
+                edit.ungrouped(b);
+            }
+        });
+    }
+
+    fn read_buffer(&self, b: &TextBuffer) {
+        self.typed(b.text(&b.start_iter(), &b.end_iter(), true).into());
+    }
+
+    fn ungrouped(self: &Rc<Self>, b: &TextBuffer) {
+        // AT-SPI SetTextContents calls set_text. It clears and refills the
+        // buffer irreversibly, outside a user action. DeleteText is undoable.
+        let reset = if b.enables_undo() && !b.can_undo() {
+            glib::main_current_source()
+        } else {
+            None
+        };
+        match reset {
+            Some(source) if b.char_count() == 0 => {
+                self.clear.finish(None);
+                self.clear.pending.set(Some((source, Rc::downgrade(self))));
+                let clear = self.clear.clone();
+                glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                    clear.finish(None);
+                    glib::ControlFlow::Break
+                });
+                return;
+            }
+            Some(source) => self.clear.finish(Some((self.target, &source))),
+            None => self.clear.finish(None),
+        }
+        self.read_buffer(b);
     }
 
     /// The start of `text` to insert instead when `maxlength` has no room for all of it.
@@ -259,6 +384,11 @@ impl FieldEdit {
     }
 
     pub(super) fn publish(&self, text: String) {
+        self.clear.finish(None);
+        self.send(text);
+    }
+
+    fn send(&self, text: String) {
         let n = self.serial.get() + 1;
         self.serial.set(n);
         self.sent.set(n);
@@ -275,6 +405,17 @@ impl FieldEdit {
             return false;
         }
         true
+    }
+}
+
+/// A `format` for another field outlives the field whose composition it waits for.
+#[cfg(feature = "commands")]
+impl Drop for FieldEdit {
+    fn drop(&mut self) {
+        let waiting = self.waiting.take();
+        if !waiting.is_empty() {
+            glib::idle_add_local_once(move || aim::run(waiting));
+        }
     }
 }
 
@@ -340,6 +481,18 @@ impl Editors {
         }
     }
 
+    /// Run each `format` that waited only because this field had the focus.
+    #[cfg(feature = "commands")]
+    fn release(&self, target: Target) {
+        let fields = self.fields.borrow();
+        let mut fields = fields.values().filter_map(std::rc::Weak::upgrade);
+        if let Some(edit) = fields.find(|edit| edit.target == target) {
+            if !edit.waiting.borrow().is_empty() {
+                glib::idle_add_local_once(move || aim::run(edit.waiting.take()));
+            }
+        }
+    }
+
     pub fn composing(&self, window: &Window) -> bool {
         self.focused(window)
             .is_some_and(|edit| edit.marked.get() || edit.settling.get())
@@ -366,6 +519,8 @@ impl Editors {
             }
             if let Some((target, n)) = editors.active.take() {
                 let _ = input.send(Action::Editor(target, n, false, to));
+                #[cfg(feature = "commands")]
+                editors.release(target);
             }
             if let Some(field) = focused {
                 let target = field.target;

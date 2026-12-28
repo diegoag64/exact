@@ -2,7 +2,7 @@ import UIKit
 
 class SwipeScroll: SwipeScrollBase {
   fileprivate var row: SwipeRow?
-  fileprivate var drag: (row: SwipeRow, start: CGFloat, origin: CGFloat)?
+  fileprivate var swipeDrag: (row: SwipeRow, start: CGFloat, origin: CGFloat)?
   fileprivate weak var tap: SwipeTap?
   fileprivate var targets: [NSObject] = [] {
     willSet { for target in targets { setElementActions(.swipe, [], on: target) } }
@@ -43,7 +43,7 @@ class SwipeScroll: SwipeScrollBase {
     {
       if tap?.opened === self { tap?.detach() }
       targets = []
-      drag = nil
+      swipeDrag = nil
       contentOffset.x = next?.closed ?? 0
     }
   }
@@ -80,7 +80,7 @@ class SwipeScroll: SwipeScrollBase {
       // UIScrollView can reset the translation mid-drag. Keep the pan origin in the window.
       let pan = panGestureRecognizer
       let origin = pan.location(in: nil).x - pan.translation(in: nil).x
-      drag = (row, contentOffset.x, origin)
+      swipeDrag = (row, contentOffset.x, origin)
     }
     return true
   }
@@ -94,8 +94,8 @@ class SwipeScroll: SwipeScrollBase {
   _ host: SessionView, _ view: UIScrollView, _ target: inout CGFloat
 ) {
   guard let scroll = view as? SwipeScroll else { return }
-  guard let (row, start, origin) = scroll.drag else { return }
-  scroll.drag = nil
+  guard let (row, start, origin) = scroll.swipeDrag else { return }
+  scroll.swipeDrag = nil
   target = row.closed
   let pan = scroll.panGestureRecognizer
   guard pan.state == .ended, scroll.window != nil, host.views[row.id] === scroll,

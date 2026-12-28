@@ -116,12 +116,14 @@ impl Profile {
     }
 
     pub fn validate(self, app: &App, p: &Plan) -> Result<Vec<Site>, String> {
+        let used = interactions(p, false);
+        motion::owned(app, p, Provider::Regions, used.drags)?;
         if app.payload.is_some()
             || app.world.is_some()
             || app.binding.is_some()
             || !app.images.empty()
             || !app.vectors.is_empty()
-            || interactions(p, false) != Default::default()
+            || used != Default::default()
         {
             return Err(
                 "private regions require a dedicated presenter without additional providers".into(),

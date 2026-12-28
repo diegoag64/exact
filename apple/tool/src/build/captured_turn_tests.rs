@@ -226,7 +226,12 @@ fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() 
     }
     let live = links(true, false, true);
     let (nav_h, nav_s) = links(true, false, false);
-    for reader in ["inset_readers", "sheet_preferences", "route_stops"] {
+    for reader in [
+        "inset_readers",
+        "sheet_preferences",
+        "route_stops",
+        "page_stops",
+    ] {
         assert!(!nav_h.contains(reader) && !nav_s.contains(reader));
         alias(&live, reader, &format!("exact_clock_shown_{reader}"));
     }

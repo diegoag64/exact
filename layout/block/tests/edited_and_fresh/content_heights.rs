@@ -114,6 +114,92 @@ fn a_grid_held_at_another_height_than_its_rows_follows_them() {
     }
 }
 
+/// A box in a row that the general solver lays out is as high as its content whichever way it says
+/// so, and the height the columns around the row are given does not reach it.
+#[test]
+fn a_box_of_a_keyword_height_keeps_the_layouts_of_the_columns_around_it() {
+    use SizeKeyword::{FitContent, MaxContent, MinContent};
+    let work = |depth, edit: &dyn Fn(&mut BoxStyle)| {
+        let mut card = style(Display::Block);
+        edit(&mut card);
+        let row = BoxStyle {
+            align_items: AlignItems::LastBaseline,
+            ..style(Display::Flex)
+        };
+        let row = node(
+            row,
+            vec![node(card, vec![fixed(20., 60.)]), fixed(20., 10.)],
+        );
+        let mut narrow = wide_column(290.);
+        narrow.size[1] = px(30.);
+        let [whole, _] = assert_fresh(page(row, depth, px(30.)), &[Edit::Style(0, narrow)]);
+        [whole[0], whole[1]]
+    };
+    // What each further column adds to the first layout and to the resize.
+    let added = |edit: &dyn Fn(&mut BoxStyle)| {
+        [3, 4].map(|depth| {
+            let [more, less] = [depth + 1, depth].map(|depth| work(depth, edit));
+            [0, 1].map(|turn| more[turn] - less[turn])
+        })
+    };
+    let automatic = added(&|_| {});
+    for word in [FitContent, MaxContent, MinContent].map(LengthValue::Keyword) {
+        assert_eq!(added(&|s| s.size[1] = word), automatic);
+        assert_eq!(added(&|s| s.min_size[1] = word), automatic);
+        assert_eq!(added(&|s| s.max_size[1] = word), automatic);
+    }
+}
+
+/// Half of a keyword height is as much as its content takes, and half of a height that is held by
+/// a keyword is half of the row's. The heights of the card and of that half are those of Chromium
+/// and Firefox, for every height of the page.
+#[test]
+fn a_percentage_of_a_keyword_height_follows_the_content() {
+    let word = LengthValue::Keyword(SizeKeyword::FitContent);
+    let high = |height| sized(LengthValue::Auto, height);
+    let mut held = style(Display::Block);
+    held.max_size[1] = word;
+    let cards = [
+        (high(word), LengthValue::Auto, [70, 10]),
+        (high(word), px(100.), [70, 10]),
+        (held.clone(), LengthValue::Auto, [90, 45]),
+        (high(LengthValue::Percent(1.)), LengthValue::Auto, [90, 45]),
+    ];
+    for ((mut card, row, heights), height) in (cards.iter().cloned())
+        .flat_map(|c| [LengthValue::Auto, px(30.), px(200.)].map(|h| (c.clone(), h)))
+    {
+        let mut grid = grid_around_an_image(true, |_| {}).0;
+        grid.size = [px(200.), row];
+        let place = [[1, 2], [1, 3]].map(|lines| lines.map(GridLine::Line));
+        card.grid_item.placement = place;
+        let half = node(
+            sized(px(20.), LengthValue::Percent(0.5)),
+            vec![fixed(20., 10.)],
+        );
+        let card = node(card, vec![half, fixed(20., 60.)]);
+        let page = page(node(grid, vec![card, fixed(30., 90.)]), 2, height);
+        for how in [Lay::Fresh, Lay::FreshInSteps] {
+            let first = turns(&ConstraintSpace::default(), &page, &[], how).0;
+            assert_eq!([4, 5].map(|at| first[0][at].2.height), heights.map(units));
+        }
+        // The page, two columns, the grid and the card come before the half.
+        let placed = |mut s: BoxStyle| {
+            s.grid_item.placement = place;
+            Edit::Style(4, s)
+        };
+        let edits = [
+            Edit::Style(8, sized(px(30.), px(130.))),
+            placed(high(LengthValue::Percent(1.))),
+            placed(high(word)),
+            Edit::Style(8, sized(px(30.), px(20.))),
+            placed(held.clone()),
+            Edit::Style(0, wide_column(200.)),
+            placed(high(LengthValue::Auto)),
+        ];
+        assert_fresh(page, &edits);
+    }
+}
+
 /// The flex basis of an item of a row is a width, whatever direction its own items run in.
 #[test]
 fn a_flex_basis_of_a_percentage_in_a_row_reads_no_height() {

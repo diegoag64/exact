@@ -23,6 +23,10 @@ pub enum AnimEasing {
     CubicBezier([u32; 4]),
     /// Piecewise-linear `linear(...)` stops `[input_bits, output_bits]`.
     PiecewiseLinear(Box<[[u32; 2]]>),
+    Steps {
+        count: u16,
+        position: u8,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +179,12 @@ fn convert_easing(e: &exact_motion::Easing) -> Option<AnimEasing> {
             }
             Some(AnimEasing::PiecewiseLinear(out.into_boxed_slice()))
         }
-        Easing::Steps { .. } => None,
+        Easing::Steps { count, position } => {
+            (*count <= exact_scene::motion::MAX_STEPS).then_some(AnimEasing::Steps {
+                count: *count,
+                position: *position as u8,
+            })
+        }
     }
 }
 
@@ -191,6 +200,11 @@ fn decimal(bits: u32) -> f64 {
 fn easing(e: &AnimEasing) -> exact_motion::Easing {
     use exact_motion::{Easing, LinearStop};
     match e {
+        AnimEasing::Steps { count, position } => Easing::Steps {
+            count: *count,
+            position: exact_motion::StepPosition::from_wire(*position)
+                .expect("validated step position"),
+        },
         AnimEasing::Linear => Easing::Linear,
         AnimEasing::Ease => Easing::Ease,
         AnimEasing::EaseIn => Easing::EaseIn,
@@ -420,6 +434,34 @@ pub fn parse_keyframe_animation(
 mod tests {
     use super::*;
     use exact_motion::{Animations, Keyframes};
+
+    #[test]
+    fn stepped_turns_keep_the_css_timing_and_infinite_iteration() {
+        let mut builder = exact_plan::builder::PlanBuilder::new(1, 1);
+        builder.keyframes("spinStep", "from { rotate: 0deg } to { rotate: 360deg }");
+        let plan = builder.finish().unwrap();
+        for timing in [
+            "steps(9)",
+            "steps(9, end)",
+            "steps(9, jump-end)",
+            "steps(9, start)",
+            "steps(9, jump-start)",
+            "steps(9, jump-none)",
+            "steps(9, jump-both)",
+            "step-end",
+            "step-start",
+        ] {
+            let text = format!("spinStep 900ms {timing} infinite");
+            let value = exact_plan::Value::str(&text);
+            let Some(crate::Declaration::KeyframeAnims(list)) =
+                parse_keyframe_animation(&plan, false, &value)
+            else {
+                panic!("refused {text}");
+            };
+            let actual = list.entries()[0].animation();
+            assert_eq!(actual, named_animations(&plan, &text).unwrap().0[0]);
+        }
+    }
 
     #[test]
     fn seeded_animation_entry_reads_back_as_the_author_wrote_it() {

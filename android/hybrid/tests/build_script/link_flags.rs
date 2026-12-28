@@ -2,7 +2,7 @@
 
 #[test]
 fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_calls() {
-    let script = include_str!("../../build.sh");
+    let script = super::BUILD;
     let from = script.find(
         "if [ \"$has_native_views$has_local_calls$has_event_streams\" != 000 ]; then\n    cargo_",
     );
@@ -20,11 +20,16 @@ fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_cal
             .args(["-c", &probe])
             .envs([("has_native_views", "1"), ("has_local_calls", "1")])
             .env("has_event_streams", "0")
+            .env("lossless_changes", if shares == "1" { "0" } else { "1" })
             .envs([("profile", profile), ("shared_streams", shares)])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let flags = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            flags.contains("exact_no_lossless_changes"),
+            shares == "1" && profile != "host-dev"
+        );
         assert_eq!(
             flags.contains("exact_no_shared_streams"),
             omits,
@@ -36,7 +41,7 @@ fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_cal
 /// Requests of `app.ts` use the queue of module calls, and the bridge only when a module does.
 #[test]
 fn an_app_that_sends_requests_has_no_bridge_for_module_calls() {
-    let script = include_str!("../../build.sh");
+    let script = super::BUILD;
     let block = &script[script
         .find("if [ \"$has_local_calls$has_app_http\" != 00 ]")
         .unwrap()..];

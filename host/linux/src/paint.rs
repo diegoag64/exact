@@ -27,6 +27,7 @@ mod extent;
 mod face;
 #[cfg(feature = "native-fields")]
 mod fields;
+mod fixed;
 mod inline;
 mod native;
 mod palette;
@@ -582,229 +583,21 @@ impl Effect {
     }
 }
 
-pub(crate) fn paint_with<const HARDWARE: bool>(
-    view: &View<'_>,
-    sampling: crate::frame::Sampling,
-    navigation: &Navigation,
-    palette: Palette,
-    mut base: Option<Frame>,
-    pixels: Vec<u32>,
-    native: &mut impl Native,
-    mut batch: Option<&mut Vec<Quad>>,
-    effect: &impl Fn(u32) -> Effect,
-    previous: Option<&Painted>,
-    presentation: Option<Surface>,
-) -> Painted {
-    let bounds = Rect::new(0, 0, view.size.0 as i32, view.size.1 as i32);
-    let surface = native.grid().rect(bounds);
-    let mut frame = Frame {
-        width: surface.w as u32,
-        height: surface.h as u32,
-        pixels,
-        #[cfg(feature = "drawn-tiles")]
-        drawn: Default::default(),
-    };
-    let full = base.is_none();
-    if let Some(quads) = &mut batch {
-        quads.clear();
-        // A fallback to pixels replays this ground before the other fills.
-        if !native.records() && (palette.dark || palette.contrast().is_some()) {
-            quads.push(Quad {
-                rect: surface,
-                clip: surface,
-                radius: 0,
-                glyph: None,
-                rgba: palette.canvas(),
-            });
-        }
-    }
-    if batch.is_none() || native.records() {
-        match base.take() {
-            Some(base) => frame = base,
-            None => ground(&mut frame, palette.ground()),
-        }
-    }
-    let spare = previous.and_then(|old| old.rows.as_ref());
-    let controls = spare.map(|run| std::mem::take(&mut *run.spare.lock().unwrap()));
-    let menus = || view.menus.into_iter().flat_map(|m| m.layers());
-    let named = menus().filter_map(|m| view.companion.anchor(m.root.node));
-    let mut out = Painted {
-        frame,
-        controls: controls.unwrap_or_default(),
-        #[cfg(feature = "toggles")]
-        labels: Vec::new(),
-        scrollers: Vec::new(),
-        #[cfg(feature = "frames")]
-        posed: Vec::new(),
-        #[cfg(feature = "pointing")]
-        hovers: Vec::new(),
-        #[cfg(feature = "pointer-events")]
-        pointers: Vec::new(),
-        #[cfg(feature = "places")]
-        places: Vec::new(),
-        anchors: named
-            .map(|b| (b, Rect::default(), Rect::default()))
-            .collect(),
-        #[cfg(feature = "native-fields")]
-        covers: None,
-        #[cfg(feature = "pages")]
-        pages: Vec::new(),
-        #[cfg(feature = "desktop-video")]
-        video: None,
-        #[cfg(feature = "dialogs")]
-        card: None,
-        visited: 0,
-        rows: None,
-    };
-    let whole = Inherited {
-        sampling,
-        palette,
-        surface: presentation,
-        moving: native.composes(),
-        origin: (0.0, 0.0),
-        #[cfg(feature = "pointing")]
-        edges: (None, 0.0),
-        clip: Clip::to(bounds),
-        ink: None,
-        alpha: 255,
-    };
-    // Paint order often matches the side table. Leave a mismatched row
-    // for a later node and use the ordinary lookup for the current node.
-    let scene = view.snapshot;
-    let mut fills = scene.rows::<Paint>().iter().peekable();
-    let sample = &mut |id| {
-        let paint = fills
-            .next_if(|(&key, _)| key == u64::from(id))
-            .map(|(_, row)| row)
-            .or_else(|| scene.row::<Paint>(id));
-        (effect(id), paint.map(|r| &r.0))
-    };
-    for &root in scene.roots() {
-        node::<HARDWARE>(
-            view, &mut out, root, whole, false, navigation, native, &mut batch, sample, previous,
-        );
-    }
-    let dialogs = open_dialogs(view.companion).map(|id| (id, None));
-    let menus = menus().map(|m| (m.root.node, Some(m)));
-    for (id, menu) in dialogs.chain(menus) {
-        let Some(item) = scene.item(id) else {
-            if menu.is_some() {
-                break;
-            }
-            continue;
-        };
-        let record = item.node;
-        let (x, y) = if let Some(menu) = menu {
-            let opener = menu.opener.node;
-            let button = || out.controls.iter().find(|c| c.node == opener);
-            let asked = menu.anchor.map(|[x, y, w, h]| Rect::new(x, y, w, h));
-            let named = view.companion.anchor(id);
-            let named = named.and_then(|named| out.anchors.iter().find(|b| b.0 == named));
-            let asked = asked.or(named.filter(|b| !b.2.is_empty()).map(|b| b.1));
-            let r = match asked.or_else(|| Some(button()?.rect)) {
-                Some(anchor) => anchor,
-                // A menu lifted above a folded pane keeps its projected anchor.
-                None if scene.parent(id).is_none() && scene.navigation_covered(opener) => {
-                    let Some((x, y, w, h)) = scene.window_frame(opener) else {
-                        break;
-                    };
-                    Rect::snap(x, y, w, h)
-                }
-                None => break,
-            };
-            let size = [record.width.round() as i32, record.height.round() as i32];
-            let (x, y) = menu.place([r.x, r.y, r.w, r.h], size, view.size);
-            (x as f32, y as f32)
-        } else {
-            // An open dialog takes input, dims the frame and centres its box.
-            out.controls.clear();
-            #[cfg(feature = "toggles")]
-            out.labels.clear();
-            out.scrollers.clear();
-            #[cfg(feature = "frames")]
-            out.posed.clear();
-            #[cfg(feature = "pointing")]
-            out.hovers.clear();
-            #[cfg(feature = "pointer-events")]
-            out.pointers.clear();
-            #[cfg(feature = "places")]
-            out.places.clear();
-            finish::<HARDWARE>(&mut out.frame, &mut batch, native);
-            let own = palette.at(scene, view.companion, Some(id));
-            let veil = veil(view, id, own);
-            if veil.is_none() || !native.veils() {
-                let wash = veil.unwrap_or(SCRIM);
-                out.frame.fill(surface, SQUARE, Clip::to(surface), wash);
-            }
-            #[cfg(feature = "pages")]
-            pages::retire(&mut out.pages);
-            #[cfg(feature = "desktop-video")]
-            if let Some(video) = &mut out.video {
-                video.covered = true;
-            }
-            #[cfg(feature = "dialogs")]
-            {
-                let parts =
-                    card::draw::<HARDWARE>(view, &mut out, &record, own, &mut batch, native);
-                for (id, (x, y)) in parts {
-                    let at = scene.item(id).map_or((0., 0.), |i| (i.node.x, i.node.y));
-                    let from = Inherited {
-                        palette: palette.at(scene, view.companion, scene.parent(id)),
-                        origin: (x - at.0, y - at.1),
-                        ..whole
-                    };
-                    node::<HARDWARE>(
-                        view, &mut out, id, from, true, navigation, native, &mut batch, sample,
-                        None,
-                    );
-                }
-                continue;
-            }
-            #[cfg(not(feature = "dialogs"))]
-            {
-                let centre =
-                    |side: u32, length: f32| ((side as f32 - length) / 2.0).max(0.0).round();
-                (
-                    centre(view.size.0, record.width),
-                    centre(view.size.1, record.height),
-                )
-            }
-        };
-        let from = Inherited {
-            palette: palette.at(scene, view.companion, scene.parent(id)),
-            origin: (x - record.x, y - record.y),
-            ..whole
-        };
-        node::<HARDWARE>(
-            view, &mut out, id, from, true, navigation, native, &mut batch, sample, None,
-        );
-    }
-    if native.records() {
-        finish::<HARDWARE>(&mut out.frame, &mut batch, native);
-    } else if let Some(quads) = batch {
-        if HARDWARE && (!quads.is_empty() || native.pending()) {
-            // The device clears its own target. A previous CPU frame can retire.
-            out.frame.pixels = Vec::new();
-        } else if let Some(base) = base.take() {
-            out.frame = base;
-        } else {
-            ground(&mut out.frame, palette.ground());
-        }
-    }
-    if full && !out.frame.pixels.is_empty() {
-        out.frame.materialize();
-    }
-    out
+mod paint_scene;
+pub(crate) use paint_scene::*;
+
+/// The dialog with this `id`. Another element can have the same text as its `testId`.
+pub(crate) fn dialog(companion: &TerminalCompanion, id: &str) -> Option<u32> {
+    companion.nodes.iter().find_map(|(&node, m)| {
+        let dialog = m.semantic_tag.as_deref() == Some("dialog");
+        (dialog && m.id.as_deref() == Some(id)).then_some(node)
+    })
 }
 
 /// The open dialogs' nodes, in the order they were opened.
 pub(crate) fn open_dialogs(companion: &TerminalCompanion) -> impl Iterator<Item = u32> + '_ {
-    companion.open_modals.iter().filter_map(|id| {
-        companion
-            .nodes
-            .iter()
-            .find_map(|(&node, m)| (m.id.as_ref() == Some(id)).then_some(node))
-    })
+    let open = companion.open_modals.iter();
+    open.filter_map(|id| dialog(companion, id))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1072,11 +865,11 @@ fn node<'scene, const HARDWARE: bool>(
         delegated
     };
     #[cfg(feature = "toggles")]
-    let delegated = if matches!(kind, Kind::Checkbox | Kind::Switch) && !delegated {
+    let delegated = if matches!(kind, Kind::Checkbox | Kind::Switch | Kind::Radio) && !delegated {
         finish::<HARDWARE>(&mut out.frame, batch, native);
         let authored = snapshot.row::<Authored>(id);
         let on = authored.is_some_and(|(row, _)| row.state & state::CHECKED != 0);
-        let shape = (kind == Kind::Switch, on);
+        let shape = (kind, on);
         toggles::draw(&mut out.frame, grid, rect, from.clip, shape, look);
         true
     } else if kind == Kind::Select && !delegated {
@@ -1175,6 +968,10 @@ fn node<'scene, const HARDWARE: bool>(
                 out.visited += joined.as_ref().map_or(0, |p| p.visited);
             }
             composed = joined.is_some() || shapes && !item.children.is_empty();
+            #[cfg(feature = "frames")]
+            if let Some(text) = flat.filter(|_| shapes) {
+                joined = inline::inked(view, id, text, palette, faded(label_ink(), alpha));
+            }
             if let Some(text) = flat.or_else(|| joined.as_ref().map(|p| p.text.as_str())) {
                 let runs = joined.as_ref().map_or(&[][..], |p| p.runs.as_slice());
                 let label = Label {
@@ -1268,7 +1065,7 @@ fn node<'scene, const HARDWARE: bool>(
         }
         let order = snapshot.rows::<PaintOrder>();
         let rank = |&c: &u32| order.get(&u64::from(c)).map_or(0, |(row, _)| row.rank);
-        let mut children = std::borrow::Cow::from(item.children.as_slice());
+        let mut children = exact_scene::fixed::drawn(&navigation.fixed, id, &item.children);
         if children.len() > 1 && !order.is_empty() && !children.iter().map(rank).is_sorted() {
             children.to_mut().sort_by_key(rank);
         }
@@ -1326,8 +1123,11 @@ fn node<'scene, const HARDWARE: bool>(
         let port =
             (flags & flag::SCROLLS != 0 && !delegated).then(|| *out.scrollers.last().unwrap());
         for &child in &children[range] {
+            let Some(from) = fixed::inherit(view, navigation, child, below) else {
+                continue;
+            };
             node::<HARDWARE>(
-                view, out, child, below, false, navigation, native, batch, sample, None,
+                view, out, child, from, false, navigation, native, batch, sample, None,
             );
         }
         #[cfg(feature = "pointing")]

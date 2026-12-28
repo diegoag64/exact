@@ -122,7 +122,8 @@ verbs = 57 # Serve editor sessions over LSP (LLP 1209.009 D3).
 # The LSP command adds 435 bytes for its help page and list entry (LLP 1209.009 D3).
 # +135 names the platforms that `test --target` takes (LLP 1172.025 A4).
 # +250 covers `--target` on `open` and `verify` (LLP 1172.025 A4).
-help_bytes = 51650
+# +236 covers the action that `press` runs by its spoken name (LLP 1114.008).
+help_bytes = 51886
 
 [[flag]]
 name = "json"
@@ -660,14 +661,13 @@ output = '''
 
 [[operation]]
 verb = "press"
-summary = "Press the node with a test id, as one turn."
-description = """
-Presses the first node carrying the test id, and reports what its turn
-released and cancelled."""
+summary = "Press by test id."
+description = "Reports released and cancelled work. A named action keeps focus."
 handler = "exact_session::cli::press"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "test-id", required = true, help = "The node's test id." }
+target = { name = "test-id", required = true, help = "The first matching node." }
+args = [{ name = "action", type = "string", required = false, help = "The name a screen reader speaks." }]
 side_effects = []
 progress = "none"
 cancellation = "instant"
@@ -2326,12 +2326,10 @@ output = '''
 verb = "dev"
 summary = "Preview the app with live reload and platform shortcuts."
 description = """
-Reloads the app in this directory on edits. The web preview uses loopback
-HTTP by default. In a terminal, press w for web, i for iOS Simulator,
-Shift+I to pick a simulator, m for macOS, r to rebuild, l for logs or q
-to quit. The macOS host starts its web server only when you press w. Linux and
-Windows restart the native window on valid edits and keep development
-data separate."""
+Reload on save. Keys open web (w), iOS (i), the Simulator picker (Shift+I)
+or macOS (m). Press r to rebuild, l for logs or q to quit. Web uses loopback.
+On Mac, w starts the server. Linux and Windows restart on valid edits with
+separate development data."""
 handler = "crate::ops::dev::run"
 hosts = ["web", "ios", "macos", "linux", "windows"]
 without_host = "serves the app interactively"
@@ -2342,7 +2340,8 @@ flags = [
   { name = "lan", help = "Share the web preview on a trusted private IPv4 network." },
 ]
 args = [
-  { name = "port", type = "integer", required = false, min = 0, max = 65535, help = "HTTP port. Use 0 for an ephemeral port or omit the flag to scan 8765..=8864." },
+  { name = "port", type = "integer", required = false, min = 0, max = 65535, help = "HTTP port (0 for ephemeral, default scans 8765–8864)." },
+  { name = "preview", type = "string", required = false, help = "Open a named Contract preview using the Mac window’s settings." },
   { name = "sim", type = "string", required = false, help = "iOS Simulator UDID, exact name, or unambiguous iOS substring." },
 ]
 side_effects = ["writes-files", "network", "spawns", "device"]
@@ -2435,7 +2434,7 @@ hosts = ["web", "ios", "macos", "android", "linux", "windows"]
 without_host = "checks Contract and configured hosts"
 target = { name = "path", required = false, help = "Contract file or app folder (default app.contract)." }
 flags = [
-  { name = "release", help = "Check dataActor release eligibility." },
+  { name = "release", help = "Check release requirements for data providers, streams and packaging. Compile app.ts in release mode." },
   { name = "unsigned", help = "Check an unsigned device build." },
   { name = "stdin", help = "Read Contract from stdin." },
   { name = "overlays-stdin", help = "Read web editor buffers as JSON from stdin." },
@@ -2560,6 +2559,7 @@ flags = [
   { name = "dmg", help = "Package a macOS release as a UDZO image." },
 ]
 args = [
+  { name = "abis", type = "string", required = false, help = "Android APK ABIs, comma-separated." },
   { name = "store-input", type = "string", required = false, help = "Play module or App Store archive directory." },
   { name = "expect", type = "string", required = false, help = "Independently approved input.json SHA-256." },
   { name = "profile", type = "string", required = false, help = "app-store, play, enterprise, app-drop or direct." },
@@ -2619,6 +2619,7 @@ output = '''
     "privacy_manifest": { "type": ["string", "null"] },
     "symbol_archive": { "type": ["string", "null"] },
     "dsym_archive": { "type": ["string", "null"] },
+    "compiler_work": { "type": ["string", "null"] },
     "dmg": { "type": ["string", "null"] },
     "dmg_bytes": { "type": ["integer", "null"] },
     "notarized": { "type": "boolean" },
@@ -2865,20 +2866,29 @@ output = '''
 
 [[operation]]
 verb = "module"
-summary = "Manage app-owned modules."
+summary = "Manage modules."
 description = """
-`new NAME` creates modules/NAME and updates app.json.
-`install NAME` adds Apple camera, contacts, reminders, scanner or speech,
-Apple/Android storage, Android documents, web camera, maps or reading-text,
-Windows global-shortcuts or screen-capture, Linux process, Mac/Windows
-desktop-window or window-capture, Android/web microphone, audio or midi
-there and on standalone iOS, or speech-synthesis also on macOS.
-`inspect ios` lists members and grants."""
+`new NAME` adds modules/NAME and updates app.json.
+`install NAME` providers
+Apple camera, contacts, live-text, reminders, scanner, speech, window-resize
+iOS scenes
+Android documents
+Web camera, maps
+Windows global-shortcuts, screen-capture
+Linux process
+Mac desktop-accessibility, shortcut-holds, system-audio
+Mac/Windows desktop-window, window-capture
+Apple/Android storage
+Android/web microphone
+iOS/Android/web audio, midi
+Apple/web gamepad, reading-text
+Apple/Android/web speech-synthesis
+`inspect HOST` lists members and grants."""
 handler = "crate::ops::module::run"
 hosts = []
 target = { name = "action", required = true, help = "Use new, install or inspect." }
 args = [
-  { name = "name", type = "string", required = true, help = "Module name, or ios, android, macos or web for inspect.", positional = true },
+  { name = "name", type = "string", required = true, help = "Name or host (ios, android, macos, web).", positional = true },
   { name = "receipt", type = "string", required = false, help = "New file for inspect's push candidate." },
   { name = "app", type = "string", required = false, help = "The app directory." },
 ]

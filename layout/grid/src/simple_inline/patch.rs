@@ -12,8 +12,9 @@ use crate::geometry::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use crate::simple_inline::placer::{Cell, Placer};
 use crate::simple_inline::support::{
-    check_auto_min_col, grid_columns, init_simple_cols, item_widths, signed_h_margin, Placer,
+    check_auto_min_col, grid_columns, init_simple_cols, item_widths, signed_h_margin,
 };
 use crate::simple_inline::{MAX_SIMPLE_COLS, MAX_SIMPLE_ITEMS};
 use crate::sizing::finalize_simple_tracks;
@@ -48,7 +49,7 @@ fn place_items_into(
 ) -> Option<(usize, [Option<usize>; MAX_SIMPLE_COLS])> {
     let mut last_dense = (0, 0, 0);
     let mut clean_col_sample = [None; MAX_SIMPLE_COLS];
-    let mut placer = Placer::new(s, ncols, kids.len());
+    let mut placer = Placer::new(s, ncols, kids.len(), true);
     let mut first_open = 0usize;
     let mut occ = [0u32; MAX_DENSE_ROWS];
     let full_mask = u32::MAX >> (32 - ncols);
@@ -63,7 +64,9 @@ fn place_items_into(
             return None;
         }
         let (r0, r1, c0, c1) = if !is_dense {
-            let (row, c0, c1) = placer.next(&cs.grid_item)?;
+            let Cell::At(row, c0, c1) = placer.next(&cs.grid_item)? else {
+                return None;
+            };
             // A row below others can hold earlier items.
             if placer.names_rows() {
                 return None;

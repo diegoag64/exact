@@ -43,6 +43,7 @@ pub fn variant(
         ],
     };
     BakedMetalVariant {
+        requires_compute_subgroups: false,
         key: reflection.key,
         vertex_layouts_hash: [
             173, 147, 133, 168, 5, 203, 238, 14, 247, 235, 28, 3, 22, 81, 28, 25, 2, 77, 224, 73,

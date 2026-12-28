@@ -646,7 +646,7 @@ impl Dialogs {
                     );
                     continue;
                 }
-                if menus.actions.contains(&node) {
+                if menus.actions.contains_key(&node) {
                     continue;
                 }
             }
@@ -709,6 +709,12 @@ impl Dialogs {
         }
         for (&node, root) in &self.roots {
             let mut lines = Vec::new();
+            let menu = cfg!(exact_host_appkit)
+                && self.parts.get(&node).is_some_and(|(props, _)| {
+                    props
+                        .string(StringProperty::RoleTokens)
+                        .is_some_and(|role| role == "menu")
+                });
             let mut stack: Vec<_> = item_at(node)?.children.iter().copied().rev().collect();
             while let Some(child) = stack.pop() {
                 if self.roots.contains_key(&child) {
@@ -719,10 +725,20 @@ impl Dialogs {
                 let (part, destructive) = authored
                     .zip(links.and_then(|l| l.dialog_part))
                     .map_or(Ok((None, false)), |((props, _), read)| read(props))?;
+                let hides = root.popover
+                    && matches!(
+                        authored.and_then(|(props, _)| popover_target_cmd(props, child)),
+                        Some((target, "close" | "hide-popover")) if target == node
+                    );
                 if item.node.kind == Kind::Button as u32
                     || menus.openers.contains_key(&child)
-                    || menus.actions.contains(&child)
+                    || menus.actions.contains_key(&child)
                     || menus.dialogs.contains(&child)
+                    // A button with an image or two texts can lower to a pressable. It is
+                    // still a row of its AppKit menu.
+                    || cfg!(exact_host_appkit)
+                        && item.node.kind == Kind::Pressable as u32
+                        && (hides || menu)
                     // A styled button is drawn as a box and is still the alert's action.
                     || matches!(root.kind, 0 | 2)
                         && authored.is_some_and(|(props, pressed)| {
@@ -731,22 +747,34 @@ impl Dialogs {
                         })
                 {
                     let closes = if root.popover {
-                        matches!(authored.and_then(|(props, _)| popover_target_cmd(props, child)), Some((target, "close" | "hide-popover")) if target == node)
+                        hides
                     } else {
                         authored
                             .and_then(|(props, _)| close_id(props))
                             .is_some_and(|id| root.id.as_ref() == Some(&id))
                     };
-                    let style = if destructive {
+                    let style = if part == Some(4) {
+                        1
+                    } else if destructive {
                         2
                     } else {
                         u32::from(closes && !authored.is_some_and(|(_, pressed)| *pressed))
                     };
-                    let preferred = root.kind == 0
-                        && authored.is_some_and(|(props, _)| is_return_default(props));
+                    let preferred = authored.is_some_and(|(props, _)| {
+                        root.kind == 0 && is_return_default(props)
+                            || UIKIT_BAR_MENUS
+                                && menus.actions.contains_key(&child)
+                                && menus::preview(props)
+                    });
                     side(
                         &mut tables.sides,
-                        DialogPart::new(child, node, 4, style, preferred.into()),
+                        DialogPart::new(
+                            child,
+                            node,
+                            menus.actions.get(&child).copied().unwrap_or(4),
+                            style,
+                            preferred.into(),
+                        ),
                     );
                     continue;
                 }

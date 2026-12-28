@@ -1,5 +1,37 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles two macOS release bundles with Xcode"]
+fn macos_exports_report_the_same_swift_workspace() {
+    let app = Scratch::new(&[
+        (
+            "app.contract",
+            b"component App:\n  view:\n    text \"Hi\"\n",
+        ),
+        (
+            "app.json",
+            br#"{"app":{"id":"dev.example.hi","name":"Hi"}}"#,
+        ),
+    ]);
+    let work = app
+        .0
+        .canonicalize()
+        .unwrap()
+        .join(".exact/build/macos/work");
+    for out in ["first", "second"] {
+        let args = ["build", "macos", "--release", "--unsigned", "--out", out].map(String::from);
+        let build = exact_cli::run(&args, &app.0);
+        assert_eq!(build.verdict, Verdict::Pass, "{:?}", build.findings);
+        assert_eq!(
+            build.result["bundle"],
+            serde_json::json!(app.0.join(out).join("Hi.app"))
+        );
+        assert_eq!(build.result["compiler_work"], serde_json::json!(work));
+        assert!(work.join("Scene.swift").is_file());
+    }
+}
+
 #[test]
 fn build_macos_dmg_and_sign_identity_refusal_matrix_and_plan_contract() {
     let app: &[(&str, &[u8])] = &[("app.contract", b"component App\n  view\n    text \"hi\"\n")];
@@ -46,6 +78,10 @@ fn build_macos_dmg_and_sign_identity_refusal_matrix_and_plan_contract() {
     }
     assert_eq!(plan.result["dmg"], serde_json::Value::Null);
     assert_eq!(plan.result["dsym_archive"], serde_json::Value::Null);
+    assert_eq!(
+        plan.result.get("compiler_work"),
+        Some(&serde_json::Value::Null)
+    );
     assert_eq!(plan.result["symbol_archive"], serde_json::Value::Null);
     assert_eq!(plan.result["distributable"], serde_json::json!(false));
 
@@ -117,7 +153,10 @@ fn build_macos_notarization_requires_an_explicit_direct_release_identity() {
 #[test]
 fn a_development_build_refuses_what_check_refuses() {
     for (key, element) in [
-        ("node.Audio", r#"audio "https://example.com/a.mp3""#),
+        (
+            "node.Audio",
+            r#"audio "https://example.com/a.mp3" controls=true"#,
+        ),
         ("prop.orientationlock", r#"view orientationlock="current""#),
         ("style.filter", r#"view filter="hue-rotate(20deg)""#),
         (

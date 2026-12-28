@@ -276,6 +276,10 @@ impl hybrid_verify::HybridTools for FailOpenSignatureTools<'_> {
         Err(format!("this APK has no {file}"))
     }
 
+    fn resource_table(&self) -> Result<String> {
+        Err("the probe has no language resources".into())
+    }
+
     fn needed(&self, entry_name: &str, library: &[u8]) -> Result<String> {
         let path = self.extract(entry_name, library)?;
         sdk::run(

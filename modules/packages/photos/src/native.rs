@@ -202,7 +202,7 @@ impl NativePhotosHost {
         };
         if let Some(uri) = android_uri {
             let uri_kind = validate_android_media_uri(uri)?;
-            if uri_kind != kind && !uri.starts_with("content://media/picker/") {
+            if uri_kind != kind && uri.starts_with("content://media/external/") {
                 self.session.cancel_load(request_id);
                 return Err(PhotosError::UnsupportedMime(
                     "Android MediaStore URI kind does not match MIME type".into(),
@@ -305,9 +305,10 @@ impl NativePhotosHost {
                     })
                     .collect(),
             )),
-            "queryLibrary" => Err(DoorError::Custom {
+            // The Swift and Kotlin providers read the library of a phone.
+            crate::QUERY_LIBRARY | crate::OPEN_PHOTO => Err(DoorError::Custom {
                 code: "UnsupportedOperation".into(),
-                message: "This host cannot run `queryLibrary`. Use `pickMedia`.".into(),
+                message: format!("This host cannot run `{operation}`. Use `pickMedia`."),
             }),
             other => Err(DoorError::Custom {
                 code: "UnknownOperation".into(),

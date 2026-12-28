@@ -33,7 +33,7 @@ fn generated_schedules_are_distinct_and_cover_all_adjacent_calls() {
 fn ordered(seed: Seed) -> bool {
     let h = harness(128, true, seed);
     h.worker.post(Event::Back).unwrap();
-    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.entered.recv_timeout(HANG).unwrap();
     for (round, schedule) in schedules().into_iter().enumerate() {
         let mut expected = if round == 0 {
             vec!["Back".into()]

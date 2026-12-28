@@ -579,7 +579,10 @@ fn duo_measured_panes_take_and_release_only_their_own_allocation() {
         assert_eq!(node_frame(&mut e, &s, "panes-workspace-pane").3, 480.);
         assert_eq!(node_frame(&mut e, &s, "panes-activity-pane").3, height);
     }
-    for (name, mode) in [("panes-overlay", Some("overlay")), ("panes-css", None)] {
+    for (name, mode) in [
+        ("panes-overlay", Some("overlay bottom trailing")),
+        ("panes-css", None),
+    ] {
         let node = node_id(&mut e, name);
         assert_eq!(
             e.post(exact_engine_api::Event::Press { node }),
@@ -634,6 +637,13 @@ fn duo_arrange_options_follow_the_visit_and_release_with_the_capability() {
         assert_eq!(e.run(), Verdict::Accepted);
         sync_snapshot(e, s);
     };
+    let split = "automatic 25% 33% 45% / 20% 40% 50%";
+    press(
+        &mut engine,
+        &mut scene,
+        &format!("arrangement-1-layout-{split}"),
+    );
+    assert!(payload(&scene, root).unwrap().contains(split));
     for suffix in [
         "content-scroll-secondary",
         "title-display-large",
@@ -908,6 +918,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         let sample = exact_engine_api::ScrollMeasurement {
             adjusted: inset,
             frame: exact_engine_api::SegmentRect::new(0., 0., 466., 678.),
+            phase: 0,
             content: exact_engine_api::SegmentRect::new(0., 0., 466., 1340.5),
         };
         assert_eq!(
@@ -1290,5 +1301,63 @@ type Reading = {{ {shape} }}
             assert_eq!(engine.reads_native_hierarchy(false), hierarchy);
             assert_eq!(engine.reads_native_hierarchy(true), hierarchy && routed);
         }
+    }
+}
+
+#[test]
+fn size_classes_follow_only_the_measured_view() {
+    let plan = compile(
+        r#"
+type Traits = { horizontalSizeClass: string?, verticalSizeClass: string? }
+fn classes(t: Traits) -> string = `${t.horizontalSizeClass ?? "-"} ${t.verticalSizeClass ?? "-"}`
+component App
+  resource a = exactGeometry("left") as shape Traits
+  resource b = exactGeometry("right") as shape Traits
+  view
+    row
+      column id="left" testId="left"
+        text classes(a) testId="first"
+      column id="right" testId="right"
+        text classes(b) testId="second"
+"#,
+    );
+    let sample = sample_at(402., 874.);
+    let mut inputs = host(sample.viewport());
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut links = exact_core_link::dynamic_images(inputs.column);
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Gtk};
+    for target in [AndroidCanvas, AppKit, Gtk] {
+        let admission = links.admit_on(target, &plan, |_, _| {}).unwrap();
+        assert!(admission
+            .missing
+            .contains_key("resource.exactGeometry.sizeClasses"));
+    }
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut engine = CoreEngine::selected(&plan, 1, inputs, links).unwrap();
+    engine.resize_with_sample(sample);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let left = mounted(&mut engine, &scene, "left");
+    let right = mounted(&mut engine, &scene, "right");
+    let mut cursor = 0;
+    let asked: Vec<_> = std::iter::from_fn(|| engine.next_view_geometry(&mut cursor)).collect();
+    assert_eq!(asked, [(left, 256), (right, 256)]);
+    assert_eq!(node_text(&mut engine, &scene, "first"), "- -");
+    for (id, state, expected) in [
+        (right, 0x2100u16, "- -"),
+        (left, 0x1200, "regular compact"),
+        (left, 0x2000, "- regular"),
+        (left, 0, "- -"),
+    ] {
+        let revision = scene.header.revision;
+        let mut report = || {
+            engine.update_view_geometry(revision, id, LayoutRegions::default(), None, None, state)
+        };
+        assert_eq!(report(), Verdict::Accepted);
+        assert_eq!(report(), Verdict::Idle);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "first"), expected);
+        assert_eq!(node_text(&mut engine, &scene, "second"), "compact regular");
     }
 }

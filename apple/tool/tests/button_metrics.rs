@@ -61,6 +61,7 @@ fn button_metrics_match_independent_controls_before_mount() {
         .args(sources)
         .arg(apple.join("glass/ButtonConfiguration.swift"))
         .arg(apple.join("glass/ButtonEnvironment.swift"))
+        .arg(apple.join("text-size/TextSizeCategory.swift"))
         .arg(apple.join("tool/tests/buttons/Startup.swift"))
         .arg(instrumented)
         .arg(apple.join("tool/tests/buttons/Probe.swift"))
@@ -81,13 +82,13 @@ fn button_metrics_match_independent_controls_before_mount() {
             owned.id.clone()
         }
     };
-    // The 18,432 comparisons need about 20 s of processor time in a simulator that has just started.
+    // The 18,468 comparisons need about 20 s of processor time in a simulator that has just started.
     let command = ["spawn", &id, binary.to_str().unwrap()];
     let result = simctl_output(&command, Duration::from_secs(180)).unwrap();
     let text = String::from_utf8_lossy(&result.stdout);
     println!("{text}");
     assert!(
-        result.status.success() && text.contains("BUTTON_METRICS_PASSED 18432"),
+        result.status.success() && text.contains("BUTTON_METRICS_PASSED 18468"),
         "{text}\n{}",
         String::from_utf8_lossy(&result.stderr)
     );

@@ -131,10 +131,13 @@ impl World {
     /// window at `/notes/other`.
     pub fn with_another_window() -> Self {
         let action = "  action another:\n    openWindow(\"/notes/other\")\n";
-        let button = "        button \"Another\" press=another testId=\"another\"\n";
+        let controls = r#"        button "Another" press=another testId="another"
+        link href="/notes/42" target="_blank" testId="note-link":
+          text "Open note"
+"#;
         let added = [
             ("  action home:\n", action),
-            ("        button \"Sign out\"", button),
+            ("        button \"Sign out\"", controls),
         ];
         Self::local().with(true, &added)
     }

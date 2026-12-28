@@ -193,6 +193,8 @@ pub(crate) fn recolours(name: &str, arguments: u64) -> bool {
 #[derive(Default, PartialEq)]
 struct Interactions {
     motion: bool,
+    /// A gesture, a row that a drag reorders or a sheet that a drag sizes.
+    drags: bool,
     collection_commands: bool,
     other_commands: bool,
 }
@@ -207,15 +209,16 @@ fn command_control(name: &str) -> bool {
 fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use exact_core_plan::{native_tables::binding_uses_menu_placement, BindingKey};
     use PropId::*;
-    let mut motion = false;
+    let mut drags = false;
     let commands = presenter::commands(plan);
-    let mut collection_commands = commands.editor;
+    let mut collection_commands =
+        commands.editor || presenter::shows_picker(plan) || exact_core_plan::pointer_events(plan);
     let mut placed = false;
     let other_commands = commands.open_window || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
-            Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
-            Some(ReorderFor | ReorderGroup | HeightDragFor) => motion = true,
+            Some(Dataset) => drags |= exact_core_link::literal_gesture(plan, &b).is_some(),
+            Some(ReorderFor | ReorderGroup | HeightDragFor) => drags = true,
             Some(AccessibilityKeyShortcuts) => collection_commands |= !drawing,
             Some(MenuPlacement | MenuRemove | Title) if cfg!(feature = "tray") => placed = true,
             Some(MenuPlacement | MenuRemove | MenuKeys | Title) => collection_commands = true,
@@ -248,7 +251,8 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
                 .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Markup as u16)
     });
     Interactions {
-        motion: motion || motion::used(plan),
+        motion: drags || motion::used(plan),
+        drags,
         collection_commands,
         other_commands,
     }
@@ -256,8 +260,8 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
 
 pub use presenter::{
     clock, context_menus, context_part, field_groups, menus, unsupported, DataWindow, MotionWindow,
-    CLOCK, CLOCK_REPAIR, CONTEXT, CONTEXT_REPAIR, HIDE_REPAIR, READER, READER_REPAIR, TRAY,
-    TRAY_REPAIR, VIDEO_REFUSAL,
+    CLOCK, CLOCK_REPAIR, CONTEXT, CONTEXT_REPAIR, DROP_REPAIR, HIDE_REPAIR, READER, READER_REPAIR,
+    TRAY, TRAY_REPAIR, VIDEO_REFUSAL,
 };
 use presenter::{package_protocol, viewport_only, COLLECTION_MENUS};
 mod presenter;
@@ -425,173 +429,11 @@ pub enum Gesture {
     Photo,
 }
 
-pub fn gesture_spec(dataset: &str) -> Option<(Gesture, String)> {
-    let mut values: std::collections::BTreeMap<String, String> =
-        serde_json::from_str(dataset).ok()?;
-    let spec = values.remove("exact-gesture")?;
-    values.is_empty().then_some((gesture_kind(&spec)?, spec))
-}
-
-/// Whether a pan along each axis shares every drag of the element, alone or beside the
-/// recognizers of a zoomable photo. The relations decide between them as on every host.
-fn pages_and_dismisses(clauses: &[exact_motion::gesture::GestureClause]) -> bool {
-    use exact_motion::gesture::{
-        GestureClause::{Program, Recognizer},
-        GestureProgram::TransformPair,
-        GestureSpec::{Pan, Pinch, Tap},
-        PanAxes,
-        ScrollPolicy::{BlockScroll, DirectionalLock},
-    };
-    let mut seen = [0; 5];
-    for clause in clauses {
-        let kind = match clause {
-            // A third finger ends the gesture here.
-            Recognizer {
-                spec:
-                    Pan {
-                        axes,
-                        min_pointers: ..=2,
-                        ..
-                    },
-                scroll: DirectionalLock,
-            } if *axes != PanAxes::Any => usize::from(*axes == PanAxes::Vertical),
-            Program(TransformPair(pair)) if pair.scroll == BlockScroll => 2,
-            Recognizer {
-                spec: Pinch { .. },
-                scroll: BlockScroll,
-            } => 3,
-            Recognizer {
-                spec: Tap {
-                    required_taps: 2, ..
-                },
-                scroll: DirectionalLock,
-            } => 4,
-            _ => return false,
-        };
-        seen[kind] += 1;
-    }
-    seen[..2] == [1, 1] && seen[2..].iter().all(|&n| n <= 1)
-}
-
-fn gesture_kind(text: &str) -> Option<Gesture> {
-    use exact_motion::gesture::{
-        parse_gesture_dsl, DslRelation, GestureClause, GestureProgram, GestureSpec, InputChannel,
-        ReleaseRule, ScrollPolicy, SequenceMode,
-    };
-    let dsl = parse_gesture_dsl(text).ok()?;
-    if pages_and_dismisses(&dsl.clauses) {
-        return Some(Gesture::Photo);
-    }
-    if dsl.relations == [DslRelation::Simultaneous(0, 1)] {
-        return matches!(dsl.clauses.as_slice(), [
-            GestureClause::Program(GestureProgram::TransformPair(pair)),
-            GestureClause::Recognizer { spec: GestureSpec::Tap { required_taps: 2, .. }, scroll: ScrollPolicy::DirectionalLock }
-        ] if pair.scroll == ScrollPolicy::BlockScroll).then_some(Gesture::Photo);
-    }
-    if matches!(
-        dsl.relations.as_slice(),
-        [DslRelation::Sequence {
-            first: 0,
-            second: 1,
-            mode: SequenceMode::OnFirstBegan
-        }]
-    ) {
-        return matches!(dsl.clauses.as_slice(), [
-            GestureClause::Recognizer { spec: GestureSpec::LongPress {min_duration_s, ..}, scroll: ScrollPolicy::BlockScroll },
-            GestureClause::Recognizer { spec: GestureSpec::Pan { min_pointers: 1, max_pointers: 1, .. }, scroll: ScrollPolicy::DirectionalLock }
-        ] if *min_duration_s * 1000. <= f64::from(u32::MAX)).then_some(Gesture::Drag);
-    }
-    matches!(dsl.clauses.as_slice(), [GestureClause::Program(GestureProgram::Single(single))]
-        if dsl.relations.is_empty()
-            && matches!((single.property, single.channel, single.scroll, &single.release),
-                (exact_motion::Property::Translate, InputChannel::PanX, ScrollPolicy::DirectionalLock, ReleaseRule::CommitThreshold { .. })
-                | (exact_motion::Property::Height, InputChannel::PanY, ScrollPolicy::BlockScroll, ReleaseRule::SnapDetents { .. })
-                | (exact_motion::Property::Translate, InputChannel::PanY, ScrollPolicy::HandoffScroll, ReleaseRule::SnapDetents { .. }))).then_some(Gesture::Drag)
-}
-
-// A border shorthand distributes a condition over all four styles,
-// even when only the colours differ between the alternatives.
-fn solid_choices(p: &Plan, expr: exact_plan::Code) -> bool {
-    use exact_plan::Opcode::*;
-    let Ok(code) = exact_plan::bytecode::instructions(p.code(expr)).collect::<Result<Vec<_>, _>>()
-    else {
-        return false;
-    };
-    let [item, field, branch, yes, skip, no, end] = code.as_slice() else {
-        return false;
-    };
-    item.op == LoadItem
-        && field.op == Field
-        && branch.op == JumpIfFalse
-        && branch.args[0] as usize == no.pc
-        && skip.op == Jump
-        && skip.args[0] as usize == end.pc
-        && end.op == Return
-        && [yes, no]
-            .iter()
-            .all(|v| v.op == Str && p.str(exact_plan::StrId(v.args[0] as u32)) == "solid")
-}
-
-fn sheet_transitions(p: &Plan) -> Result<std::collections::BTreeSet<u32>, String> {
-    use exact_core_plan::presentation;
-    use exact_motion::{Property, TimingFunction, TransitionProperty, Transitions};
-    let mut accepted = std::collections::BTreeSet::new();
-    if !p
-        .bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::HeightDragFor as u16)
-    {
-        return Ok(accepted);
-    }
-    if let Some((node, name)) = presentation::invalid_handles(p).next() {
-        return Err(format!("invalid Linux {name} on node {node}"));
-    }
-    for &(site, ref row) in presentation::resolve(p).iter() {
-        if !row.target {
-            continue;
-        }
-        let node = p.node(exact_plan::NodesId(site));
-        let style = |key: StyleId| {
-            node.bindings.iter().find(|&id| {
-                let b = p.binding(id);
-                b.kind == BindingKind::Style && b.id == key as u16
-            })
-        };
-        let literal =
-            |key| style(key).and_then(|id| exact_core_plan::literal_value(p, &p.binding(id)));
-        let sizing = literal(StyleId::BoxSizing);
-        let border = sizing == Some(exact_plan::Value::str("border-box"))
-            || sizing
-                == Some(exact_plan::Value::Number(
-                    exact_schema::BoxSizing::BorderBox as u8 as f64,
-                ));
-        if NodeType::from_wire(node.node_type) != Some(NodeType::View)
-            || !border
-            || style(StyleId::Height).is_none()
-            || literal(StyleId::Height).is_some_and(
-                |v| !matches!(v,exact_plan::Value::Number(n) if n>=0. && n.is_finite()),
-            )
-        {
-            return Err("Linux sheets need a border-box container with a numeric height".into());
-        }
-        let Some(id) = style(StyleId::Transition) else {
-            continue;
-        };
-        let expr = p.binding(id).expr;
-        let timing = exact_core_plan::direct(p.code(expr), exact_plan::Opcode::Str)
-            .and_then(|s| Transitions::parse(p.str(exact_plan::StrId(s))).ok());
-        let supported = timing.is_some_and(|t| {
-            let [one] = t.0.as_slice() else { return false };
-            one.property == TransitionProperty::Property(Property::Height)
-                && !matches!(&one.timing, TimingFunction::Spring(s) if s.damping <= 0.)
-        });
-        if !supported {
-            return Err("Linux sheets need one literal height transition that settles".into());
-        }
-        accepted.insert(id.0);
-    }
-    Ok(accepted)
-}
+mod gestures;
+use gestures::gesture_kind;
+use gestures::sheet_transitions;
+use gestures::solid_choices;
+pub use gestures::*;
 
 fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Result<(), String> {
     if app.id.len() > 120
@@ -632,9 +474,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         #[cfg(feature = "transfers")]
         {
             if !presenter.transfers() {
-                return Err("Linux transfers need a window without gestures, transitions, animations or transforms. An app with app.ts can have them only if app.ts uses `exact:http`".into());
+                return Err(transfers::refusal(p).into());
             }
-            transfers::validate(p)?;
         }
     }
     #[cfg(feature = "drawing-activities")]
@@ -643,12 +484,12 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     let drawing = false;
     let Interactions {
         motion,
+        drags,
         collection_commands,
         other_commands,
     } = interactions(p, drawing);
-    let moves = motion::used(p);
-    if moves && MOTION && !matches!(presenter, Provider::Motion | Provider::MotionWindow(_)) {
-        return Err(motion::REFUSAL.into());
+    if MOTION {
+        motion::owned(app, p, presenter, drags)?;
     }
     if motion && (!MOTION || !matches!(presenter, Provider::Motion | Provider::MotionWindow(_))) {
         return Err("wrong Linux host or launch mode".into());
@@ -664,7 +505,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     }
     let collection = presenter.collection();
     #[cfg(feature = "providers")]
-    let collection = if let Some(row) = providers::ReminderLinks::for_app(app, p) {
+    let collection = if let Some(row) = providers::WindowServices::for_app(app, p) {
         row.check(p, app.images.remote())?;
         row.features.contains(&"origin")
     } else {
@@ -672,6 +513,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     };
     if collection && presenter::editor_answers(p) {
         return Err(presenter::ANSWERS_REFUSAL.into());
+    }
+    if collection && exact_core_plan::any_command(p, |name, _| name == "scrollBy") {
+        return Err(presenter::SCROLL_BY_REFUSAL.into());
     }
     if context_menus(p) && (collection && !COLLECTION_MENUS || !presenter.context_menus()) {
         return Err("This Linux window has no context menus. Remove contextmenu and contextPopover and put the actions on buttons.".into());
@@ -686,6 +530,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         if !presenter.status_items() {
             return Err(presenter::STATUS_REFUSAL.into());
         }
+    }
+    let sends = presenter.sends_pointers() || collection && cfg!(feature = "commands");
+    if exact_core_plan::pointer_events(p) && !sends {
+        return Err(presenter::POINTER_REFUSAL.into());
     }
     if collection_commands || other_commands || app.workspace.is_some() {
         match presenter.base() {
@@ -750,6 +598,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if !missing.is_empty() {
         return Err(unsupported(p, &missing));
     }
+    #[cfg(feature = "transfers")]
+    if presenter.transfers() {
+        transfers::validate(p)?;
+    }
     frames::check_moves(p)?;
     if !p.modules.is_empty() && !linked {
         return Err("Linux needs native implementations of the app-owned modules. Use an entry without those packages on this host.".into());
@@ -772,9 +624,12 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     let mut documents = 0;
     let sheets = sheet_transitions(p)?;
     let mut grips = std::collections::BTreeSet::new();
+    let mut held = std::collections::BTreeSet::new();
     let mut photo_scales = std::collections::BTreeSet::new();
     let mut gestured = std::collections::BTreeSet::new();
     let mut panes = std::collections::BTreeSet::new();
+    let mut browser_links = std::collections::BTreeSet::new();
+    let mut search_tabs = std::collections::BTreeSet::new();
     let page = metadata::has_page(app.payload.as_ref());
     let hints = hints::named(p);
     // The style sheet of a widget draws a hover look. No look needs a row checked here: Linux
@@ -784,6 +639,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     for (site, n) in p.nodes.iter().enumerate() {
         let kind = NodeType::from_wire(n.node_type).ok_or("unknown node kind")?;
         let mut control = None;
+        if presenter::hears_pointer(p, &n) {
+            held.extend(n.bindings.iter().map(|id| id.0));
+        }
         let prop_value = |id: PropId| {
             n.bindings
                 .iter()
@@ -895,6 +753,12 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             (n.bindings.iter().map(|id| p.binding(id)))
                 .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
         };
+        if exact_core_plan::opens_browser(p, &n, &["https://"]) {
+            browser_links.extend(n.bindings.iter().map(|id| id.0));
+        }
+        if exact_core_plan::marks_search_tab(p, &n) {
+            search_tabs.extend(n.bindings.iter().map(|id| id.0));
+        }
         if has(PropId::NavigationKey) && !has(PropId::NavigationBack) {
             panes.extend(n.bindings.iter().map(|id| id.0));
         }
@@ -960,7 +824,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 (b.kind == BindingKind::Prop
                     && matches!(
                         PropId::from_wire(b.id),
-                        Some(PropId::Accept | PropId::Multiple)
+                        Some(PropId::Accept | PropId::Multiple | PropId::Webkitdirectory)
                     ))
                 .then_some(id.0)
             }));
@@ -1058,7 +922,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 if style == Transition && sheets.contains(&(index as u32)) {
                     continue;
                 }
-                if style == TouchAction && grips.contains(&(index as u32)) {
+                let held = held.contains(&(index as u32));
+                if style == TouchAction && (held || grips.contains(&(index as u32))) {
                     let value = exact_core_plan::literal_value(p, &b);
                     if value != Some(exact_plan::Value::str("none"))
                         && value
@@ -1066,7 +931,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                                 exact_schema::TouchAction::None as u8 as f64,
                             ))
                     {
-                        return Err("Linux drag handles need touch-action none".into());
+                        return Err(match held {
+                            true => "On an element with pointer events, Linux reads only `touch-action=\"none\"`. Remove any other value.",
+                            false => "Linux drag handles need touch-action none",
+                        }
+                        .into());
                     }
                     continue;
                 }
@@ -1079,6 +948,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 let gesture = gestured.contains(&(index as u32));
                 if gesture && matches!(style, Translate | TranslatePercent | TranslateZ)
                     || MOTION && !gesture && motion::moves(style)
+                    || MOTION && motion::names_drag(style)
                 {
                     continue;
                 }
@@ -1154,6 +1024,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | Fit
                         | TextOverflow
                         | TextDecorationLine
+                        | TextDecorationColor
                         | Direction
                         | TextWrapStyle
                         | PointerEvents
@@ -1180,6 +1051,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | TextAlign
                         | TextColor
                         | Appearance
+                        | ControlSize
                         | AlignItems
                         | AlignSelf
                         | Order
@@ -1282,6 +1154,15 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 ) {
                     continue;
                 }
+                if prop == Rel && search_tabs.contains(&(index as u32)) {
+                    continue;
+                }
+                if prop == Target {
+                    if browser_links.contains(&(index as u32)) {
+                        continue;
+                    }
+                    return Err(r#"Linux opens a link with `target="_blank"` in the person's browser. Start its `href` with https://, or remove `target` or `window`"#.into());
+                }
                 if !matches!(
                     prop,
                     Text | Placeholder
@@ -1335,6 +1216,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | AccessibilityLive
                         | Scope
                         | ImageSource
+                        | ImagePlaceholder
+                        | FadeDuration
                         | Href
                         | Id
                         | AccessibilityExpanded

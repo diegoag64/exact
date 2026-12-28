@@ -34,6 +34,9 @@ admission! {
         // Screen requests stay refused unless the target links their respective consumers.
         Wakelock,
         Orientationlock,
+        // Android sets them on the window (`lookup_for`).
+        Screencapture,
+        Screenbrightness,
         // Only the selected UIKit player has a background policy reader.
         AudiovisualBackgroundPlaybackPolicy,
         Decorations,
@@ -44,12 +47,13 @@ admission! {
         TypeSelect,
         // Only the Apple hosts turn them off.
         WritingSuggestions,
+        KeyboardContext,
         KeyboardAccessory,
         // Android wraps an `input` (`lookup_for`).
         TextAxis,
     }
     native_readers {
-        (1, [Autocapitalize, Autocomplete, Autocorrect, EnterKeyHint, InputMode, Markup, Maxlength, Multiple, Spellcheck, SmartQuotes, SmartDashes, SmartInsertDelete, TextReplacement, WritingSuggestions, KeyboardAccessory]),
+        (1, [Autocapitalize, Autocomplete, Autocorrect, EnterKeyHint, InputMode, Markup, Maxlength, Multiple, Spellcheck, SmartQuotes, SmartDashes, SmartInsertDelete, TextReplacement, WritingSuggestions, KeyboardContext, KeyboardAccessory]),
         (2, [ViewportFit, StatusBarStyle, SystemBarsHidden, DeferredGestureEdges, ScrollInsetAdjustment, ScrollIndicatorAdjustment, ScrollContentInset, ScrollVerticalIndicatorInsets, ScrollHorizontalIndicatorInsets, LayoutMargins, DirectionalLayoutMargins, PreservesSuperviewLayoutMargins, InsetsLayoutMarginsFromSafeArea, RespectsSystemMinimumLayoutMargins]),
         (8, [DisabledStyled]),
         (16, [Closedby, NavigationDetent, NavigationGrabber]),
@@ -277,10 +281,13 @@ admission! {
         ("style.font_variant_caps", Style(P::FONT_VARIANT_CAPS)),
         ("style.symbol_variant", Style(P::SYMBOL_VARIANT)),
         ("style.allows_tightening", Style(P::ALLOWS_TIGHTENING)),
+        ("style.max_text_size", Style(P::MAX_TEXT_SIZE)),
         ("style.text_overflow", Style(P::TEXT_OVERFLOW)),
         ("style.text_decoration_line", Style(P::TEXT_DECORATION)),
+        ("style.text_decoration_color", Style(P::TEXT_DECORATION_COLOR)),
         ("style.overflow_wrap", Style(P::OVERFLOW_WRAP)),
         ("style.hyphens", Style(P::HYPHENS)),
+        ("style.content_transition", Style(P::CONTENT_TRANSITION)),
         ("style.text_box_trim", Style(P::TEXT_BOX_TRIM)),
         ("style.text_box_edge", Style(P::TEXT_BOX_EDGE)),
         ("style.text_wrap_style", Style(P::TEXT_WRAP_STYLE)),
@@ -347,6 +354,7 @@ admission! {
         ("table.route_inspectors", Metadata),
         ("table.route_sheet_sizes", Metadata),
         ("table.route_results", Metadata),
+        ("table.route_sheet_placements", Metadata),
         ("table.route_form_widths", Metadata),
         ("table.route_sheet_options", Metadata),
         ("table.visit_inputs", Metadata),
@@ -504,6 +512,7 @@ admission! {
         ("prop.virtualized", Metadata),
         ("prop.initialItemCount", Metadata),
         ("prop.reachMargin", Metadata),
+        ("prop.keepMounted", Metadata),
         ("handlers.event.reachstart", Metadata),
         ("handlers.event.reachend", Metadata),
         ("handlers.event.reorderdrop", Metadata),

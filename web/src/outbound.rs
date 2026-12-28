@@ -8,30 +8,24 @@ pub(crate) fn sent(plan: &Plan, op: &Instruction) -> bool {
     op.op == Opcode::Send && plan.str(exact_plan::StrId(op.args[1] as u32)) == SHARE_SEND
 }
 
+/// Whether an action can run `showFile` on the web.
+pub(crate) fn shows_file(plan: &Plan) -> bool {
+    let mut shows = false;
+    crate::active::visit(plan, crate::commands::command_roots(plan), |ops, _| {
+        shows |= ops.iter().enumerate().any(|(at, op)| {
+            op.op == Opcode::Command
+                && plan.str(exact_plan::StrId(op.args[0] as u32)) == "showFile"
+                && !exact_plan_analysis::page::skips_command(plan, ops, at, "web")
+        });
+    });
+    shows
+}
+
 /// Whether an action can run `share` with `files=` on the web.
 pub(crate) fn shares_files(plan: &Plan) -> bool {
     let mut shares = false;
     crate::active::visit(plan, crate::commands::command_roots(plan), |ops, _| {
-        // For each value on the stack, whether it is an argument that the call leaves out.
-        let join = |omitted: &mut Vec<bool>, other: Vec<bool>| {
-            (omitted.len() == other.len()).then_some(())?;
-            omitted.iter_mut().zip(other).for_each(|(a, b)| *a &= b);
-            Some(())
-        };
-        crate::routes::forward(ops.iter().copied().map(Some), join, |omitted, op| {
-            let (taken, left) = plan.stack_effect(op)?;
-            let first = omitted.len().checked_sub(taken)?;
-            let shares_here = sent(plan, op)
-                || op.op == Opcode::Command
-                    && plan.str(exact_plan::StrId(op.args[0] as u32)) == "share";
-            if shares_here && omitted.get(first + 3) == Some(&false) {
-                let at = ops.partition_point(|other| other.pc < op.pc);
-                shares |= !exact_plan_analysis::page::skips_command(plan, ops, at, "web");
-            }
-            omitted.truncate(first);
-            omitted.extend(left.then_some(op.op == Opcode::None));
-            Some(())
-        });
+        shares |= exact_plan_analysis::arguments::shares_files(plan, ops, "web");
     });
     shares
 }
@@ -57,8 +51,13 @@ pub(crate) fn data(plan: &Plan, args: &[String]) -> Result<String, String> {
         [title, text, url, files] | [title, text, url, files, _] if files == "null" => {
             Ok(format!("{title},{text},{url}"))
         }
-        [title, text, url, files, ..] if plan.facts.modules.shares_files => {
+        [title, text, url, files] | [title, text, url, files, _]
+            if plan.facts.modules.shares_files =>
+        {
             Ok(format!("{title},{text},{url},{files}"))
+        }
+        [_, _, _, _, _, _] => {
+            Err("The share sheet of a browser takes no `preview=`. Remove it.".into())
         }
         _ => Err(
             "Web share gets its files from the app. Add `\"modules\": [\"app-sources\"]` to \
@@ -69,20 +68,41 @@ pub(crate) fn data(plan: &Plan, args: &[String]) -> Result<String, String> {
     }
 }
 
+pub(crate) fn show_file(plan: &Plan, path: &str, title: &str) -> Result<String, String> {
+    if !plan.facts.modules.shows_file {
+        return Err(
+            "Web showFile gets the file from the app. Add `\"modules\": [\"app-sources\"]` to \
+             app.json and export `shareFiles(paths)` from app.ts, which returns a `File` for \
+             each path."
+                .into(),
+        );
+    }
+    Ok(format!(
+        "browserCommands.push([showFile,[{path},{title}]]);"
+    ))
+}
+
 pub(crate) fn script(plan: &Plan) -> String {
     let modules = &plan.facts.modules;
-    // The login choices stand inside the file choice, so they go first.
-    let script = select_template(
-        include_str!("outbound.js"),
-        "login",
-        modules.account_sources,
-    );
-    let script = select_template(&script, "files", modules.shares_files);
+    let mut files = String::new();
+    if modules.shares_files || modules.shows_file {
+        let source = include_str!("app-files.js");
+        files += &select_template(source, "login", modules.account_sources);
+    }
+    if modules.shows_file {
+        files += include_str!("show-file.js");
+    }
+    let selection = crate::commands::selected(plan);
+    let sends = crate::commands::sends_share(plan);
+    if !selection.outbound && !sends {
+        return files;
+    }
+    let script = select_template(include_str!("outbound.js"), "files", modules.shares_files);
     let account = crate::admission::auth::declared(plan);
     let script = select_template(&script, "account", account);
     let start = "new Promise((done,refuse)=>outbound(['share',...share],refuse,done))";
     let answer = crate::test_hooks::source_call(plan, "'@share'", "share", start, "entry");
-    select_template(&script, "send", crate::commands::sends_share(plan)).replace(start, &answer)
+    files + &select_template(&script, "send", sends).replace(start, &answer)
 }
 
 #[cfg(test)]

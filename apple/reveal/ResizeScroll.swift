@@ -1,7 +1,5 @@
 import UIKit
 
-private func endRevealActive(_: some UIScrollView) -> Bool { false }
-
 class ResizeScroll: ResizeScrollBase {
   private var followsEnd: Bool {
     guard window != nil, !isHidden, !isTracking, !isDragging, !isDecelerating,

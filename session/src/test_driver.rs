@@ -43,6 +43,7 @@ mod request;
 pub(crate) mod secrets;
 pub(crate) mod unarranged;
 
+pub use calls::action_button;
 use calls::*;
 
 /// The source records kept by the hostless test session.
@@ -255,7 +256,12 @@ impl<'a> TestApp<'a> {
         if let Some(first) = undeclared.into_iter().next() {
             return Err(first);
         }
-        faults.lock().secrets = secrets::Secrets::new(root.into());
+        {
+            let mut table = faults.lock();
+            table.secrets = secrets::Secrets::new(root.into());
+            table.root = root.into();
+            table.fixtures = self.fixtures.into();
+        }
         run_case(self, test, mode, &faults, read).map_err(|why| (faults.lock().active_step, why))
     }
 
@@ -505,7 +511,7 @@ fn tap_requirement(form: &TapForm, modifiers: &str) -> Option<&'static str> {
         return Some("a modified press");
     }
     Some(match form {
-        TapForm::Press | TapForm::Contextmenu => return None,
+        TapForm::Press | TapForm::Contextmenu | TapForm::Action(_) => return None,
         TapForm::PressAt(..) => "a press at a point",
         TapForm::Hover => "pointer hover",
         TapForm::Dblclick => "a double click",
@@ -548,6 +554,11 @@ impl exact_core_plan::RootSettings for Settings {
             return eprintln!("{}", not_saved(plan.str(row.name)));
         };
         kept.insert(plan.str(row.name).into(), text);
+    }
+
+    fn forget(&self, plan: &Plan, id: SlotsId, _: &Value) {
+        let name = plan.str(plan.slot(id).name);
+        self.0.lock().unwrap().remove(name);
     }
 }
 
@@ -775,20 +786,43 @@ fn run_lines(
                   viewport,
                   edges: Option<[f32; 4]>,
                   fold: Fold,
-                  settings: &BTreeMap<&String, &Step>| {
-        if viewport != DEFAULT_VIEWPORT || edges.is_some() || fold.active {
+                  settings: &mut BTreeMap<&String, &Step>,
+                  reload: bool|
+     -> Result<(), String> {
+        if viewport != DEFAULT_VIEWPORT
+            || edges.is_some()
+            || fold.active
+            || fold.orientation != TestOrientation::Portrait
+        {
             resize(client, viewport, edges, fold)?;
         }
-        for step in settings.values() {
+        let local = |name: &str| name.starts_with("reserved-regions.");
+        for (_, step) in settings.iter().filter(|(name, _)| !local(name)) {
             configure(client, step).inspect_err(|_| faults.lock().active_step = step.span())?;
         }
         let before_data = faults.lock().before_data;
-        open(client, location, before_data)
+        open(client, location, before_data)?;
+        let mut dropped = Vec::new();
+        for (&name, step) in settings.iter().filter(|(name, _)| local(name)) {
+            if !calls::configure_page(client, step, reload)
+                .inspect_err(|_| faults.lock().active_step = step.span())?
+            {
+                dropped.push(name);
+                continue;
+            }
+            if !before_data {
+                settle(client)?;
+            }
+        }
+        for name in dropped {
+            settings.remove(name);
+        }
+        Ok(())
     };
     if viewport.width <= viewport.height {
         fold.orientation = TestOrientation::Portrait;
     }
-    launch(client, viewport, edges, fold, &environment)?;
+    launch(client, viewport, edges, fold, &mut environment, false)?;
     let has_request_assertions = checks_requests(steps);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app.path, app.platform));
     let mut held_events = emit::Held::default();
@@ -830,10 +864,14 @@ fn run_lines(
                     return Err("the session did not return the clock reading".into());
                 };
                 *client = restart(progress.now_ms)?;
-                faults.lock().failed_call = None;
+                {
+                    let mut table = faults.lock();
+                    table.failed_call = None;
+                    table.picked.clear();
+                }
                 result.watch.reload(faults.lock().hits.len());
                 held_events.reload();
-                launch(client, viewport, edges, fold, &environment)?;
+                launch(client, viewport, edges, fold, &mut environment, true)?;
             }
             Step::Prefer { name, value, .. } if name == "safe-area" => {
                 let next = insets(value)?;
@@ -852,9 +890,13 @@ fn run_lines(
             }
             Step::Fold { degrees, .. } => {
                 let next = *degrees > 0. && *degrees < 180.;
-                if fold.active != next {
+                let sample = faults.lock().set_hinge(Some(*degrees));
+                let posture = fold.active != next;
+                if posture {
                     fold.active = next;
                     resize(client, viewport, edges, fold)?;
+                }
+                if posture || sample {
                     settle(client)?;
                 }
             }
@@ -866,9 +908,7 @@ fn run_lines(
                     "landscapeRight" => TestOrientation::LandscapeRight,
                     _ => return Err(format!("unsupported orientation {orientation}")),
                 };
-                let split =
-                    |f: Fold, size| f.active.then(|| (f.orientation.columns(size), f.hinge));
-                let before = (viewport, edges, split(fold, viewport));
+                let before = (viewport, edges, fold.orientation);
                 let turns = (next as usize + 4 - fold.orientation as usize) % 4;
                 // From portrait the top edge becomes the left, bottom, then right.
                 let leading = if fold.orientation.columns(viewport) {
@@ -889,7 +929,7 @@ fn run_lines(
                 if (viewport.width > viewport.height) != next.landscape() {
                     std::mem::swap(&mut viewport.width, &mut viewport.height);
                 }
-                if before != (viewport, edges, split(fold, viewport)) {
+                if before != (viewport, edges, next) {
                     resize(client, viewport, edges, fold)?;
                     settle(client)?;
                 }
@@ -1184,13 +1224,19 @@ fn drive(
     client: &Client,
     step: &Step,
     case: Option<(&Path, &mut TestResult)>,
+    faults: Option<&Faults>,
     wait: bool,
 ) -> Result<(), String> {
     let require = |target: &str, kind: &str| {
         find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
     };
     let event = match step {
-        Step::Pick { target, paths, .. } => {
+        Step::Pick {
+            target,
+            paths,
+            failed,
+            ..
+        } => {
             let node = require(target, "file input")?;
             let (root, _) = case.ok_or("pick needs a test file")?;
             let root = root.canonicalize().map_err(|err| err.to_string())?;
@@ -1200,11 +1246,13 @@ fn drive(
                 let (name, mime, size) = photo(&root, path).ok_or_else(|| {
                     format!("invalid fixture {path:?}, choose a nonempty JPEG or PNG under the test directory")
                 })?;
-                rows.push(format!(
-                    "app:/tmp/picked/{batch}/{i}\0{name}\0{mime}\0{size}"
-                ));
+                let handle = format!("app:/tmp/picked/{batch}/{i}");
+                rows.push(format!("{handle}\0{name}\0{mime}\0{size}"));
+                if let (Some(faults), Some(file)) = (faults, fixture(&root, path)) {
+                    faults.lock().picked.insert(handle, file);
+                }
             }
-            let wire = (!rows.is_empty()).then(|| rows.join("\0"));
+            let wire = (*failed || !rows.is_empty()).then(|| rows.join("\0"));
             Event::Pick { node, wire }
         }
         Step::At { location, .. } => return open(client, location, false),
@@ -1238,6 +1286,16 @@ fn drive(
                     Some(node) => node,
                     None => named(client, target)?,
                 };
+                if let TapForm::Action(name) = form {
+                    let (button, disabled) = action(client, node, target, name)?;
+                    if !disabled {
+                        return input::post(client, step, Event::Press { node: button }, wait);
+                    }
+                    return match step {
+                        Step::TapRefusal { .. } => settle(client),
+                        _ => Err(disabled_action(target, name)),
+                    };
+                }
                 Event::Press { node }
             }
         }

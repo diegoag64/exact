@@ -98,6 +98,16 @@ fn moving_dashes_cover_the_pixels_of_still_ones() {
             &ring(within.each_ref().map(String::as_str)),
         );
     }
+    // More dashes than a host cuts, and what it draws instead.
+    let line = |path: &str| format!("      path {path} stroke=\"red\" stroke-width=8\n");
+    let long = "M-3000 50H3000";
+    bake(
+        dir.path(),
+        "many",
+        &line("d=(on ? \"M0 0H9\" : \"M0 9H9\") stroke-dasharray=\"6 4\""),
+    );
+    bake(dir.path(), "solid", &line(&format!("d=\"{long}\"")));
+    fs::write(dir.path().join("long"), path_wire(long).unwrap()).unwrap();
     run(dir.path(), &OFFSETS.map(|n| n.to_string()));
 }
 

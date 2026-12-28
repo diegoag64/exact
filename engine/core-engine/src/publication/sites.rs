@@ -81,6 +81,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             root_font: SELECT & exact_core_plan::ROOT_FONT != 0
                 && exact_core_plan::sets_root_font(_uses),
             stacking,
+            #[cfg(exact_fixed_boxes)]
+            fixed: links.draws_fixed(plan),
             stacking_written: Default::default(),
             plan: shared.clone(),
             keyboard_policy: Default::default(),
@@ -119,9 +121,18 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(exact_native)]
             submit: false,
             #[cfg(exact_native)]
-            native_views: has("node.NativeView"),
-            #[cfg(exact_native)]
-            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses),
+            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses).then(
+                || {
+                    Box::new(
+                        exact_core_plan::paragraph_readers::<SELECT>(
+                            plan,
+                            exact_core_plan::AdmissionHost::CURRENT,
+                        )
+                        .map(|id| id.0)
+                        .collect(),
+                    )
+                },
+            ),
             #[cfg(not(exact_core_no_std))]
             focus_bubbles,
             #[cfg(exact_native)]

@@ -14,7 +14,7 @@ const APP: &str = r#"component App:
 "#;
 
 #[test]
-fn only_the_web_takes_a_multiple_select() {
+fn only_the_web_takes_an_unpaired_multiple_select() {
     let dir = std::env::temp_dir().join(format!("exact-multiple-select-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("app.contract");
@@ -26,12 +26,13 @@ fn only_the_web_takes_a_multiple_select() {
             .unwrap_or_else(|| panic!("{host} took a multiple select"));
         assert_eq!((errors[0].span.line, errors[0].span.col), (9, 14));
         assert!(
-            errors[0]
+            errors[0].message.contains(if host == "ios" {
+                "toolbarPlacement"
+            } else {
+                "works only on the web"
+            }) && errors[0]
                 .message
-                .contains("`select multiple` works only on the web")
-                && errors[0]
-                    .message
-                    .contains(r#"`input type="checkbox" switch`"#),
+                .contains(r#"`input type="checkbox" switch`"#),
             "{errors:?}"
         );
     }
@@ -109,4 +110,58 @@ fn a_multiple_select_refuses_what_would_hide_a_choice() {
         let error = format!("{:?}", contract::compile(&source).err());
         assert!(error.contains("have the value"), "{error}");
     }
+}
+
+#[test]
+fn search_tokens_bind_ids_apart_from_the_query() {
+    let source = r#"type Token = { id: string, label: string, active: bool }
+component App:
+  state tokens = [Token(id="deck-1", label="Study", active=true), Token(id="deck-2", label="Study", active=true)]
+  state query = "海辺"
+  action edit(text: string):
+    query = text
+  action filters(ids: string[]):
+    tokens = tokens.map(t => t with { active: ids.includes(t.id) })
+  view:
+    column:
+      input id="q" type="search" value=query input=edit aria-label="Search"
+      select multiple change=filters aria-controls="q" toolbarPlacement="search":
+        for t in tokens key=t.id:
+          option t.label value=t.id selected=t.active
+"#;
+    let dir = std::env::temp_dir().join(format!("search-tokens-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("app.contract");
+    std::fs::write(&path, source).unwrap();
+    contract::compile_path_ported_for_target(&path, "ios").unwrap();
+    for host in ["web", "android", "linux", "windows", "macos"] {
+        let errors = contract::compile_path_ported_for_target(&path, host)
+            .err()
+            .unwrap();
+        assert!(
+            errors[0].message.contains("select multiple") && errors[0].message.contains("switch"),
+            "{host}: {errors:?}"
+        );
+    }
+    for (from, to, fix) in [
+        ("value=t.id", "", "distinct"),
+        ("value=t.id", "value=\"a\0b\"", "NUL"),
+        (
+            "selected=t.active",
+            "selected=t.active disabled=true",
+            "unavailable",
+        ),
+        (
+            "aria-controls=\"q\"",
+            "aria-controls=\"other\"",
+            "aria-controls",
+        ),
+    ] {
+        std::fs::write(&path, source.replace(from, to)).unwrap();
+        let errors = contract::compile_path_ported_for_target(&path, "ios")
+            .err()
+            .unwrap();
+        assert!(errors[0].message.contains(fix), "{errors:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

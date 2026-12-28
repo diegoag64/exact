@@ -25,6 +25,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if kind == EventKind::Input && self.locked_field(slot) {
             return Verdict::Dropped;
         }
+        // UIKit numbers its reports from 1. Zero carries the selection of the text posted next.
+        if !cfg!(any(exact_host_appkit, exact_android_canvas)) && revision == 0 {
+            let edit = raw.split_once(' ');
+            let Some((Ok(start), Ok(end))) = edit.map(|(a, b)| (a.parse(), b.parse())) else {
+                return Verdict::Dropped;
+            };
+            self.session.as_mut().unwrap().select_edit([start, end]);
+            return Verdict::Accepted;
+        }
         let session = self.session.as_ref().expect("mounted selection");
         // AppKit also posts replacement inputs.
         if !cfg!(exact_host_appkit)

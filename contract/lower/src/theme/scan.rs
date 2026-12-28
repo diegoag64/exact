@@ -374,7 +374,7 @@ impl Read {
                 said.computed |= colour && !literal(&a.value);
                 said.computed |= a.name == "atomFaces";
                 said.computed_measure |=
-                    measure_attr(&a.name) && !literal(&a.value) && !number(&a.value);
+                    !literal(&a.value) && !number(&a.value) && measure_attr(&a.name);
                 if colour {
                     visit_values(&a.value, &mut record);
                 }
@@ -463,7 +463,7 @@ impl Read {
                 // (LLP 1045.000 D2): any token may be named.
                 computed |= a.name == "atomFaces";
                 computed_measure |=
-                    measure_attr(&a.name) && !literal(&a.value) && !number(&a.value);
+                    !literal(&a.value) && !number(&a.value) && measure_attr(&a.name);
                 // A colour row's own value must fold; a literal elsewhere in
                 // it (a condition's, a call's argument) may not be one.
                 if colour {

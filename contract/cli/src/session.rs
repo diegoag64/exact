@@ -208,6 +208,7 @@ impl CompileSession {
         let mut cx = CompileCx {
             contract_overlays: self.contract_overlays.clone(),
             design_overlay: self.design_overlay.clone(),
+            preview: None,
             design_app: None,
             policy: self
                 .workspace_policy
@@ -320,7 +321,7 @@ impl CompileSession {
                 cx,
                 path,
                 contract_lower::CaptureSites::Admission,
-                target != Some("android"),
+                true,
                 target,
             );
             if target.is_none() {
@@ -371,6 +372,25 @@ impl CompileSession {
                 path,
                 development_provenance,
                 Some(warnings),
+            )
+        })
+    }
+
+    /// Compile one named sample through native admission without caching it as the app.
+    pub fn compile_dev_preview(
+        &mut self,
+        path: &Path,
+        target: &str,
+        name: &str,
+    ) -> Result<PortCompiled, Vec<CompileError>> {
+        self.with_cx(|cx| {
+            cx.preview = Some(name.to_owned());
+            cx.cache = None;
+            crate::collection::ported_in(
+                cx,
+                path,
+                contract_lower::CaptureSites::Admission,
+                Some(target),
             )
         })
     }

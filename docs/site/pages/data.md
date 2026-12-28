@@ -5,7 +5,8 @@ An app can keep two kinds of data on the device: a small value, such as a settin
 | Data | Declare it with | Web | iOS | Android | macOS | Linux | Windows |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | A small value | `state name = value persist` | Saved | Saved | Saved | Saved | Saved | Saved |
-| Records | `collection` and `write` | Refused | Only per signed-in account | Refused | Saved | Saved | Refused |
+| A value of one window | `state name = value restore` | Kept for the tab | With the window's record | Kept for the window, also when Android ends the app in the background | With the window's record | Until the window closes | Refused |
+| Records | `collection` and `write` | Refused | Saved in standalone apps | Saved | Saved | Saved | Refused |
 
 "Refused" means that `exact check <host>` stops at the declaration.
 
@@ -40,6 +41,7 @@ component Settings:
 - The app gets no signal when a value is not saved or not read, and goes on with the value it has, so the person sees the loss only at the next launch. The browser's console or the device's log names the state and the reason, never the value. That is also so in a released app, except that a packaged Windows app shows a message the first time. `exact test` prints the line, and the test fails only if it uses `reload`. A browser can refuse because its storage is full, or blocked by a setting or a private window. iOS, macOS and Android write to disk after the action, and the system logs a write that fails: iOS and macOS name the state under `cfprefsd`, and Android names only the file, `exact.state.xml`, under `SharedPreferencesImpl`. Android writes about a tenth of a second after the action and [finishes the write](https://developer.android.com/reference/android/content/SharedPreferences.Editor) when the person leaves the app, so only a process that ends while the app is on the screen, as after a crash or `adb shell am force-stop`, can lose the last change.
 - A string can have a fixed set of values, as in `state level: enum<"low", "high"> = "low" persist`. A declared type such as `enum Level = Low | High` gets `type-persist-type`, also inside a record. Save the selected case as a string.
 - Only the root component's state can be persisted. A child component's state is refused with `type-persist-child`.
+- On the web and Linux, `forget units` in an action removes the saved value and gives the state its declared value again. The next launch starts from the value that its version of the app declares, until an action saves another one. Other open tabs and windows of the app follow. On the other hosts `exact check` refuses `forget`. Assign the declared value there, as in `units = "metric"`, which saves it.
 - A design's dial that a person can change takes the same word, as in `hue: number = 295  in 0..360  step=1  runtime persist`. See [Let a person change a dial](forma.md#let-a-person-change-a-dial).
 - A persisted value stays for whoever uses the app next, unless the app saves it for each account. An iOS or macOS app with [a collection for each signed-in account](sign-in.md#keep-records-per-account) does so, and so does a web page without routes that uses [Exact's sign-in](sign-in.md#sign-in-on-the-web). For what a person typed in any other app, [write the owner into the record](forms.md#keep-a-form-after-the-app-closes).
 - The web keeps each value in the browser's `localStorage` under `app.id`, and a new publication still reads it. [Offline data on the web](../../@main/web/DATA.md#offline-data-on-the-web) covers how to import or share a value.
@@ -173,6 +175,32 @@ out/Probe.app/Contents/MacOS/Probe --exact-background --exact-exit-after-probe \
 
 Without the flag, the probe shares the installed app's preferences. A bad directory or failed save stops the probe before it replaces the report. The flag leaves Keychain items and other AppKit preferences alone. For a local collection, choose its store separately with `--exact-origin-dir <dir>`.
 
+## Keep a value with its window
+
+`restore` on a state of the root component keeps its value with one window or browser tab. Use it for a selection or an open sidebar that must not follow the person into another window.
+
+```contract
+component Mail:
+  state selection = "" restore
+  action select(id: string):
+    selection = id
+  view:
+    column gap=8:
+      text `Selected: ${selection}`
+      button "Open the first" press=select("first")
+```
+
+- **Web.** The browser keeps the value in the tab's `sessionStorage` under `app.id`. A reload or Back from another site shows it in the first frame, and a tab that the browser reopens has it too. A new tab starts with the declared value. A tab that the person duplicates starts with a copy of the values, and the two are separate from then on. Nothing is stored until an action changes the value. A `reset` after that stores the declared value in its place.
+- **Android.** The value is saved with the activity's state. It returns when Android recreates the activity or ends the app in the background. It ends when the person closes the activity. An app with [Exact's sign-in](sign-in.md) does not save these states, so there they start from their declared values.
+- **Linux.** The value lasts until the window closes.
+- **macOS, iOS and iPadOS.** The value is in the window's restoration record, but these hosts do not yet read it back after a relaunch.
+- **Windows.** `exact check windows` refuses `restore`. Use an ordinary state, which already lasts until its window closes.
+- The state holds a number, a string, a bool, an option of those or a list of those. A record is refused. Choose either `persist` or `restore` for a state.
+- The limit is 16 KiB of JSON, counted in UTF-8 bytes: for each state on the web, and for all of a window's restored states together on the other hosts that save them. A value over the limit stays on the screen and is not saved.
+- Signing out or replacing the router with `reset` gives the state its declared value again. On the web this also reaches the other open tabs. On a web page that uses [Exact's sign-in](sign-in.md#sign-in-on-the-web), the value ends when the account signs out or another signs in, and an app with routes cannot use `restore`.
+- `forget` takes only a state declared with `persist`. Assign the declared value to clear a restored state.
+- In `exact test web`, `reload` keeps these values, as a browser tab does. In `exact test`, it starts them from their declared values. `stored` refuses them in both.
+
 ## Keep records in a collection
 
 A collection holds records of one type, each with a unique string key. Actions add, change and remove records with `write`, and the host keeps them in a store on the device. A collection stays on the device: Exact does not sync it with a server.
@@ -268,29 +296,37 @@ A `for` placed directly in a `list virtualized=true` reads the collection, in th
 
 That loop is the only way to read a collection. Reading it anywhere else, such as `books.length`, a `derive` over it or a second loop, is refused with `type-collection-window`, and an `if` around a row is refused with `lower-collection-template`. A collection has no lookup by key, filter or count.
 
+The list shows the first records in the collection's order: as many as fill the window's height at the estimated row height, and 128 more, up to 256.
+
 `pending(books)` is true while the store opens, and `failed(books)` is true when it cannot open.
 
 ### Check which hosts run it
 
-`contract build` refuses any app with a collection (`lower-collection-port`). Check one with `exact check <host> app.contract` instead.
+`contract build` refuses an app with a collection (`lower-collection-port`), except with `--target android`. Check one with `exact check <host> app.contract` instead.
 
 - **macOS** runs the app above when `app.json` has an `app.id`, and the app has no `app.ts`, no `store.rs`, no app-owned Swift calls and no `copyText` or `copyImage` command.
-- **Linux** requires an `app.id` in `app.json`. [Sign-in and secrets](sign-in.md) covers the Linux account provider. A device-local collection can use local routes, `exactTime()` and `exactViewport()`. The app can read a `resource` from `app.ts`, and a mutation in `app.ts` can [send requests](typescript.md#what-a-function-can-use). The collection cannot use HTTP sources declared in Contract or other host sources, such as `exactPage()`. It cannot use `copyText`.
+- **Linux** requires an `app.id` in `app.json`. [Sign-in and secrets](sign-in.md) covers the Linux account provider. A device-local collection can use local routes, `exactTime()` and `exactViewport()`. The app can read a `resource` from `app.ts`, and a mutation in `app.ts` can [send requests](typescript.md#what-a-function-can-use). The collection cannot use HTTP sources declared in Contract or other host sources, such as `exactPage()`. It can [copy text](../../@main/modules/BUILTINS.md#copy-text) unless the collection belongs to an account.
   - A `link` can open a local path in an app with `routes`, or an `https:` address without credentials. A `link` with a `press` handler runs the handler and does not open its `href`. An `https:` address that the app computes opens only when a `link` in the app also has it as a literal `href`.
   - A button can open or close a `dialog` with `commandfor` and `command`. The `dialog` accepts `cancel` and `close`.
-  - The app accepts `press`, `input`, `change`, `scroll`, `hover` and `contextmenu`, plus `focusin` and `focusout` on containers. Text fields accept `focus` and `blur`, and single-line fields accept `submit`. A range input accepts `pointerdown`, `pointerup` and `pointercancel`, and a file input accepts `cancel` and `error`.
+  - The app accepts `press`, `input`, `change`, `scroll`, `hover` and `contextmenu`, plus `focusin` and `focusout` on containers. Text fields accept `focus` and `blur`, and single-line fields accept `submit`. Elements accept [`pointerdown`, `pointermove`, `pointerup` and `pointercancel`](interactions.md#track-one-hold), and a file input accepts `cancel` and `error`.
   - An app that calls `scheduleLocal` or `cancelLocal` cannot use links, dialog commands, `cancel` or `close` on a `dialog`, or `hover`. It also cannot use `openWindow`, text selection commands, Markdown editing on a `textarea`, menu bar items, `label`, `title`, `aria-keyshortcuts`, `select`, or a range, file, checkbox, switch, date, time or color input. [Linux reminders](../../@main/modules/PACKAGES.md#exactnotifications) have more limits.
-- **iOS** requires an account partition for origin collections. Keep the same id, fields and order. Add `partition account keep-sealed` after `order` and [configure sign-in](sign-in.md#keep-records-per-account).
+- **iOS** keeps an `origin` collection on the device without sign-in. Leave out `partition` and build a standalone app with `exact build ios --sdk simulator`. For an app that signs in, add `partition account keep-sealed` after `order` and [configure sign-in](sign-in.md#keep-records-per-account).
+  - A local collection runs in one window without `routes`, HTTP requests or sources in `app.ts`. The app cannot use images, SVG, dialogs, alerts or `exactPage()`.
+  - To edit a note, bind the field with `value` and one `input` handler that takes a string. Save with a button’s `press` handler. The local host refuses `submit`, `paste`, composition events, `InputEvent` and a field with both `input` and `change`.
+  - Tap the field to focus it. The local host lacks `autofocus`, the `focus` and `blur` commands, switches and `aria-keyshortcuts`. For a toggle, use a `button` with `aria-pressed`.
+  - Run `exact check ios` to find other unsupported handlers, commands and manifest settings. Examples include keyboard and hover handlers, `scrollMetrics`, `resize`, `intersect`, `truncationchange`, `copyText`, `share`, `openURL`, `showPicker`, `scrollIntoView` with `then=` and `share_target`.
 - **The web** refuses a collection with `web.input-invalid` and publishes no site. To keep many records in a browser, store them in IndexedDB from an app-owned view, as [Offline data on the web](../../@main/web/DATA.md#offline-data-on-the-web) describes.
-- **Android** refuses a collection with `lower-collection-port`.
+- **Android** requires an `app.id` in `app.json`. A collection can share the app with `app.ts`, installed modules and HTTP sources. Include `app.collection` alongside `app.plan` in each signed update. The records belong to the installation. Android refuses account partitions and account calls in apps with a collection. One window at a time holds the records. A second window shows why the store refused it and closes.
 - **Windows** refuses a collection.
 
 ## Where the records are stored
 
 Exact keeps a collection in its own store, a folder of files in the app's data folder. Exact does not offer SQLite to apps.
 
+- iOS keeps local records in `Library/Application Support/Origin` in the app's data container.
 - macOS: the `<bundle id>/Origin` folder in the app's Application Support folder.
 - Linux: `$XDG_DATA_HOME/exact/apps/<app id>/Origin`, or `$HOME/.local/share/exact/apps/<app id>/Origin` when `XDG_DATA_HOME` is not set.
+- Android: the `exact/<app id>` folder in the app's internal storage (`Context.getFilesDir`). Android's Auto Backup includes it, for an app with up to 25 MB of data. Uninstalling the app or clearing its storage deletes the records.
 - With an account partition, each account's records are in a folder of their own.
 
 The store files the records under the app id and the collection's name. With a new `app.id` or a new collection name, the app no longer reads the earlier records.

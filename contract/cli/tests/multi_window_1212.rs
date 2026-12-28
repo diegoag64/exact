@@ -879,6 +879,54 @@ component Note
 }
 
 #[test]
+fn only_the_mac_arm_requests_window_placement() {
+    let source = r#"type Page = { platform: string }
+routes nav:
+  home "/"
+  article "/article"
+
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    main navigationKey=`${top(nav).id}`:
+      if page.platform == "macos":
+        link "Tab" href="/article" window="tab"
+        link "Window" href="/article" window="separate"
+      else:
+        ArticleLinks(tabs=false)
+
+component ArticleLinks:
+  props:
+    tabs: bool
+  view:
+    column:
+      if tabs:
+        link "Tab" href="/article" window="tab"
+        link "Window" href="/article" window="separate"
+      else:
+        link "Open" href="/article" window="new"
+"#;
+    let path = std::path::Path::new("app.contract");
+    for target in ["web", "ios", "macos"] {
+        let mut session = contract::CompileSession::new();
+        session.set_contract_overlay(path, source);
+        let report = session.check_path_source_for_target(path, source, Some(target));
+        assert!(report.ok, "{:?}", report.diagnostics);
+        session
+            .check_target(path, Some(target), &mut Default::default())
+            .unwrap();
+        let checked = session.compile_path_ported_for_target(path, target);
+        let contract::PortCompiled::Ordinary(plan, map) = checked.unwrap() else {
+            panic!("expected an ordinary app")
+        };
+        contract::check_plan_target(&plan, target, Some(&map), path).unwrap();
+        for value in ["_exact_tab", "_exact_separate"] {
+            assert_eq!(plan.strings.iter().any(|s| s == value), target == "macos");
+        }
+    }
+}
+
+#[test]
 fn link_href_validation_link_window_lowering_and_open_window_activation_warning_1212_002() {
     // Valid: routes, static redirect, external URL template, fragment template, and `link window=`.
     let ok_src = r#"
@@ -904,6 +952,10 @@ component Home
         text "Reuse Note"
       link href="/notes/7" window="auto"
         text "Auto Note"
+      link href="/notes/7" window="tab"
+        text "Tab"
+      link href="/notes/7" window="separate"
+        text "Separate"
       link href="/notes/7" window="new"
         text "New Note"
       link href="/old"
@@ -942,6 +994,26 @@ component NotFound
         .collect();
     assert!(targets.contains(&"_exact_reuse"), "got {targets:?}");
     assert!(targets.contains(&"_exact_auto"), "got {targets:?}");
+    let path = std::path::Path::new("app.contract");
+    let (mapped, map) = contract::compile_path_source_mapped(path, ok_src).unwrap();
+    for sources in [Some(&map), None] {
+        contract::check_plan_target(&mapped, "macos", sources, path).unwrap();
+        for target in ["windows", "linux", "ios", "tvos", "android", "web"] {
+            let errors = contract::check_plan_target(&mapped, target, sources, path).unwrap_err();
+            for value in ["tab", "separate"] {
+                let written = format!(r#"window="{value}""#);
+                let error = errors
+                    .iter()
+                    .find(|e| e.message.contains(&written))
+                    .unwrap_or_else(|| panic!("{errors:?}"));
+                assert!(error.message.contains(r#"window="new""#));
+                if sources.is_some() {
+                    let line = ok_src.lines().position(|l| l.contains(&written)).unwrap() + 1;
+                    assert_eq!(error.span.line as usize, line);
+                }
+            }
+        }
+    }
     assert!(targets.contains(&"_exact_new"), "got {targets:?}");
     assert!(targets.contains(&"_blank"), "got {targets:?}");
 

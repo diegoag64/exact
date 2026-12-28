@@ -125,6 +125,58 @@ internal fun checkParagraphs(draw: CanvasPrimitives, measurer: PlanTextMeasurer,
     }
 }
 
+/**
+ * One clamped line is as high as the words that wrap into it, until the box is wide enough for the rest. A `nowrap`
+ * line counts all of its text, also behind the ellipsis. Chromium has the same heights.
+ */
+internal fun checkHiddenWords(draw: CanvasPrimitives, measurer: PlanTextMeasurer, density: Float, failures: MutableList<String>) {
+    for (family in listOf(8, 0)) for (limit in listOf(1, 2)) for (wraps in listOf(true, false)) {
+        if (!wraps && limit > 1) continue
+        fun shape(width: Float, hidden: Float): List<Float> {
+            val runs = listOf(Run("One two three four five ", 16f, family), Run("six", hidden, family))
+            val scene = SceneState()
+            val label = SceneNode(1).apply {
+                kind = KIND_TEXT
+                fontSize = 16f
+                fontFamily = family
+                maxLines = limit
+                textFlags = if (wraps) 128 else 192
+                children = intArrayOf(2, 3)
+            }
+            val records = ByteBuffer.allocate(runs.size * 18).order(ByteOrder.LITTLE_ENDIAN)
+            var end = 0
+            runs.forEachIndexed { index, run ->
+                scene.nodes[index + 2] = SceneNode(index + 2).apply {
+                    kind = KIND_TEXT
+                    parentId = 1
+                    text = run.text
+                    fontSize = run.size
+                    fontFamily = family
+                }
+                end += run.text.length
+                records.putInt(end).putFloat(run.size).putShort(400).putShort(family.toShort()).put(0).put(0).putFloat(0f)
+            }
+            val out = FloatArray(3)
+            // The core measures a line that cannot wrap without a width (`measure.rs`).
+            val offer = if (wraps) width else Float.POSITIVE_INFINITY
+            measurer.measureRuns(runs.joinToString("") { it.text }, 16f, 400, family, false, 0f, 0f, false, offer, limit, out, records.array())
+            draw.drawParagraph(null, scene, label, width * density, Color.BLACK)
+            val layout = checkNotNull(label.cachedLayout)
+            val name = "density=$density family=$family limit=$limit wraps=$wraps, $width wide with a last word of $hidden"
+            if (layout.lineCount > limit) failures.add("$name drew ${layout.lineCount} lines")
+            if (kotlin.math.abs(layout.height / density - out[1]) >= 1f || kotlin.math.abs(layout.getLineBaseline(0) - out[2] * density) > 1f) {
+                failures.add("$name drew ${layout.height / density} dp and a baseline of ${layout.getLineBaseline(0) / density}, measured ${out.toList()}")
+            }
+            return listOf(out[1], out[2])
+        }
+        val name = "density=$density family=$family limit=$limit wraps=$wraps"
+        val (plain, large) = listOf(16f, 48f).map { shape(80f, it) }
+        if ((plain == large) != wraps) failures.add("$name has $plain, and $large with a larger hidden word")
+        val (open, wide) = listOf(16f, 48f).map { shape(600f, it) }
+        if (wide[0] <= open[0] || wide[1] <= open[1]) failures.add("$name does not grow for the word when it shows: $wide")
+    }
+}
+
 /** The editors of [scene] as the app's host lays them out. */
 internal class Editors(context: Context, scene: SceneState, fonts: ExactFontRegistry?, density: Float) {
     private val own = context.createConfigurationContext(
@@ -148,8 +200,8 @@ internal class Editors(context: Context, scene: SceneState, fonts: ExactFontRegi
 }
 
 /**
- * An editor's lines stand where a label's do, also with glyphs of taller fonts on one. They fill the box without
- * scrolling, and the caret keeps the height that the platform gives it.
+ * An editor's lines stand where a label's do. They fill the box without scrolling, and the caret keeps the height that
+ * the platform gives it. A glyph of a taller font moves only the lines from its own on.
  */
 internal fun checkEditors(
     context: Context, fonts: ExactFontRegistry, measurer: TextMeasurer, density: Float, failures: MutableList<String>,
@@ -193,13 +245,16 @@ internal fun checkEditors(
             val name = "density=$density editor of $size in $family, padding $padding, $lineHeight, ${text.length}"
             val own = family == 8 && lineHeight == 0f
             if (edit.paddingBottom < 0 || edit.paddingTop < 0) failures.add("$name has a negative inset")
-            if (own && edit.canScrollVertically(1)) {
-                failures.add("$name scrolls ${edit.layout.height} px in ${edit.height}, insets ${edit.paddingTop} and ${edit.paddingBottom}")
+            val tall = text.length > 5
+            // Android 15 gives Myanmar letters their full height. Before, they can fit the font's own line.
+            val overflows = tall && size == 32f && Build.VERSION.SDK_INT >= 35
+            if (own && (overflows || !tall) && edit.canScrollVertically(1) != overflows) {
+                failures.add("$name has ${edit.layout.height} px in ${edit.height}, insets ${edit.paddingTop} and ${edit.paddingBottom}")
             }
             val top = (padding * density).roundToInt()
             for (line in 0 until 3) {
                 fun caret(view: TextView) = view.layout.getLineBottom(line, false) - view.layout.getLineTop(line)
-                val fallback = line == 1 && text.length > 5
+                val fallback = line == 1 && tall
                 if (Build.VERSION.SDK_INT >= 34 && !fallback && caret(edit) != caret(plain)) {
                     failures.add("$name has a caret of ${caret(edit)} px in line $line, not ${caret(plain)}")
                 }
@@ -210,7 +265,112 @@ internal fun checkEditors(
                 }
                 val want = top + ((line * (box.above + box.below) + box.above) * density).roundToInt()
                 val drawn = edit.paddingTop + edit.layout.getLineBaseline(line)
-                if (kotlin.math.abs(drawn - want) > 1) failures.add("$name draws line $line at $drawn px, not $want")
+                if (tall && line > 0 && Build.VERSION.SDK_INT >= 33) {
+                    if (drawn < want - 1) failures.add("$name draws line $line at $drawn px, above $want")
+                } else if (kotlin.math.abs(drawn - want) > 1) failures.add("$name draws line $line at $drawn px, not $want")
+            }
+        }
+    }
+}
+
+/** A content-sized editor gives a taller glyph the line that its label has, and fills the measured box. */
+internal fun checkTallGlyphs(
+    context: Context, fonts: ExactFontRegistry, draw: CanvasPrimitives, measurer: TextMeasurer, density: Float,
+    failures: MutableList<String>,
+) {
+    // The host replaces the text of a focused editor in place, and sets that of another one.
+    for (focused in listOf(false, true)) for (family in listOf(8, 0)) for (size in listOf(16f, 32f)) {
+        val node = SceneNode(1).apply {
+            kind = KIND_FIELD
+            flags = FLAG_EDITABLE or FLAG_FIELD_MULTILINE
+            fontSize = size
+            fontFamily = family
+            width = 300f
+            fieldHints = FieldHints(CONTENT_SIZING_BIT, 0)
+        }
+        val scene = SceneState().apply {
+            roots = intArrayOf(node.id)
+            nodes[node.id] = node
+            editableIds.add(node.id)
+        }
+        val editors = Editors(context, scene, fonts, density)
+        fun height(text: String, line: Float) = FloatArray(3).also {
+            measurer.measure(text, size, 400, family, false, line, 0f, false, 300f, 0, it)
+        }[1]
+        val tall = "\u5c71\u1019\u103C\u102D"
+        val wrapped = "H$tall" + " One two three".repeat(8)
+        // The glyph comes and goes in one editor, and an authored height keeps every line as it is.
+        for ((text, line) in listOf("H\nH\nH" to 0f, "H\nH$tall\nH" to 0f, "H\nH$tall\nH" to 60f, "${tall}\nH\n$tall" to 0f, wrapped to 0f, "H\nH\nH" to 0f)) {
+            node.text = text
+            node.lineHeight = line
+            node.height = height(text, line)
+            scene.revision++
+            editors.layout()
+            val edit = editors.view(node.id)
+            if (focused) {
+                check(edit.requestFocus())
+                edit.setSelection(edit.length())
+            }
+            val label = SceneNode(2).apply {
+                kind = KIND_TEXT
+                this.text = text
+                fontSize = size
+                fontFamily = family
+                lineHeight = line
+            }
+            var shift = 0f
+            val lines = draw.linesOf(label.apply { width = 300f }, Color.BLACK) { _, y -> shift = y }
+            val name = "density=$density content-sized editor of $size in $family, focused=$focused, line $line, ${text.length}"
+            val plain = height(text.replace(tall, ""), line)
+            // At 16 dp the taller glyph can round to the font's own line.
+            val grows = tall in text && line == 0f
+            if (if (grows) node.height < plain || size == 32f && node.height == plain else node.height != plain) {
+                failures.add("$name is ${node.height} high, plain $plain")
+            }
+            if (edit.canScrollVertically(1)) failures.add("$name scrolls ${edit.layout.height} px in ${edit.height}")
+            for (i in 1 until lines.lineCount) {
+                fun step(layout: Layout) = layout.getLineBaseline(i) - layout.getLineBaseline(i - 1)
+                if (kotlin.math.abs(step(edit.layout) - step(lines)) > 1) {
+                    failures.add("$name has line $i ${step(edit.layout)} px below the last, a label ${step(lines)}")
+                }
+            }
+            // Android adds no room after the last line, so the glyph's line has all of its own height.
+            fun below(layout: Layout) = layout.height - layout.getLineBaseline(layout.lineCount - 1)
+            if (line == 0f && text.endsWith(tall) && kotlin.math.abs(below(edit.layout) - below(lines)) > 1) {
+                failures.add("$name has ${below(edit.layout)} px below the last baseline, a label ${below(lines)}")
+            }
+            val first = edit.paddingTop + edit.layout.getLineBaseline(0)
+            val want = lines.getLineBaseline(0) + shift
+            if (line == 0f && kotlin.math.abs(first - want) > 1) {
+                failures.add("$name starts at $first px, a label at $want")
+            }
+        }
+        // A shorter frame scrolls to the bottom of the last glyph.
+        node.text = "H\nH\nH$tall"
+        node.height = height(node.text, 0f) - 10f
+        scene.revision++
+        editors.layout()
+        editors.view(node.id).run {
+            scrollTo(0, 10_000)
+            refreshScrollState()
+            val seen = scrollY + height - paddingTop - paddingBottom
+            if (!canScrollVertically(-1) || seen != layout.height) {
+                failures.add("density=$density editor of $size in $family shows $seen of ${layout.height} px at its end")
+            }
+        }
+        node.text = "H\nH\nH"
+        node.height = height(node.text, 0f)
+        scene.revision++
+        editors.layout()
+        // A typed glyph makes its line higher at once, and its line shrinks when it goes.
+        // The host then waits for the app's answer, so this comes last.
+        editors.view(node.id).run {
+            val before = layout.height
+            text.append(tall)
+            val typed = layout.height
+            text.delete(text.length - tall.length, text.length)
+            if (size == 32f && typed <= before || layout.height != before) {
+                failures.add("density=$density editor of $size in $family went from $before to $typed and ${layout.height} px")
             }
         }
     }
@@ -336,7 +496,9 @@ class LineHeightTest : Instrumentation() {
                     checkSpacing(targetContext, registry, draw, measurer, density, failures)
                     checkNormalLines(draw, nodes, density, failures)
                     checkParagraphs(draw, measurer, density, failures)
+                    checkHiddenWords(draw, measurer, density, failures)
                     checkEditors(targetContext, registry, measurer, density, failures)
+                    checkTallGlyphs(targetContext, registry, draw, measurer, density, failures)
                 }
                 val editors = Editors(targetContext, scene, registry, density).apply { layout() }
                 for (node in nodes.filter { ' ' in it.text }) {

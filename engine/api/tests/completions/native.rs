@@ -130,6 +130,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::IntrinsicSize
             | NativeEvent::RevealEnd
             | NativeEvent::RangeCommit
+            | NativeEvent::ShareEnd
             | NativeEvent::Submit
             | NativeEvent::Paste
             | NativeEvent::PointerDown
@@ -150,6 +151,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::ScrollDragEnd
             | NativeEvent::DocumentScroll
             | NativeEvent::ScrollSnapChange
+            | NativeEvent::DetentChange
             | NativeEvent::AccessibilityFocus
             | NativeEvent::Play
             | NativeEvent::Pause

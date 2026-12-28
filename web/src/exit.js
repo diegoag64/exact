@@ -48,9 +48,9 @@ function departing(rows){
           if(!item||!slot.firstElementChild)continue;
           nodes.set(key,slot.firstElementChild);
           mounted.push(item._r||item);
-          const kept=next.get(key);
+/*lazy{*/          const kept=next.get(key);
           if(kept?._w)next.set(key,kept._r||windowResolve(slot,kept));
-        }
+/*}else{*//*}lazy*/        }
         before=mounted;
       }
       /*}else{*//*}windows*/

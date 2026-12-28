@@ -2,8 +2,9 @@
 use super::Manifest;
 use exact_plan::{bytecode, bytecode::Instruction, Code, Opcode, Plan, ResourcesId, StrId};
 
-/// Why an Android app cannot have its declared streams.
+/// Why the host cannot open a declared stream.
 pub struct StreamRefusal {
+    /// The diagnostic to show beside the resource or declaration.
     pub message: String,
     /// The stream at fault. None when the whole declaration is.
     pub resource: Option<ResourcesId>,
@@ -31,7 +32,7 @@ impl Manifest {
     pub fn android_streams(&self, plan: &Plan, standalone: bool) -> Result<String, StreamRefusal> {
         let streams = self.json["event_streams"].is_object();
         if streams && (!standalone || self.draws_in_rust()) {
-            return Err(super::NO_STREAMS.to_owned().into());
+            return Err(super::streams::NO_STREAMS.to_owned().into());
         }
         let rows = self.stream_rows(plan, false)?;
         if self.json.get("auth").is_none() {

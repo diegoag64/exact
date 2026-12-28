@@ -10,6 +10,22 @@ pub(super) fn dsym_path(executable: &Path) -> PathBuf {
 /// A development build of any app keeps the empty `syncListSelection`.
 pub(super) const SELECTION_GESTURE: &str = "SelectionPan";
 
+pub(super) fn check_image_roots(
+    hooks: &swift_hooks::SwiftHooks,
+    index: &selection::SymbolIndex<'_>,
+) -> Result<()> {
+    if hooks.images || hooks.vectors {
+        return Ok(());
+    }
+    let mut image_roots = index.image_roots();
+    if hooks.source_pictures {
+        image_roots.retain(|root| *root != "ImagePixels");
+    }
+    reject_if!(!image_roots.is_empty() =>
+        "an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use");
+    Ok(())
+}
+
 pub(super) fn link_and_finalize(
     ctx: &SwiftLinkInputs<'_>,
     package_build: &native_views::local::Build<'_>,
@@ -121,7 +137,7 @@ pub(super) fn link_and_finalize(
     if let Some(archive) = &ctx.world_archive {
         world::link(archive, &mut args);
     }
-    if let Some(object) = &ctx.canonical {
+    if let Some(object) = &ctx.uniform {
         args.push(object.display().to_string());
         let frameworks = ["Metal", "MetalPerformanceShaders", "Accelerate"];
         args.extend(swift_args("-framework", frameworks));
@@ -184,9 +200,7 @@ pub(super) fn link_and_finalize(
     fs::write(ctx.out.join("symbols.txt"), &symbols)?;
     let binary = fs::read(ctx.executable)?;
     let index = selection::SymbolIndex::parse(&symbols)?;
-    let image_roots = index.image_roots();
-    reject_if!(!ctx.hooks.images && !ctx.hooks.vectors && !image_roots.is_empty() =>
-        "an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use");
+    check_image_roots(&ctx.hooks, &index)?;
     let hooks = &ctx.hooks;
     macro_rules! check_hosts {
         ($($selected:expr, $feature:literal, $source:literal => [$($root:expr),+];)+) => {
@@ -201,6 +215,7 @@ pub(super) fn link_and_finalize(
     }
     // Use only Exact's own symbols here. App modules may use any system class or function.
     check_hosts! {
+        ctx.own.tools.is_some(), "intents.tools", "Tool.swift" => ["ExactTool_", "exact_session_tool"];
         ctx.own.placed_widgets.is_some(), "placedWidgets", "Placed.swift" => ["PlacedWidgets"];
         ctx.own.config.geometry_observers, "resize, intersect or truncationchange", "GeometryObservers.swift" => ["GeometryObservers"];
         ctx.manifest.json.get("controls").is_some(), "controls", "RecordingIntent.swift" => ["RecordAudio", "RecordingAttributes"];
@@ -216,7 +231,7 @@ pub(super) fn link_and_finalize(
         hooks.slider, "a range control", "Slider.swift" => ["SceneSlider"];
         hooks.stepper, "a stepper", "Stepper.swift" => ["SceneStepper"];
         hooks.color_well, "color inputs", "ColorWell.swift" => ["SceneColorWell"];
-        hooks.field_decorations, "field decorations", "DecoratedTextArea.swift" => ["DecoratedTextArea", "ExactSceneFieldSpan", "ExactSceneFieldDecorations"];
+        hooks.field_decorations, "field decorations", "DecoratedTextArea.swift, DecoratedField.swift and FieldSpans.swift" => ["DecoratedTextArea", "fieldSpans", "applyDecorations", "FieldPaintCompletion", "ExactSceneFieldSpan", "ExactSceneFieldDecorations"];
         !ctx.own.config.event_streams.is_empty(), "event_streams", "EventStreams.swift" => ["EventStreams"];
         super::super::streams::sockets(&ctx.own.config.event_streams), "a WebSocket source", "SocketStream.swift" => ["SocketStream"];
         ctx.own.config.inline_atoms, "atom faces", "AtomText.swift and AtomCopy.swift" => ["AtomPill"];
@@ -225,6 +240,7 @@ pub(super) fn link_and_finalize(
         hooks.file_picker, "file inputs", "FilePicker.swift" => ["SceneFilePicker"];
         hooks.paste, "`paste` handlers", "PasteReport.swift" => ["FieldPastes", "PasteOrder"];
         hooks.date_picker.day, "date inputs", "DatePicker.swift" => ["SceneDatePicker"];
+        hooks.date_picker.multiple, "multiple dates", "MultipleDates.swift" => ["SceneMultipleDates"];
         hooks.date_suggestions, "date suggestions", "DateSuggestions.swift" => ["DateSuggestions"];
         hooks.date_picker.wall_time(), "time inputs", "TimePicker.swift" => ["SceneTimePicker"];
         hooks.date_picker.date_time, "date and time inputs", "DateTimePicker.swift" => ["SceneDateTimePicker"];
@@ -281,6 +297,7 @@ pub(super) fn link_and_finalize(
     .map_err(|error| Failure::check(error.message))?;
     names.apply(&mut opts);
     opts.app_accent = ctx.hooks.app_accent;
+    opts.accent_follows_dial = ctx.hooks.accent_follows_dial;
     if let Some((version, build)) = &ctx.versions {
         opts.short_version.clone_from(version);
         opts.build_version.clone_from(build);
@@ -288,6 +305,12 @@ pub(super) fn link_and_finalize(
     opts.minimum_os = ctx.minimum_os.to_owned();
     ctx.own.apply_plist(&mut opts);
     widgets::package(ctx, &mut opts, &entitlements)?;
+    widgets::shortcuts(
+        &ctx.own.packages,
+        package_build,
+        ctx.minimum_os,
+        ctx.executable,
+    )?;
     // The store archive compiles its own --icon before copying the linked files.
     let archive_icon =
         !simulator && std::env::var("EXACT_DEVICE_ICON_OWNER").as_deref() == Ok("xcode");
@@ -388,6 +411,9 @@ pub(in crate::build) fn entitle_simulator(
             || !entitlements.associated_domains.is_empty()
             || entitlements.aps_environment.is_some()
             || !entitlements.application_groups.is_empty()
+            || entitlements
+                .devices
+                .contains_key("com.apple.developer.healthkit")
             || entitlements.mail_client)
     {
         account_origin::entitle(args, bundle, entitlements)?;

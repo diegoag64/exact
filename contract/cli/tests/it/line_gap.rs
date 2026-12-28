@@ -7,7 +7,8 @@ fn app(style: &str) -> String {
     )
 }
 
-const GAPS: [&str; 5] = [
+const GAPS: [&str; 6] = [
+    r#"line-height="calc(1lh + 4px)""#,
     r#"line-height="-exact-gap(4px)""#,
     r#"line-height="-Exact-Gap( 2.5px )""#,
     r#"line-height=`-exact-gap(${room}px)`"#,
@@ -16,12 +17,12 @@ const GAPS: [&str; 5] = [
 ];
 
 #[test]
-fn phones_and_macs_open_the_lines_and_the_others_say_what_to_write() {
+fn supported_hosts_open_the_lines_and_the_others_say_what_to_write() {
     let files = crate::diagnostics::App::new("line-gap");
     for (index, style) in GAPS.into_iter().enumerate() {
         let source = app(style);
         let path = files.write(&format!("app{index}.contract"), &source);
-        for target in ["ios", "macos", "android"] {
+        for target in ["ios", "macos", "android", "windows"] {
             let compiled = compile_path_ported_for_target(&path, target);
             let Ok(contract::PortCompiled::Ordinary(plan, _)) = compiled else {
                 panic!("{style} for {target}: {:?}", compiled.err());
@@ -30,7 +31,7 @@ fn phones_and_macs_open_the_lines_and_the_others_say_what_to_write() {
             let missing = links.admit_on(host, &plan, |_, _| {}).unwrap().missing;
             assert!(missing.is_empty(), "{style} for {target}: {missing:?}");
         }
-        for target in ["web", "linux", "windows"] {
+        for target in ["web", "linux"] {
             let errors = compile_path_ported_for_target(&path, target).err();
             let errors = errors.unwrap_or_else(|| panic!("{style} for {target}"));
             assert_eq!(errors.len(), 1, "{style} for {target}: {errors:?}");

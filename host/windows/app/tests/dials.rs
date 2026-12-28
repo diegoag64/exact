@@ -16,6 +16,7 @@ theme
   surface.page = light-dark(oklch(0.985 0.005 hue), oklch(0.17 0.015 hue))
   hint = light-dark(oklch(0.17 0.015 hue), oklch(0.985 0.005 hue))
   brand.ink = light-dark(oklch(0.54 calc(0.11 + 0.1 * pow(max(0, cos((hue - 295) * 1deg)), 3)) hue), oklch(0.8 0.15 hue))
+  AccentColor = light-dark(oklch(0.565 0.15 hue), oklch(0.8 0.15 hue))
 ";
 
 #[cfg(feature = "standard")]
@@ -29,6 +30,14 @@ const PLACES: &str = r##"component App:
   view:
     column gap=6 align-items="start" padding=10 background-color="surface.page" testId="page":
       input type="range" min=0 max=240 step=1 value=dial("hue") input=pick aria-label="Hue" testId="hue" width=200 height=20
+      row gap=6 height=20:
+        text "Accent" color="AccentColor" testId="accent"
+        column background-color="AccentColor" width=40 height=20 testId="accent-fill":
+          text "On" color="AccentColorText"
+        column accent-color="#cc4411":
+          column background-color="AccentColor" width=20 height=10 testId="own"
+          column accent-color="auto":
+            column background-color="AccentColor" width=20 height=10 testId="auto"
       text "Words" color="brand.ink" testId="words"
       text testId="paragraph":
         text "Plain "
@@ -64,9 +73,15 @@ fn start(folder: &Path) -> Display<Standard> {
 const DEFAULT: [[u32; 2]; 2] = [[0xfaf9fd, 0x7c47d9], [0x100e15, 0xc5a9ff]];
 const CHOSEN: [[u32; 2]; 2] = [[0xf9fbf7, 0x677823], [0x0e1009, 0xb2cb52]];
 
+/// The accent in light and in dark, at the default and at 120.
+#[cfg(feature = "standard")]
+const ACCENTS: [[u32; 2]; 2] = [[0x7e60c3, 0xc5a9ff], [0x6c8100, 0xb2cb52]];
+
 #[cfg(feature = "standard")]
 fn shows(display: &mut Display<Standard>, colours: [[u32; 2]; 2]) {
+    let accents = ACCENTS[usize::from(colours == CHOSEN)];
     for (dark, [page, ink]) in [false, true].into_iter().zip(colours) {
+        let accent = accents[usize::from(dark)];
         display.host.set_dark(dark);
         show(display);
         for (name, colour, least) in [
@@ -83,6 +98,10 @@ fn shows(display: &mut Display<Standard>, colours: [[u32; 2]; 2]) {
             ("button", ink, 100),
             ("button", page, 5),
             ("literal", 0x123456, 800),
+            ("accent", accent, 5),
+            ("accent-fill", accent, 400),
+            ("own", 0xcc4411, 200),
+            ("auto", accent, 200),
         ] {
             let shown = count(display, name, colour);
             assert!(

@@ -343,9 +343,20 @@ pub fn joins_record_edits(action: &Action) -> bool {
     walk(&action.body, None, &mut BTreeMap::new())
 }
 
-/// The file with every same-component call expanded, each component's in
-/// its own scope, and what could not be. Running it again changes nothing.
+/// The file with every `forget` and same-component call expanded, each component's
+/// in its own scope, and what could not be. Running it again changes nothing.
 pub fn expand_file(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
+    match super::forget::expand(file) {
+        Err(refused) => (Cow::Borrowed(file), refused),
+        Ok(None) => expand_calls(file),
+        Ok(Some(written)) => {
+            let (out, errors) = expand_calls(&written);
+            (Cow::Owned(out.into_owned()), errors)
+        }
+    }
+}
+
+fn expand_calls(file: &File) -> (Cow<'_, File>, Vec<SyntaxError>) {
     let mut checked = Vec::new();
     let records = std::cell::LazyCell::new(|| super::record_constructors(file));
     for (ci, c) in file.components.iter().enumerate() {

@@ -2,28 +2,40 @@
 use super::*;
 
 pub(crate) fn leading_titles(plan: &Plan) -> bool {
+    let aligned = |node: &NodesRow| {
+        node_styles(plan, node).any(|b| {
+            b.written
+                && b.is_style(StyleId::TextAlign)
+                && (may_return_word(plan, &b, "start") || may_return_word(plan, &b, "left"))
+        })
+    };
+    bar_titles(plan, aligned, |level| level != 1.0)
+}
+
+pub(crate) fn large_titles(plan: &Plan) -> bool {
+    let leveled = |node: &NodesRow| has_prop(plan, node, PropId::AccessibilityHeadingLevel);
+    bar_titles(plan, leveled, |level| level == 1.0)
+}
+
+fn bar_titles(plan: &Plan, style: impl Fn(&NodesRow) -> bool, size: fn(f64) -> bool) -> bool {
     if plan.router.is_none() {
         return false;
     }
     let mut cache = ComponentCache::default();
     let mounts = Mounts::new(plan, &mut cache);
-    let aligned = plan.nodes.iter().filter(|node| {
+    let titles = plan.nodes.iter().filter(|node| {
         node.node_type == NodeType::Text as u8
-            && node_styles(plan, node).any(|b| {
-                b.written
-                    && b.is_style(StyleId::TextAlign)
-                    && (may_return_word(plan, &b, "start") || may_return_word(plan, &b, "left"))
-            })
+            && style(node)
             && node_props(plan, node).any(|b| {
                 b.is_prop(PropId::AccessibilityRole) && may_return_word(plan, &b, "heading")
             })
             && exact_apple_stamp::popovers::last_prop(plan, node, PropId::AccessibilityHeadingLevel)
                 .and_then(|b| exact_core_plan::literal_numbers(plan, &b))
-                .is_none_or(|levels| levels.iter().any(|&level| level != 1.0))
+                .is_none_or(|levels| levels.iter().any(|&level| size(level)))
     });
     let bars = headers::bars(plan, &mounts);
     !bars.is_empty()
-        && aligned
+        && titles
             .flat_map(|node| mounts.ancestors(&node))
             .any(|id| bars.contains(&id))
 }
@@ -170,8 +182,15 @@ pub fn navigation_chrome(plan: &Plan) -> bool {
         && (native_property(plan, &[NavigationBar, NavigationScroll, ViewportFit])
             || exact_core_plan::native_tables::listeners(plan, EventKind::Navigate)
                 .any(|(_, node)| node.node_type != NodeType::WebView as u8)
+            || back_title(plan)
             || replacement_back(plan)
             || header_default(plan))
+}
+
+pub(crate) fn back_title(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_prop(PropId::NavigationBackDisplay) && may_return_word(plan, &b, "text"))
 }
 
 fn replacement_back(plan: &Plan) -> bool {
@@ -197,6 +216,27 @@ fn replacement_back(plan: &Plan) -> bool {
     })
 }
 
+/// Whether an app can start without a navigation bar and show one later. The page for an unknown
+/// address does not count, so that an app without bars prepares none.
+pub(crate) fn late_bar(plan: &Plan) -> bool {
+    use PropId::{NavigationBack, NavigationKey};
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    let headed = headers::always(plan, &mounts);
+    // Contract gives each navigation root a `navigationBack`, empty when the author wrote none.
+    let pages: Vec<_> = (plan.nodes.iter().enumerate())
+        .map(|(i, page)| (NodesId(i as u32), page))
+        .filter(|(id, page)| {
+            has_prop(plan, page, NavigationKey)
+                && !has_prop(plan, page, NavigationBack)
+                && !headers::added_page(plan, *id)
+        })
+        .collect();
+    // The first page of a stack has a bar only for its header.
+    pages.iter().any(|(_, page)| !bar_disabled(plan, page))
+        && (pages.iter()).any(|(id, page)| !headed.contains(id) || page_look(plan, page, "none"))
+}
+
 /// Whether a page can hide its navigation bar.
 pub fn hidden_bars(plan: &Plan) -> bool {
     bar_look(plan, "none")
@@ -208,10 +248,12 @@ pub(crate) fn clear_bars(plan: &Plan) -> bool {
 }
 
 fn bar_look(plan: &Plan, word: &str) -> bool {
-    plan.nodes.iter().any(|node| {
-        node_props(plan, &node)
-            .any(|b| b.is_prop(PropId::NavigationBar) && may_return_word(plan, &b, word))
-    })
+    plan.nodes.iter().any(|node| page_look(plan, &node, word))
+}
+
+fn page_look(plan: &Plan, page: &NodesRow, word: &str) -> bool {
+    node_props(plan, page)
+        .any(|b| b.is_prop(PropId::NavigationBar) && may_return_word(plan, &b, word))
 }
 
 /// Whether the element can be a tab.
@@ -227,9 +269,9 @@ fn menu(plan: &Plan, node: &NodesRow) -> bool {
 }
 
 fn drop_target(plan: &Plan, node: &NodesRow) -> bool {
-    use EventKind::{Dragenter, Dragleave, Dragover};
+    use EventKind::{Dragenter, Dragleave, Dragover, Drop};
     has_prop(plan, node, PropId::DropAccept)
-        || [Dragenter, Dragover, Dragleave]
+        || [Drop, Dragenter, Dragover, Dragleave]
             .iter()
             .any(|&event| handles(plan, node, event))
 }
@@ -270,9 +312,13 @@ pub fn tab_menus(plan: &Plan) -> bool {
     tabs(plan).any(|(_, node)| menu(plan, &node) && in_bar(plan, &node))
 }
 
-/// A drawn tab with an action needs the same menu provider as a link.
-pub(crate) fn tab_menu_actions(plan: &Plan) -> bool {
-    tabs(plan).any(|(_, node)| menu(plan, &node) && handles(plan, &node, EventKind::Contextmenu))
+/// Rows and drawn tabs run their context action through the link menu provider.
+pub(crate) fn context_menu_actions(plan: &Plan) -> bool {
+    plan.nodes.iter().enumerate().any(|(i, node)| {
+        menu(plan, &node)
+            && handles(plan, &node, EventKind::Contextmenu)
+            && !crate::admit::inactive_site(plan, NodesId(i as u32))
+    })
 }
 
 pub fn tab_contexts(plan: &Plan) -> bool {

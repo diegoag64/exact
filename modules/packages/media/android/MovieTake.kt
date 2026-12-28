@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.util.Range
 import android.util.Size
+import android.view.Surface
 import exact.android.ExactModuleContext
 import java.io.File
 import java.util.concurrent.Executor
@@ -66,6 +67,9 @@ internal fun nearest(
 internal fun turnOf(sensor: Int, display: Int, front: Boolean) =
     (if (front) sensor + display else sensor - display + 360) % 360
 
+/** The view lends its camera and surface until the recorder calls the release function. */
+internal typealias PreviewLease = Triple<CameraDevice, Surface, () -> Unit>
+
 /** One movie, from [open] to [end]. All its work is on [thread]. */
 internal class MovieTake(
     private val context: ExactModuleContext,
@@ -78,6 +82,8 @@ internal class MovieTake(
     private val answers = Executor { if (!thread.post(it)) it.run() }
     private var opening: Continuation<Unit>? = null
     private var camera: CameraDevice? = null
+    private var preview: PreviewLease? = null
+    private var sharedSession: CameraCaptureSession? = null
     private var recorder: MediaRecorder? = null
     private var recording = false
     private var ended = false
@@ -87,11 +93,13 @@ internal class MovieTake(
         private set
 
     /** Returns when the recorder runs. */
-    suspend fun open() = suspendCoroutine { reply ->
+    suspend fun open(lease: PreviewLease?) = suspendCoroutine { reply ->
         thread.post {
             if (ended) {
+                lease?.third?.invoke()
                 reply.resumeWith(Result.failure(IllegalStateException("Cancelled: stopped while opening the camera")))
             } else {
+                preview = lease
                 opening = reply
                 attempt(::choose)
             }
@@ -117,9 +125,12 @@ internal class MovieTake(
         activity.unregisterActivityLifecycleCallbacks(this)
         // The camera must not send pictures to a recorder that stops.
         camera?.close()
+        sharedSession?.close()
         // Without a picture `stop` throws, and the file is not a movie.
         failure = if (recording) runCatching { recorder?.stop() }.exceptionOrNull() else error
         recorder?.release()
+        preview?.third?.invoke()
+        preview = null
         if (failure != null) file.delete()
         opening?.resumeWith(Result.failure(error))
         opening = null
@@ -130,6 +141,11 @@ internal class MovieTake(
         activity.registerActivityLifecycleCallbacks(this)
         check(!context.stopped) { "Unavailable: the app is in the background" }
         val manager = activity.getSystemService(CameraManager::class.java)
+        preview?.let { (device, surface) ->
+            val range = prepare(manager.getCameraCharacteristics(device.id))
+            configure(device, range, surface)
+            return
+        }
         val lens = if (wish.back) CameraMetadata.LENS_FACING_BACK else CameraMetadata.LENS_FACING_FRONT
         // A camera that is not backward compatible, such as a depth sensor, need not give a recorder any picture.
         val (id, traits) = checkNotNull(
@@ -220,18 +236,21 @@ internal class MovieTake(
         }
     }
 
-    private fun configure(device: CameraDevice, range: Range<Int>) {
+    private fun configure(device: CameraDevice, range: Range<Int>, screen: Surface? = null) {
         val surface = checkNotNull(recorder).surface
         val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).run {
+            if (screen != null) addTarget(screen)
             addTarget(surface)
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
             build()
         }
         val session = SessionConfiguration(
-            SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(surface)), answers,
+            SessionConfiguration.SESSION_REGULAR, listOfNotNull(screen, surface).map(::OutputConfiguration), answers,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(ready: CameraCaptureSession) {
-                    if (!ended) attempt { record(ready, request) }
+                    if (ended) return ready.close()
+                    if (screen != null) sharedSession = ready
+                    attempt { record(ready, request) }
                 }
                 override fun onConfigureFailed(failed: CameraCaptureSession) =
                     end(IllegalStateException("Unavailable: the camera refused the recording"))

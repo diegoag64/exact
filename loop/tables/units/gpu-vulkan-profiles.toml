@@ -4,11 +4,17 @@ run_profile() {
   local profile=$1 late
   shift
   local cargo_args=(--manifest-path gpu/Cargo.toml -p exact-gpu-vulkan --features corpus --lib)
-  # A profile without sized robust index fetch cannot draw the indirect fixture, which says so
-  # by failing.
+  # A test whose feature the profile withholds says so by failing: the indirect fixtures need
+  # sized robust index fetch, a mesh pipeline Vulkan 1.2 as well, and a heap image indexing.
   local skip=()
   case "$profile" in
-    vulkan11|render_pass1|robustness2) skip=(--skip indirect_arguments_match_the_equivalent_direct_draw);;
+    vulkan11|render_pass1|robustness2) skip=(--skip indirect_arguments_match_the_equivalent_direct_draw --skip counted_draws_stop_at_the_count_and_at_the_maximum);;
+  esac
+  case "$profile" in
+    vulkan11|extensions11|render_pass1|robustness2) skip+=(--skip a_mesh_draw_matches_the_portable_draw);;
+  esac
+  case "$profile" in
+    vulkan11|render_pass1) skip+=(--skip a_texture_heap_reads_each_view_at_its_index --skip block_copies_place_every_block);;
   esac
   for late in "$@"; do
     (
@@ -43,4 +49,4 @@ platform = "linux"
 paths = ["gpu/vulkan", "gpu/device", "gpu/manifest", "gpu/bake", "gpu/wgpu", "gpu/painter", "gpu/measurements", "gpu/ring/fixture", "gpu/web/fixture"]
 requires = ["vulkaninfo --summary | grep -q 'deviceType *= PHYSICAL_DEVICE_TYPE_CPU'", "vulkaninfo --summary | grep -q VK_LAYER_KHRONOS_validation", '''"${EXACT_SPIRV_VAL:-spirv-val}" --version | grep -q '^SPIRV-Tools v2025[.]1 '''']
 
-reason = "Validate the unrestricted profile and the Vulkan 1.1.128 profile with immediate and delayed completion, and once each the extension entry points, the core render-pass constructor, the first-generation constructor and sized bindings without robustBufferAccess2, on the software driver. Each run includes the generated device frames on every stated device model. The indirect fixture is left out of the three profiles without sized robust index fetch, where it reports that it did not run. One test thread, because the Khronos layer keeps every instance and device of a process in one map that its entry points read without a lock: a second thread creating or destroying a validated device faults a call on the first (`ffi::layer_fault`)."
+reason = "Validate the unrestricted profile and the Vulkan 1.1.128 profile with immediate and delayed completion, and once each the extension entry points, the core render-pass constructor, the first-generation constructor and sized bindings without robustBufferAccess2, on the software driver. Each run includes the generated device frames on every stated device model. A test is left out of each profile that withholds the feature it draws with, where it reports that it did not run. One test thread, because the Khronos layer keeps every instance and device of a process in one map that its entry points read without a lock: a second thread creating or destroying a validated device faults a call on the first (`ffi::layer_fault`)."

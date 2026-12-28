@@ -210,6 +210,54 @@ describe("@exact/clipboard web session", () => {
     expect(await htmlUsesClipboardItem(clipboardModule)).toBe(true);
   });
 
+  test("writes prepare and finish in press order, even after a refusal", async () => {
+    for (const htmlFirst of [true, false]) {
+      for (const refuse of [false, true]) {
+        const fake = makeClipboard();
+        const session = createClipboardSession(fake);
+        const [first, last] = htmlFirst ? ["HTML", "text"] : ["text", "HTML"];
+        const events = [];
+        const { promise, resolve } = Promise.withResolvers();
+        const write = async (kind) => {
+          events.push(kind);
+          if (kind === first) {
+            await promise;
+            if (refuse) throw new DOMException("refused", "NotAllowedError");
+          }
+          events.push("done");
+        };
+        fake.clipboard.write = () => write("HTML");
+        fake.clipboard.writeText = () => write("text");
+        const input = (kind) => ({
+          toString() {
+            events.push(`prepare ${kind}`);
+            return "x";
+          },
+        });
+        const copy = (kind) => kind === "HTML"
+          ? session.writeHtml(input(kind), GRANTED)
+          : session.writeText(input(kind), GRANTED);
+        const calls = [copy(first), copy(last)];
+        expect(events).toEqual([`prepare ${first}`, first]);
+        resolve();
+        const replies = await Promise.allSettled(calls);
+        expect(replies.map((r) => r.status)).toEqual([refuse ? "rejected" : "fulfilled", "fulfilled"]);
+        expect(events.slice(-3)).toEqual([`prepare ${last}`, last, "done"]);
+      }
+    }
+  });
+
+  test("destroy cancels a queued copy before it reaches the browser", async () => {
+    const fake = makeClipboard();
+    const session = createClipboardSession(fake);
+    const first = session.writeText("first", GRANTED);
+    const queued = session.writeHtml("late", GRANTED);
+    session.destroy();
+    await first;
+    await expect(queued).rejects.toMatchObject({ code: "SESSION_DESTROYED" });
+    expect(fake.touches).toEqual(["writeText"]);
+  });
+
   test("HTML carries the same plain text as the Apple clipboard", async () => {
     const fake = makeClipboard();
     const session = createClipboardSession(fake);
@@ -326,6 +374,20 @@ describe("@exact/clipboard web implementation", () => {
     expect(fake.touches).toEqual(["writeText", "readText", "write", "write"]);
   });
 
+  test("a queued copy checks that the page is still in front", async () => {
+    const fake = makeClipboard();
+    let visible = true;
+    const impl = implementation({ grants: "clipboard.write", foreground: () => visible }, {
+      navigator: { clipboard: fake.clipboard }, ClipboardItem: fake.ClipboardItem,
+    });
+    const first = impl.writeText({ text: "first" });
+    const queued = impl.writeHtml({ html: "late" });
+    visible = false;
+    expect(await first).toBeNull();
+    expect(await queued).toEqual({ error: "FOREGROUND_REQUIRED" });
+    expect(fake.touches).toEqual(["writeText"]);
+  });
+
   test("a browser's refusal answers a string code, never its numeric legacy code", async () => {
     const refusing = (name) => {
       const refuse = async () => {
@@ -337,7 +399,7 @@ describe("@exact/clipboard web implementation", () => {
     };
     expect(new DOMException("", "NotAllowedError").code).toBe(0);
     const denied = refusing("NotAllowedError");
-    expect(await denied.readText()).toEqual({ error: "PERMISSION_DENIED" });
+    expect(await denied.readText()).toEqual({ error: "PermissionDenied" });
     expect(await denied.writeText({ text: "x" })).toEqual({ error: "PERMISSION_DENIED" });
     expect(await denied.writeHtml({ html: "<b>x</b>" })).toEqual({ error: "PERMISSION_DENIED" });
     expect(await refusing("DataError").readText()).toEqual({ error: "UNAVAILABLE" });

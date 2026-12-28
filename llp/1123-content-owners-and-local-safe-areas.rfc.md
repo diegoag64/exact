@@ -336,8 +336,14 @@ and the resulting insets from the controller. A compression request
 does not predict the side or size of the bar.
 
 On iOS a final direct row with `role="toolbar"` and literal
-`toolbarPlacement="bottom"` supplies the page’s toolbar items. A plain
-empty view between or beside actions denotes flexible space. Use
+`toolbarPlacement="bottom"` supplies the page’s toolbar items, even with
+`navigationBar="none"`. On a keyed screen or one shown by an `outlet`,
+the iOS check warns at the row when another direct element always follows
+it. A `let` or `with style` adds no box. Even a closed dialog counts as a
+child, so put dialogs above the toolbar. A row with `display="none"` or
+`appearance="none"` needs no warning.
+
+A plain empty view between or beside actions denotes flexible space. Use
 `view flex=1` to keep that spacing in the authored layout. Preserve
 the row when any visible child cannot project or there is neither an
 action nor a search field. A search field in the row takes its place

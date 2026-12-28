@@ -36,11 +36,12 @@ pub(super) fn try_answer_cold_block_intrinsic(
     let tree = ctx.tree;
     let info = tree.node_info(node);
     let s = info.style;
+    let bounded = s.has_intrinsic_bounds(0) && !inp.ignore_inline_bounds;
     if s.display != Display::Block
         || s.writing != Writing::default()
         || s.block.is_some()
         || s.uses_ratio()
-        || s.has_intrinsic_bounds(0)
+        || bounded && inp.max_content_only && s.enough_for_bounds() != LayoutUnit::MAX
         || s.size[0].is_intrinsic_keyword() && !s.fits_content()
         || info.has_text
         || info.has_leaf
@@ -81,6 +82,11 @@ pub(super) fn try_answer_cold_block_intrinsic(
         env: sp.env,
         ..Default::default()
     };
+    let enough = if bounded {
+        s.enough_for_bounds()
+    } else {
+        enough
+    };
     let allow_leaf = cold.has_builtin_leaf();
     let mut intrinsics = MinMaxSizes::default();
     let mut visited = 0u32;
@@ -101,7 +107,9 @@ pub(super) fn try_answer_cold_block_intrinsic(
             || cs.writing != Writing::default()
             || cs.part == Some(BoxPart::RenderedLegend)
             || cs.display == Display::Table
-            || cs.uses_intrinsic_keyword(0) && (cinfo.children.is_empty() || !cs.fits_content())
+            || cs.has_intrinsic_bounds(0) && cinfo.children.is_empty()
+            || cs.size[0].is_intrinsic_keyword()
+                && (cinfo.children.is_empty() || !cs.fits_content())
             || cs.leaf_sizing.is_replaced() && !cs.has_given_sizes()
             || cinfo.has_text
             || cinfo.deps.nan_lengths != 0
@@ -161,16 +169,25 @@ pub(super) fn try_answer_cold_block_intrinsic(
             if cinfo.has_leaf {
                 return None;
             }
+            let bounded = cs.has_intrinsic_bounds(0);
             // At `max-content` its minimum is that width too.
-            let widest = cs.size[0] == LengthValue::Keyword(SizeKeyword::MaxContent);
-            let enough = if widest { LayoutUnit::MAX } else { enough };
-            let widest = widest || inp.max_content_only;
+            let widest = if bounded {
+                cs.enough_for_bounds() == LayoutUnit::MAX
+            } else {
+                cs.size[0] == LengthValue::Keyword(SizeKeyword::MaxContent)
+            };
+            let enough = match widest {
+                true => LayoutUnit::MAX,
+                false if bounded => LayoutUnit::MIN,
+                false => enough,
+            };
+            let widest = widest || inp.max_content_only && !bounded;
             let child_inp = IntrinsicInput {
                 percent_basis: child_ask_sp
                     .normalize_for(cinfo.deps, cinfo.hints)
                     .percent_basis,
                 max_content_only: widest,
-                ..child_ask_sp.intrinsic_input(cinfo.epoch)
+                ..child_ask_sp.intrinsic_input(cinfo.epoch, inp.height_known.inside(s, calc))
             };
             let mut find = |cold: &mut ColdContext<'_>| match cs.display {
                 Display::Block => try_answer_cold_block_intrinsic(
@@ -200,10 +217,16 @@ pub(super) fn try_answer_cold_block_intrinsic(
                     sizes => sizes,
                 }
             };
-            cm.inline_contribution(MinMaxSizes {
+            let content = MinMaxSizes {
                 min_content: v.min_content - cm.edges[0],
                 max_content: v.max_content - cm.edges[0],
-            })
+            };
+            if bounded {
+                cm.inline_contribution_for(cs, &child_max_sp, calc, content)
+                    .ok()?
+            } else {
+                cm.inline_contribution(content)
+            }
         };
         intrinsics.min_content = intrinsics
             .min_content

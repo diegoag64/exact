@@ -49,6 +49,7 @@ impl<const ARGUED: bool> Surface for Counter<ARGUED> {
     }
     fn input(&mut self, input: surface::Input<'_>, cx: &mut Cx) {
         match input {
+            surface::Input::Edit(edit) => cx.send(format!("{edit:?}")).unwrap(),
             surface::Input::Visibility(visible) => cx.send(visible.to_string()).unwrap(),
             surface::Input::Message("sizes") => cx
                 .publish(format!("{{\"sizes\":{:?}}}", self.sizes))
@@ -208,6 +209,28 @@ fn refused_commands_end_the_surface_at_recovery() {
 }
 
 #[test]
+fn commands_refused_by_a_lost_device_are_drawn_again() {
+    let refused = || {
+        ReplyBody::Refused(Refused {
+            command_index: 6,
+            reason: "device lost".into(),
+        })
+    };
+    let lost = || ReplyBody::DeviceLost { generation: 1 };
+    for replies in [[refused(), lost()], [lost(), refused()]] {
+        let mut host = Host::new();
+        for body in replies {
+            host.reply(body);
+        }
+        host.world.state(Event::Lose, WallTime(0)).unwrap();
+        host.world.state(Event::Recover, WallTime(0)).unwrap();
+        // The next refusal is the new device's own.
+        host.reply(refused());
+        host.world.state(Event::Recover, WallTime(0)).unwrap_err();
+    }
+}
+
+#[test]
 fn a_record_carries_the_least_privileged_post() {
     let mut host = Host::new();
     host.post("");
@@ -301,4 +324,60 @@ fn arguments_that_a_surface_refuses_end_it() {
     };
     let why = host.world.frame(clock, &mut host.frame).unwrap_err();
     assert_eq!(why.why.0, "no room");
+}
+
+#[cfg(feature = "device")]
+#[test]
+fn physical_keys_keep_their_code_and_direction() {
+    for down in [true, false] {
+        let key = exact_game_session::DeviceEvent::Key("ArrowUp".into(), down);
+        assert_eq!(
+            key.input(),
+            Some(surface::Input::Key(surface::Key {
+                code: "ArrowUp",
+                down
+            }))
+        );
+    }
+}
+
+#[cfg(feature = "edits")]
+#[test]
+fn a_busy_frame_keeps_edits_in_order_and_room_to_cancel() {
+    use surface::{Edit, MAX_MESSAGES, MAX_MESSAGE_BYTES};
+    let mut host = Host::new();
+    let link = host.link.clone();
+    let edits = [
+        Edit::Compose {
+            text: "e".into(),
+            marked: [0, 1],
+        },
+        Edit::Commit("é".into()),
+        Edit::Delete {
+            before: 1,
+            after: 0,
+            code_points: true,
+        },
+    ];
+    for edit in &edits {
+        assert!(link.edit(edit.clone()));
+    }
+    host.frame();
+    for edit in edits {
+        assert_eq!(link.take_message().unwrap(), format!("{edit:?}"));
+    }
+    host.frame();
+    assert_eq!(link.take_message(), None);
+    assert!(link.edit(Edit::Commit("x".repeat(MAX_MESSAGE_BYTES))));
+    assert!(!link.edit(Edit::Commit("y".into())));
+    link.take_edits();
+    for _ in 1..MAX_MESSAGES {
+        assert!(link.edit(Edit::Compose {
+            text: "a".into(),
+            marked: [0, 1]
+        }));
+    }
+    assert!(!link.edit(Edit::Commit("z".into())));
+    assert!(link.edit(Edit::Commit(String::new())));
+    assert_eq!(link.take_edits().len(), MAX_MESSAGES);
 }

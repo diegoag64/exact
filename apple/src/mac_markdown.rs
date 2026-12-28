@@ -38,24 +38,19 @@ pub unsafe extern "C" fn exact_mac_markdown(
         .collect();
     let json = if command.is_empty() {
         let selection = selections.first().copied();
-        #[cfg(any(exact_host_appkit, test))]
-        {
-            use std::fmt::Write;
-            let style = exact_markdown::style(source, selection);
-            let mut json = wire::styled(&style);
-            json.pop();
-            json.push_str(",\"content\":[");
-            for (i, p) in style.paragraphs.iter().enumerate() {
-                if i != 0 {
-                    json.push(',');
-                }
-                write!(json, "{}", p.content).unwrap();
+        use std::fmt::Write;
+        let style = exact_markdown::style(source, selection);
+        let mut json = wire::styled(&style);
+        json.pop();
+        json.push_str(",\"content\":[");
+        for (i, p) in style.paragraphs.iter().enumerate() {
+            if i != 0 {
+                json.push(',');
             }
-            json.push_str("]}");
-            json
+            write!(json, "{}", p.content).unwrap();
         }
-        #[cfg(not(any(exact_host_appkit, test)))]
-        wire::style(source, selection)
+        json.push_str("]}");
+        json
     } else if command == "selection" {
         wire::selection_ranges(source, &selections)
     } else {

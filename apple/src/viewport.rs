@@ -244,7 +244,7 @@ macro_rules! view_geometry_entries {
             raw: *mut c_void,
             cursor: *mut usize,
             out: *mut $crate::ContentOwnerId,
-        ) -> u8 {
+        ) -> u16 {
             let s = &mut *raw.cast::<$session>();
             let Ok(loaded) = s.engine() else {
                 return 0;
@@ -260,10 +260,10 @@ macro_rules! view_geometry_entries {
             exact_session_update_view_geometry(
                 revision: u64, id: $crate::ContentOwnerId,
                 regions: *const $crate::LayoutRegions, guide: *const SafeAreaInsets,
-                bar: *const SafeAreaInsets, arrangement: u8
+                bar: *const SafeAreaInsets, placement: u16
             ) => update_view_geometry(
                 revision, id, regions.as_ref().copied().unwrap_or_default(),
-                guide.as_ref().copied(), bar.as_ref().copied(), arrangement
+                guide.as_ref().copied(), bar.as_ref().copied(), placement
             )
         );
     };
@@ -427,9 +427,36 @@ pub type RouteStop = extern "C" fn(*mut c_void, u32, usize, *const core::ffi::c_
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub fn route_stops(plan: &exact_plan::Plan, context: *mut c_void, emit: RouteStop) {
+    let routes = plan.routes.iter().enumerate().map(|(route, row)| {
+        (
+            route as u32 + 1,
+            plan.sheet_stops(row).map(str::to_owned).collect(),
+        )
+    });
+    emit_stops(routes, context, emit);
+}
+
+#[cfg(all(
+    not(exact_core_no_std),
+    any(not(exact_core_product), exact_core_dynamic)
+))]
+#[doc(hidden)]
+pub fn page_stops(plan: &exact_plan::Plan, context: *mut c_void, emit: RouteStop) {
+    emit_stops(
+        exact_core_plan::native_tables::page_stops(plan),
+        context,
+        emit,
+    );
+}
+
+#[cfg(not(exact_core_no_std))]
+fn emit_stops(
+    stops: impl Iterator<Item = (u32, Vec<String>)>,
+    context: *mut c_void,
+    emit: RouteStop,
+) {
     use exact_schema::detents::{route_order, Detent};
-    for (route, row) in plan.routes.iter().enumerate() {
-        let words: Vec<_> = plan.sheet_stops(row).map(str::to_owned).collect();
+    for (key, words) in stops {
         for (index, stop) in route_order(&words) {
             let (unit, value) = match stop {
                 Detent::Medium => (c"medium", 0.),
@@ -438,7 +465,7 @@ pub fn route_stops(plan: &exact_plan::Plan, context: *mut c_void, emit: RouteSto
                 Detent::Points(v) => (c"pt", v),
                 Detent::Percent(v) => (c"pct", v / 100.),
             };
-            emit(context, route as u32 + 1, index, unit.as_ptr(), value);
+            emit(context, key, index, unit.as_ptr(), value);
         }
     }
 }
@@ -460,9 +487,19 @@ pub fn sheet_preferences(
     context: *mut c_void,
     size: SheetSize,
     options: SheetOptions,
+    place: extern "C" fn(*mut c_void, u32, i32),
 ) {
     for (route, form, width) in plan.sheet_sizes() {
         size(context, route.0 + 1, form, width.unwrap_or_default());
+    }
+    for row in &plan.route_sheet_placements {
+        let placement = match plan.str(row.placement) {
+            "leading" => 1,
+            "center" => 2,
+            "trailing" => 3,
+            _ => 0,
+        };
+        place(context, row.route.0 + 1, placement);
     }
     for row in &plan.route_sheet_options {
         let limit = plan.sheet_stop(&plan.routes[row.route.0 as usize], plan.str(row.undimmed));
@@ -606,6 +643,21 @@ macro_rules! viewport_entries {
         }
 
         /// # Safety
+        /// The session is exclusive. The callback accepts its context synchronously
+        /// and does not call back into the session.
+        #[cfg(all(any(not(exact_core_product), exact_core_dynamic), not(any(exact_core_no_std, exact_apple_canvas))))]
+        #[cfg_attr($export, export_name = concat!($prefix, "page_stops"))]
+        pub unsafe extern "C" fn exact_session_page_stops(
+            raw: *mut c_void,
+            context: *mut c_void,
+            emit: $crate::RouteStop,
+        ) {
+            if let Ok(e) = (*raw.cast::<$session>()).engine() {
+                $crate::page_stops(e.engine.plan(), context, emit);
+            }
+        }
+
+        /// # Safety
         /// The session is exclusive. The callbacks borrow the context and preferences
         /// for the duration of each call and cannot reenter the session.
         #[cfg(not(any(exact_core_no_std, exact_apple_canvas)))]
@@ -615,9 +667,10 @@ macro_rules! viewport_entries {
             context: *mut c_void,
             size: $crate::SheetSize,
             options: $crate::SheetOptions,
+            place: extern "C" fn(*mut c_void, u32, i32),
         ) {
             if let Ok(e) = (*raw.cast::<$session>()).engine() {
-                $crate::sheet_preferences(e.engine.plan(), context, size, options);
+                $crate::sheet_preferences(e.engine.plan(), context, size, options, place);
             }
         }
 

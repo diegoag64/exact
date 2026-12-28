@@ -727,3 +727,58 @@ test('a drag region of an installed app leaves its controls out', async () => {
     expect(await regions()).toEqual({...controls, player:'no-drag', title:'no-drag'});
   });
 });
+
+// The published rows are those of a narrow window. A row with a field stays in the document until
+// the whole patch is written, so a wide window marks its lists around rows that leave.
+test('a page starts when rows of its nested lists are not in the view', async () => {
+  const all = ['a', 'b', 'c'], full = ['xa', 'xb', 'xc', 'ya', 'yb', 'yc'];
+  const cases = {
+    first: [['x'], `["b", "c"]`, ['xb', 'xc']],
+    last: [['x'], `["a", "b"]`, ['xa', 'xb']],
+    every: [['x'], 'empty', []],
+    neighbors: [['x', 'y'], `["b"]`, ['xb', 'yb']],
+    group: [['x', 'y'], `(group == "x" ? empty : ["a", "b", "c"])`, ['ya', 'yb', 'yc']],
+    reversed: [['x', 'y'], `["c", "b"]`, ['xc', 'xb', 'yc', 'yb']],
+  };
+  const list = ([id, [groups, wide]]) => `      column testId="${id}":
+        for group in ${JSON.stringify(groups)} key=group:
+          for name in (wide ? ${wide} : ${JSON.stringify(all)}) key=name:
+            column:
+              input value=draft input=edit aria-label=\`\${group}\${name}\`
+`;
+  const source = `type Facts = { width: number }
+
+component App:
+  resource window = exactViewport() as shape Facts
+  derive wide = window.width > 600
+  state draft = ""
+  state empty: string[] = []
+  action edit(value: string):
+    draft = value
+  view:
+    column:
+${Object.entries(cases).map(list).join('')}      text (wide ? "wide" : "narrow") testId="shown"
+`;
+  await publications(source, {}, async (page, url) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.setDefaultTimeout(10000);
+    const shown = () => page.evaluate(ids => Object.fromEntries(ids.map(id =>
+      [id, [...document.querySelectorAll(`[data-testid=${id}] input`)].map(input => input.ariaLabel)])), Object.keys(cases));
+    const wide = Object.fromEntries(Object.entries(cases).map(([id, row]) => [id, row[2]]));
+    const narrow = Object.fromEntries(Object.entries(cases).map(([id, [groups]]) => [id, full.slice(0, groups.length * 3)]));
+    const resize = async (width, name) => {
+      await page.setViewportSize({width, height:800});
+      await page.getByTestId('shown').getByText(name, {exact:true}).waitFor();
+    };
+    await page.setViewportSize({width:1280, height:800});
+    await page.goto(url, {waitUntil:'commit'});
+    await page.getByTestId('shown').getByText('wide', {exact:true}).waitFor();
+    expect(await shown()).toEqual(wide);
+    await resize(400, 'narrow');
+    expect(await shown()).toEqual(narrow);
+    await resize(1280, 'wide');
+    expect(await shown()).toEqual(wide);
+    expect(errors).toEqual([]);
+  });
+}, 60000);

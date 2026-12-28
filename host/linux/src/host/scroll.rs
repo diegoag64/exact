@@ -222,3 +222,27 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         }
     }
 }
+
+/// Keep any motion since the worker's last report. The shifts are cumulative, so
+/// even a skipped frame contributes its correction exactly once.
+#[cfg(any(test, all(target_os = "linux", feature = "desktop")))]
+pub(crate) fn corrected_top(old: Option<f64>, next: Option<f64>, live: f64) -> Option<f64> {
+    let (old, next) = old.zip(next)?;
+    (next != old).then_some(live + (next - old))
+}
+
+#[test]
+fn presenter_applies_each_change_in_list_shift_once() {
+    let mut previous = None;
+    let mut apply = |shift, live| {
+        let old = previous.replace(shift);
+        corrected_top(old, previous, live).unwrap_or(live)
+    };
+    let mut top = apply(10., 100.);
+    assert_eq!(top, 100.);
+    top = apply(26., top + 7.);
+    assert_eq!(top, 123.);
+    top = apply(19., top);
+    assert_eq!(top, 116.);
+    assert_eq!(apply(19., top + 3.), 119.);
+}

@@ -2,10 +2,7 @@
 use super::*;
 use exact_macos::build::{self, BuildError};
 
-pub(in crate::ops) fn macos_build_refusal(
-    cwd: &Path,
-    failure: exact_macos::build::PresentationFailure,
-) -> Outcome {
+fn macos_build_refusal(cwd: &Path, failure: exact_macos::build::PresentationFailure) -> Outcome {
     let ctx = admit::AdmissionContext {
         plan: &failure.plan,
         map: &failure.map,
@@ -39,12 +36,31 @@ pub(in crate::ops) fn macos_build_refusal(
     out
 }
 
-fn build_refusal(request: &Request, release: bool, error: BuildError) -> Outcome {
+pub(in crate::ops) fn build_refusal(
+    request: &Request,
+    release: bool,
+    error: BuildError,
+) -> Outcome {
     let refuse = |id, error: BuildError, fix| {
         Outcome::refused(vec![Diagnostic::new(id, error.to_string()).fix(fix)])
     };
     match error {
-        e @ BuildError::ExternalSigning => {
+        e @ BuildError::GroupIdentity(_) => {
+            let fix = Fix::command(
+                "Sign with the App Group team's identity",
+                Applicability::PossiblyWrong,
+                [
+                    "exact",
+                    "build",
+                    "macos",
+                    "--release",
+                    "--sign-identity",
+                    "<identity>",
+                ],
+            );
+            refuse(ids::BUILD_SIGNING_UNAVAILABLE, e, fix)
+        }
+        e @ (BuildError::ExternalSigning | BuildError::GroupProfile(_)) => {
             let args = ["exact", "build", "macos", "--unsigned"]
                 .into_iter()
                 .chain(release.then_some("--release"));
@@ -177,6 +193,7 @@ pub(super) fn build_macos(
         "privacy_manifest": null,
         "symbol_archive": null,
         "dsym_archive": null,
+        "compiler_work": null,
         "dmg": null,
         "dmg_bytes": null,
         "hardened_runtime": sign_identity.is_some(),

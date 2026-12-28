@@ -107,6 +107,7 @@ class PackHost(unittest.TestCase):
             pack.stage_module_guide(root, tracked)
             guide = root / "examples/modules/AUTHORING.md"
             self.assertTrue(guide.is_file())
+            self.assertTrue((guide.parent / "packages/calls/README.md").is_file())
             for doc in (root / "examples").rglob("*.md"):
                 for ref in re.findall(r"\]\(((?:\.\./|schema/)[^)]+)\)", doc.read_text(encoding="utf-8")):
                     self.assertTrue((doc.parent / ref.split("#")[0]).exists(), (doc, ref))
@@ -178,18 +179,28 @@ class PackHost(unittest.TestCase):
                          "modules/packages/clipboard/swift/WriteHtml.swift",
                          "modules/packages/clipboard/swift/include/module.modulemap",
                          "modules/packages/contacts/swift/Contacts.swift",
+                         "modules/packages/photos/swift/ExactPhotos.swift",
+                         "modules/packages/photos/swift/Library.swift",
+                         "modules/packages/photos/swift/Module.swift",
+                         "modules/packages/photos/swift/PickerProvider.swift",
                          "modules/packages/device/swift/DeviceProvider.swift",
                          "modules/packages/device/swift/ExactDevice.swift",
                          "modules/packages/dictionary/swift/Dictionary.swift",
                          "modules/packages/in-app-browser/swift/Browser.swift",
+                         "modules/packages/language-model/swift/Model.swift",
+                         "modules/packages/language-model/swift/Availability.swift",
+                         "modules/packages/language-model/swift/Prompt.swift",
                          "modules/packages/local-auth/swift/ExactLocalAuth.swift",
                          "modules/packages/local-auth/swift/LocalAuthProvider.swift",
                          "modules/packages/local-network/swift/LocalNetwork.swift",
                          "modules/packages/location/swift/Location.swift",
                          "modules/packages/media/swift/RecordingProvider.swift",
                          "modules/packages/media/swift/RecordingLevel.swift",
+                         "modules/packages/media/swift/Viewfinder.swift",
                          "modules/packages/notifications/swift/PushOnly.swift",
                          "modules/packages/passkeys/swift/Passkeys.swift",
+                         "modules/packages/sign-in/swift/ExactSignIn.swift",
+                         "modules/packages/sign-in/swift/AppleProvider.swift",
                          "modules/packages/translation/swift/Prepare.swift",
                          "apple/image-pipeline/ExactAppFiles.swift"]:
                 self.assertEqual((core / name).read_bytes(), (pack.ROOT / name).read_bytes())
@@ -206,11 +217,13 @@ class PackHost(unittest.TestCase):
             (kit / "recipe").write_text("a" * 64)
             pack.stage_android(core, kit, "expected")
             self.assertEqual((core / "bin/android/contract").read_text(), "contract")
-            for name in ("android/hybrid/build.sh", "android/hybrid/delivery.sh", "android/hybrid/kotlin.sh",
+            for name in ("android/hybrid/build.sh", "android/hybrid/delivery.sh", "android/hybrid/kotlin.sh", "android/hybrid/host-sources.sh",
                          "android/hybrid/host-products.sh", "android/hybrid/plan-features.sh",
-                         "android/hybrid/play-input.sh", "android/hybrid/package-apk.sh",
+                         "android/hybrid/play-input.sh", "android/hybrid/package-apk.sh", "android/hybrid/icons.sh",
                          "android/hybrid/consumer_rules.py",
-                         "android/hybrid/rust-modules.sh", "android/hybrid/sounds.sh",
+                         "android/hybrid/provider-flags.sh",
+                         "android/hybrid/rust-modules.sh", "android/hybrid/abis.sh", "android/hybrid/rust-queries.sh",
+                         "android/hybrid/sounds.sh", "android/hybrid/widgets.sh", "android/hybrid/offline.sh",
                          "android/hybrid/compile/compile-only.txt",
                          "android/hybrid/compile/ExactProtocol.kt",
                          "android/hybrid/compile/ImageResultsStub.kt"):

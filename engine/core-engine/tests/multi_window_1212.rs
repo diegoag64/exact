@@ -353,6 +353,49 @@ fn adaptive_split_reprojects_columns_across_min_widths_and_foldable_without_visi
 }
 
 #[test]
+fn fullscreen_keeps_the_split_columns() {
+    check_presented_split("fullscreen", true);
+}
+
+#[test]
+fn inspector_keeps_the_split_columns() {
+    check_presented_split("inspector", true);
+}
+
+#[test]
+fn modal_keeps_the_split_columns_without_an_empty_detail() {
+    check_presented_split("modal", false);
+}
+
+fn check_presented_split(presentation: &str, empty: bool) {
+    let source = SPLIT_AND_WINDOW_APP.replace("modal Compose", &format!("{presentation} Compose"));
+    let source = if !empty {
+        source.replace(" empty=NoFolder", "")
+    } else {
+        source
+    };
+    let plan = contract::compile(&source).expect("compiles");
+    let mut engine = CoreEngine::new(plan, 1, host(1024.)).unwrap();
+    engine.open("/").unwrap();
+    let mut live = exact_scene::Snapshot::default();
+    apply_entries(&mut live, &take_and_ack(&mut engine));
+    let before = sorted_entries(&live);
+    let columns = engine.column_rects();
+    assert_eq!(before.len(), 1 + usize::from(empty));
+    assert_eq!(columns.len(), 2);
+    let node = find_node(&mut engine, "open-modal");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    apply_entries(&mut live, &take_and_ack(&mut engine));
+    assert_eq!(columns, engine.column_rects(), "{presentation}");
+    let after = sorted_entries(&live);
+    assert_eq!(after.len(), before.len() + 1, "{presentation}");
+    for entry in before {
+        assert!(after.contains(&entry));
+    }
+}
+
+#[test]
 fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_atomic() {
     let plan = contract::compile(SPLIT_AND_WINDOW_APP).expect("compiles");
     let app = ExactApp::new(Plan::decode(&plan.encode()).expect("decodes"));
@@ -385,6 +428,7 @@ fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_a
             url: "/folders/1/notes/2".into(),
             target_id: Some("exact:entity:note:/folders/1/notes/2".into()),
             reuse: true,
+            placement: Default::default(),
             issued_epoch: 0,
         }]
     );
@@ -406,6 +450,7 @@ fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_a
             url: "/folders/1/notes/2".into(),
             target_id: None,
             reuse: false,
+            placement: Default::default(),
             issued_epoch: 0,
         }]
     );
@@ -425,6 +470,19 @@ fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_a
     assert!(win_b.take_window_intents().is_empty());
 
     // Atomic `Event::DismissModal` removes a 2-level modal stack in ONE turn.
+    let before = sorted_entries(&live_a);
+    let check_columns = |live: &exact_scene::Snapshot| {
+        for entry in &before {
+            assert!(sorted_entries(live).contains(entry));
+            let expected = if entry.column == 0 { 240.0 } else { 784.0 };
+            assert_eq!(live.item(entry.node).unwrap().node.width, expected);
+        }
+    };
+    assert_eq!(before.len(), 2);
+    assert!(before
+        .iter()
+        .any(|entry| entry.column == 1 && entry.visit & exact_route::PLACEHOLDER_VISIT_BIT != 0));
+    check_columns(&live_a);
     let modal_btn = find_node(&mut win_a, "open-modal");
     assert_eq!(
         win_a.post(Event::Press { node: modal_btn }),
@@ -433,6 +491,7 @@ fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_a
     assert_eq!(win_a.run(), Verdict::Accepted);
     let rev_modal = take_and_ack(&mut win_a);
     apply_entries(&mut live_a, &rev_modal);
+    check_columns(&live_a);
     let modal_root = sorted_entries(&live_a)
         .iter()
         .find(|e| e.modal_group != 0)
@@ -446,7 +505,8 @@ fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_a
     assert_eq!(win_a.run(), Verdict::Accepted);
     let rev_deep = take_and_ack(&mut win_a);
     apply_entries(&mut live_a, &rev_deep);
-    assert_eq!(sorted_entries(&live_a).len(), 3);
+    assert_eq!(sorted_entries(&live_a).len(), 4);
+    check_columns(&live_a);
     assert_eq!(
         win_a.post(Event::DismissModal {
             modal_root_visit: modal_root
@@ -463,14 +523,8 @@ fn open_window_drains_once_non_auth_reset_spares_siblings_and_dismiss_modal_is_a
         .collect();
     assert_eq!(real_after.len(), 1);
     assert_eq!(real_after[0].modal_group, 0);
-    // Wide 1024px open split at depth 1 restores the active `empty=NoFolder` placeholder entry.
-    let placeholders: Vec<_> = after
-        .iter()
-        .filter(|e| e.visit & exact_route::PLACEHOLDER_VISIT_BIT != 0)
-        .collect();
-    assert_eq!(placeholders.len(), 1);
-    assert_eq!(placeholders[0].column, 1);
-    assert_ne!(placeholders[0].node, 0);
+    assert_eq!(after.len(), 2);
+    check_columns(&live_a);
 }
 
 #[test]
@@ -493,6 +547,10 @@ component Home
         text "Reuse"
       link href="/notes/42" window="auto" testId="lnk-auto"
         text "Auto"
+      link href="/notes/42" window="tab" testId="lnk-tab"
+        text "Tab"
+      link href="/notes/42" window="separate" testId="lnk-separate"
+        text "Separate"
       link href="/notes/42" window="new" testId="lnk-new"
         text "New"
       link href="https://example.com/docs" target="_blank" testId="lnk-blank"
@@ -527,6 +585,17 @@ component NotFound
             engine.take_window_intents()
         };
 
+    use exact_engine_api::WindowPlacement;
+    for (id, expected) in [
+        ("lnk-tab", WindowPlacement::Tab),
+        ("lnk-separate", WindowPlacement::Separate),
+        ("lnk-new", WindowPlacement::Automatic),
+    ] {
+        let intents = send_nav(&mut engine, &live, id, "/notes/42");
+        assert!(
+            matches!(intents.as_slice(), [WindowIntent::Open {placement, reuse:false, target_id:None, ..}] if *placement == expected)
+        );
+    }
     let reuse = send_nav(&mut engine, &live, "lnk-reuse", "/notes/42");
     assert_eq!(reuse.len(), 1);
     assert!(matches!(
@@ -996,5 +1065,305 @@ component App:
         )
         .unwrap(),
         Some(4)
+    );
+}
+
+const LIBRARY: &str = r#"
+routes nav:
+  home "/" Home
+  library "/library" Home
+  notfound Missing
+
+component App:
+  state selection = "" restore
+  state collapsed = false restore
+  state note: string? = none restore
+  state marks = [1, 2] restore
+  action first:
+    selection = "A"
+    collapsed = true
+    note = some("line\nend")
+    marks = [3]
+  action second:
+    selection = "B"
+  view:
+    main:
+      text(selection, testId="selection")
+      outlet
+
+component Home:
+  view:
+    text "Library"
+
+component Missing:
+  props:
+    url: string
+  view:
+    text url
+"#;
+
+#[test]
+fn unnamed_windows_restore_independent_values() {
+    use exact_plan::Value;
+    let plan = contract::compile(LIBRARY).unwrap();
+    let app = ExactApp::new(Plan::decode(&plan.encode()).unwrap());
+    let open = |id, url: &str| {
+        let mut window = CoreEngine::new(app.plan(), id, host(600.)).unwrap();
+        window.attach_app(app.clone(), false, || {});
+        window.open(url).unwrap();
+        window
+    };
+    let check = |window: &CoreEngine, selection: &str, collapsed, url: &str| {
+        assert_eq!(window.url(), url);
+        assert_eq!(
+            window.slot_by_name("selection"),
+            Some(&Value::str(selection))
+        );
+        assert_eq!(
+            window.slot_by_name("collapsed"),
+            Some(&Value::Bool(collapsed))
+        );
+    };
+    let mut a = open(1, "/library");
+    a.act_by_name("first", &[]).unwrap();
+    let saved_a = a.export_nav_snapshot().unwrap();
+    let mut b = open(2, "/library");
+    b.act_by_name("second", &[]).unwrap();
+    let saved_b = b.export_nav_snapshot().unwrap();
+    drop((a, b));
+    let mut b = open(3, "/");
+    b.restore_nav_snapshot(&saved_b).unwrap();
+    check(&b, "B", false, "/library");
+    let mut a = open(4, "/");
+    a.restore_nav_snapshot(&saved_a).unwrap();
+    check(&a, "A", true, "/library");
+    assert_eq!(
+        a.slot_by_name("marks"),
+        Some(&Value::list(vec![Value::Number(3.)]))
+    );
+    assert_eq!(
+        a.slot_by_name("note"),
+        Some(&Value::some(Value::str("line\nend")))
+    );
+    take_and_ack(&mut a);
+    let node = find_node(&mut a, "selection");
+    assert!(
+        matches!(a.sync(Question::Text{node}).unwrap(),Answered::Texts(values) if values.join("")=="A")
+    );
+
+    let mut fresh = open(5, "/");
+    check(&fresh, "", false, "/");
+    let mut corrupted = saved_a.clone();
+    let at = corrupted.windows(3).position(|w| w == b"[3]").unwrap();
+    corrupted[at + 1] = b'x';
+    assert!(fresh.restore_nav_snapshot(&corrupted).is_err());
+    let mut schema = saved_a.clone();
+    let at = schema.iter().position(|b| *b == b'\n').unwrap();
+    schema[at - 1] ^= 1;
+    assert!(fresh.restore_nav_snapshot(&schema).is_err());
+    assert!(fresh
+        .restore_nav_snapshot(&saved_a[..saved_a.len() - 1])
+        .is_err());
+    let mut oversized = saved_a.clone();
+    let at = oversized.iter().position(|b| *b == 0).unwrap();
+    oversized.splice(at..at, std::iter::repeat_n(b' ', 16384));
+    assert!(fresh.restore_nav_snapshot(&oversized).is_err());
+    check(&fresh, "", false, "/");
+    let legacy = saved_a.splitn(2, |b| *b == 0).nth(1).unwrap();
+    fresh.restore_nav_snapshot(legacy).unwrap();
+    check(&fresh, "", false, "/library");
+    let mut explicit = open(6, "/library");
+    assert!(explicit
+        .restore_window_at_launch(&saved_a, Some("/library"))
+        .is_err());
+    check(&explicit, "", false, "/library");
+    let slot = plan.restoration_state[0].slot;
+    fresh.settle_root_state(vec![(slot, Value::str(&"é".repeat(8192)))]);
+    assert!(fresh.export_nav_snapshot().is_none());
+    app.broadcast_fence(6, "/".into());
+    assert!(a.export_nav_snapshot().is_none());
+    assert!(a.restore_nav_snapshot(&saved_a).is_err());
+    check(&a, "", false, "/");
+    assert!(open(7, "/").restore_nav_snapshot(&saved_b).is_err());
+}
+
+#[test]
+fn restore_requires_a_root_value_and_one_storage_policy() {
+    let plan = contract::compile(LIBRARY).unwrap();
+    let path = std::path::Path::new("app.contract");
+    for target in ["macos", "ios", "web", "android", "linux"] {
+        contract::check_plan_target(&plan, target, None, path).unwrap();
+    }
+    let errors = contract::check_plan_target(&plan, "windows", None, path).unwrap_err();
+    assert!(
+        errors[0].message.contains("`restore`") && errors[0].message.contains("ordinary `state`")
+    );
+    let child = LIBRARY.replace(
+        "component Home:",
+        "component Home:\n  state local = 0 restore",
+    );
+    assert_eq!(
+        contract::compile(&child).err().unwrap().id,
+        "type-persist-child"
+    );
+    for declaration in [
+        "false persist restore",
+        "false restore persist",
+        "[[1]] restore",
+        "false persist window",
+    ] {
+        let source = format!(
+            "component App:\n  state value = {declaration}\n  view:\n    text \"Library\"\n"
+        );
+        let err = contract::compile(&source).err().unwrap();
+        assert!(err.message.contains("restore"), "{err:?}");
+    }
+}
+
+#[test]
+fn returning_accounts_use_the_partition_that_keeps_settings() {
+    let source = LIBRARY.replace(
+        "component App:",
+        r#"type Account = { state: string, subject: string, error: string }
+component App:
+  resource account = exactAccount() as shape Account else empty()"#,
+    );
+    let plan = contract::compile(&source).unwrap();
+    let open = |key: &str, url: &str| {
+        let mut engine = CoreEngine::new_with_accounts(&plan, 1, host(600.)).unwrap();
+        engine.open_kept_for_account(url, key, &[]).unwrap();
+        assert!(engine.account_seal().is_some());
+        engine
+    };
+    let snapshot = |key| {
+        let mut engine = open(key, "/library");
+        engine.act_by_name("first", &[]).unwrap();
+        engine.export_nav_snapshot().unwrap()
+    };
+    let saved = snapshot("one");
+    let mut other = open("two", "/");
+    assert!(other.restore_nav_snapshot(&saved).is_err());
+    assert_eq!(other.url(), "/");
+    assert_eq!(
+        other.slot_by_name("selection"),
+        Some(&exact_plan::Value::str(""))
+    );
+    let mut same = open("one", "/");
+    same.restore_nav_snapshot(&saved).unwrap();
+    assert_eq!(same.url(), "/library");
+    assert_eq!(
+        same.slot_by_name("selection"),
+        Some(&exact_plan::Value::str("A"))
+    );
+    let unscoped = snapshot("");
+    NavSnapshot::decode(&unscoped).expect("no partition at launch, save only visits");
+    let mut returning = open("", "/");
+    returning.restore_nav_snapshot(&unscoped).unwrap();
+    assert_eq!(returning.url(), "/library");
+    assert_eq!(
+        returning.slot_by_name("selection"),
+        Some(&exact_plan::Value::str(""))
+    );
+}
+
+#[test]
+fn reset_uses_the_initial_values_even_before_registration() {
+    let app = ExactApp::new(contract::compile(LIBRARY).unwrap());
+    let mut window = CoreEngine::new(app.plan(), 1, host(600.)).unwrap();
+    window.open("/library").unwrap();
+    window.act_by_name("first", &[]).unwrap();
+    window.attach_app(app.clone(), true, || {});
+    app.broadcast_fence(2, "/".into());
+    assert!(window.sync_auth_fence());
+    assert_eq!(
+        window.slot_by_name("selection"),
+        Some(&exact_plan::Value::str(""))
+    );
+
+    let mut local = CoreEngine::new(app.plan(), 3, host(600.)).unwrap();
+    local.open("/library").unwrap();
+    local.act_by_name("first", &[]).unwrap();
+    assert_eq!(local.reset("/"), Verdict::Accepted);
+    assert_eq!(
+        local.slot_by_name("selection"),
+        Some(&exact_plan::Value::str(""))
+    );
+}
+
+#[test]
+fn the_launch_destination_is_independent_of_the_first_page() {
+    let source = LIBRARY.replace(
+        "home \"/\" Home",
+        "home \"/home\" Home\n  redirect \"/\" -> home",
+    );
+    let plan = contract::compile(&source).unwrap();
+    let open = |url| {
+        let mut engine = CoreEngine::new(&plan, 1, host(600.)).unwrap();
+        engine.open(url).unwrap();
+        engine
+    };
+    let mut old = open("/library");
+    old.act_by_name("first", &[]).unwrap();
+    let saved = old.export_nav_snapshot().unwrap();
+    let legacy = saved.splitn(2, |b| *b == 0).nth(1).unwrap();
+    for record in [&saved[..], legacy] {
+        let mut returning = open("/");
+        assert_eq!(returning.url(), "/home");
+        let mut explicit = open("/");
+        assert!(explicit
+            .restore_window_at_launch(record, Some("/"))
+            .is_err());
+        assert_eq!(explicit.url(), "/home");
+        returning.restore_window_at_launch(record, None).unwrap();
+        assert_eq!(returning.url(), "/library");
+        let selection = if record == legacy { "" } else { "A" };
+        assert_eq!(
+            returning.slot_by_name("selection"),
+            Some(&exact_plan::Value::str(selection))
+        );
+    }
+}
+
+#[test]
+fn a_window_without_routes_validates_every_value_before_the_turn() {
+    use exact_plan::Value;
+    let plan = contract::compile(
+        r#"component App:
+  state level: enum<"a", "b"> = "a" restore
+  state marks: number[2] = [1] restore
+  action edit:
+    level = "b"
+    marks = [2]
+  view:
+    text level
+"#,
+    )
+    .unwrap();
+    let mut old = CoreEngine::new(&plan, 1, host(600.)).unwrap();
+    old.open("/").unwrap();
+    old.act_by_name("edit", &[]).unwrap();
+    let saved = String::from_utf8(old.export_nav_snapshot().unwrap()).unwrap();
+    let mut new = CoreEngine::new(&plan, 2, host(600.)).unwrap();
+    new.open("/").unwrap();
+    let turn = new.next_turn_index();
+    for corrupt in [
+        saved.replace("\"b\"", "\"z\""),
+        saved.replace("[2]", "[1,2,3]"),
+        saved.replace("[2]", "[\"NaN\"]"),
+        saved.replace("[2]", "[\"Infinity\"]"),
+    ] {
+        assert!(
+            new.restore_nav_snapshot(corrupt.as_bytes()).is_err(),
+            "{corrupt}"
+        );
+        assert_eq!(new.refusal(turn), None, "{corrupt}");
+        assert_eq!(new.next_turn_index(), turn);
+        assert_eq!(new.slot_by_name("level"), Some(&Value::str("a")));
+    }
+    new.restore_nav_snapshot(saved.as_bytes()).unwrap();
+    assert_eq!(new.slot_by_name("level"), Some(&Value::str("b")));
+    assert_eq!(
+        new.slot_by_name("marks"),
+        Some(&Value::list(vec![Value::Number(2.)]))
     );
 }

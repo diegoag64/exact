@@ -410,7 +410,7 @@ fn a_step_held_by_both_products_is_refused_in_each() {
 
 #[cfg(target_os = "macos")]
 /// Round the stripped executable up to a 16 KiB page.
-const HELLO_BYTES: u64 = 1_032_192;
+const HELLO_BYTES: u64 = 950_272;
 
 #[cfg(target_os = "macos")]
 #[test]

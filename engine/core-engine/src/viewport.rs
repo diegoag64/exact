@@ -959,6 +959,18 @@ pub(super) fn measure_points<const SELECT: u32>(
     let base = measure_style();
     let plain = measure_paragraph(base);
     Rc::new(move |r: &TextRequest<'_>| {
+        #[cfg(exact_host_appkit)]
+        if let Some((kind, size)) = r.control {
+            use exact_core::layout_seam::LayoutKind;
+            use exact_schema::text::ControlSample;
+            let sample = match kind {
+                LayoutKind::Button => ControlSample::Button,
+                LayoutKind::Field => ControlSample::Field,
+                LayoutKind::Select => ControlSample::Select,
+                _ => return [0.; 3],
+            };
+            return platform.control_metrics(sample, size);
+        }
         #[cfg(not(exact_core_product))]
         if r.slider {
             return [0., platform.slider_height(), 0.];
@@ -1268,7 +1280,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     sides: &mut Sides,
     host: &exact_core::scene_names::HostRow,
     clips: bool,
-    drags: bool,
+    scroll_events: u32,
     extended: Option<exact_core::layout_seam::Extended>,
     item: &exact_scene::Node,
     style: Option<&exact_core::style_ir::ComputedStyle>,
@@ -1338,7 +1350,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     let publish = |sides: &mut Sides, width, height| {
         if dismissal != 0
             || report_axis != 0
-            || drags
+            || scroll_events != 0
             || overscroll_y != 0
             || width > 0.
             || height > 0.
@@ -1346,7 +1358,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
             let row = ScrollExtent::new(node, width, height, dismissal, report_axis);
             #[cfg(exact_native)]
             let row = ScrollExtent {
-                drag_start: drags.into(),
+                scroll_events,
                 overscroll_y: overscroll_y.into(),
                 ..row
             };

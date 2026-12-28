@@ -26,6 +26,7 @@ private func macRightToLeft(_ symbol: NSImage) -> NSImage {
   let hadImage = cell.image != nil
   if id != nil || hadImage { view.invalidateDisplay() }
   guard let id, let node = snapshot.node(id) else {
+    _ = macReplacingSymbol(view, cell, nil, nil, 0, 0, nil)
     _ = macButtonSpinner(view, "")
     cell.image = nil
     cell.imagePosition = .noImage
@@ -48,12 +49,23 @@ private func macRightToLeft(_ symbol: NSImage) -> NSImage {
   }
   let spinner = macButtonSpinner(view, source)
   defer { placeMacButtonSpinner(view) }
-  cell.image =
+  var resolved: String?
+  let image =
     source.isEmpty
     ? nil
     : spinner ?? macTemplateIcon(source, points, tint: tint)
-      ?? symbolNamed(source) { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
-      .withSymbolConfiguration(config).map { view.isRtl ? macRightToLeft($0) : $0 }
+      ?? symbolNamed(source) { candidate in
+        resolved = candidate
+        return macSymbol(candidate, symbolValue(style), nil)?
+          .withSymbolConfiguration(config)
+      }
+  cell.image = image.map { view.isRtl && resolved != nil ? macRightToLeft($0) : $0 }
+  // The room of the glyph depends on the image position and the bezel, which are set below.
+  defer {
+    _ = macReplacingSymbol(
+      view, cell, image, (style?.symbol_rendering ?? 0) & 4 != 0 ? resolved : nil, id,
+      node.generation, nil, value: symbolValue(style))
+  }
   if cell.image == nil {
     cell.imagePosition = .noImage
   } else if cell.title.isEmpty {
@@ -212,6 +224,7 @@ final class MacWindowImages {
   }
 }
 
+@inline(__always) private func symbolValue<T>(_ style: T?) -> UInt32 { 0 }
 @inline(__always) private func symbolPaint<T>(_ style: T?, _ tint: NSColor?) -> NSImage
   .SymbolConfiguration?
 { nil }

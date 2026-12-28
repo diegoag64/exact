@@ -102,12 +102,16 @@ impl WindowConfig {
 
     /// Check the dimensions and minimum bounds (`P13`).
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_at("host.macos.window")
+    }
+
+    fn validate_at(&self, path: &str) -> Result<(), String> {
         for (name, value) in self.dimensions() {
             reject_if!(!value.is_finite() || value <= 0.0 =>
-                "host.macos.window.{name} must be finite and positive, got {value}; fix app.json");
+                "{path}.{name} must be finite and positive, got {value}; fix app.json");
         }
         reject_if!(self.min_width > self.width || self.min_height > self.height =>
-            "host.macos.window minWidth/minHeight ({}x{}) cannot exceed width/height ({}x{}); fix app.json",
+            "{path} minWidth/minHeight ({}x{}) cannot exceed width/height ({}x{}); fix app.json",
             self.min_width, self.min_height, self.width, self.height);
         Ok(())
     }
@@ -134,8 +138,12 @@ pub struct MacosAppConfig {
     pub lang: String,
     pub start_url: String,
     pub window: WindowConfig,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub named_windows: std::collections::BTreeMap<String, WindowConfig>,
     #[serde(default)]
     pub accessory: bool,
+    #[serde(default)]
+    pub automatic_activation: bool,
     #[serde(default)]
     pub store: bool,
     /// Bundle the stdio helper for a store that serves local MCP sessions.
@@ -149,9 +157,9 @@ pub struct MacosAppConfig {
     /// Include buttons and form controls in the Tab order and let Tab leave text areas.
     #[serde(default)]
     pub keyboard_navigation: bool,
-    /// Draw the page with the canonical renderer (LLP 1172.023.007).
+    /// Draw the page with the uniform renderer (LLP 1172.023.007).
     #[serde(default)]
-    pub canonical: bool,
+    pub uniform: bool,
     /// Prepare one unused local document view after first presentation.
     #[serde(default)]
     pub prewarm_reader: bool,
@@ -174,6 +182,8 @@ pub struct MacosAppConfig {
     pub workspace: Option<WorkspaceConfig>,
     #[serde(default)]
     pub document: Option<DocumentConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) viewers: BTreeMap<String, document::Viewer>,
     /// Suppress heuristic OTP AutoFill popup stalls on macOS fields unless an app opts out.
     pub explicit_otp_autofill: bool,
     /// Custom URL schemes declared via `protocol_handlers` in `app.json` (`CFBundleURLTypes`).
@@ -214,32 +224,66 @@ impl MacosAppConfig {
     /// Load and validate macOS app configuration from `app_dir/app.json`, falling back to
     /// deterministic defaults derived from the directory name when `app.json` is absent.
     pub fn load(app_dir: &Path) -> Result<Self, String> {
+        Self::load_mapped(app_dir, None).map_err(|r| r.message)
+    }
+
+    fn load_mapped(
+        app_dir: &Path,
+        map: Option<&contract::SourceMap>,
+    ) -> Result<Self, MacosAdmissionRefusal> {
         let fallback_slug = app_dir
             .file_name()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
             .unwrap_or("exact-app");
+        if let Some((manifest, _)) = map.and_then(|m| m.admitted_manifest()) {
+            return Self::from_value(&manifest.json, fallback_slug);
+        }
         let manifest_path = app_dir.join("app.json");
         if !manifest_path.is_file() {
             return Ok(Self::defaults_for(fallback_slug));
         }
-        let text = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
-        Self::parse_json(&text, fallback_slug)
+        let text = std::fs::read_to_string(&manifest_path).map_err(|e| {
+            admit::keyed(
+                "host.macos.manifest",
+                format!("read {}: {e}", manifest_path.display()),
+            )
+        })?;
+        Self::parse_manifest(&text, fallback_slug)
     }
 
     /// Parse `app.json` contents with deterministic defaults for omitted fields.
     pub fn parse_json(text: &str, fallback_slug: &str) -> Result<Self, String> {
-        let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|e| format!("parse app.json: {e}"))?;
+        Self::parse_manifest(text, fallback_slug).map_err(|r| r.message)
+    }
+
+    fn parse_manifest(text: &str, fallback_slug: &str) -> Result<Self, MacosAdmissionRefusal> {
+        let value = serde_json::from_str(text)
+            .map_err(|e| admit::keyed("host.macos.manifest", format!("parse app.json: {e}")))?;
+        Self::from_value(&value, fallback_slug)
+    }
+
+    fn from_value(
+        value: &serde_json::Value,
+        fallback_slug: &str,
+    ) -> Result<Self, MacosAdmissionRefusal> {
+        let mut config = Self::settings(value, fallback_slug)
+            .map_err(|e| admit::keyed("host.macos.manifest", e))?;
+        config
+            .read_viewers(value)
+            .map_err(|e| admit::keyed("file_handlers", e))?;
+        Ok(config)
+    }
+
+    fn settings(value: &serde_json::Value, fallback_slug: &str) -> Result<Self, String> {
         let mut config = Self::defaults_for(fallback_slug);
         config.rust_package = value["rust"]["module"]["package"]
             .as_str()
             .map(str::to_owned);
-        let tips = contract::TooltipSettings::from_manifest(&value)
+        let tips = contract::TooltipSettings::from_manifest(value)
             .map_err(|why| format!("Check web_tooltips in app.json. {why}"))?;
         config.tooltip_delays = [tips.hover_delay_ms, tips.focus_delay_ms];
-        config.canonical = value["renderer"] == "canonical";
+        config.uniform = value["renderer"] == "uniform";
         let app = &value["app"];
         let macos = &value["host"]["macos"];
         let field = |key: &str| app.get(key).unwrap_or_else(|| &value[key]);
@@ -275,15 +319,16 @@ impl MacosAppConfig {
         let names = |value: &serde_json::Value, key: &str| {
             Vec::<String>::deserialize(value).map_err(|e| format!("invalid {key}: {e}"))
         };
-        if let Some(launch) = value.get("launch") {
-            config.launch = names(launch, "launch")?;
+        for launch in [value, macos].into_iter().filter_map(|v| v.get("launch")) {
+            config.launch.extend(names(launch, "launch")?);
         }
         if let Some(policy) = macos.get("activationPolicy") {
             let policy = policy.as_str();
-            reject_if!(!matches!(policy, Some("regular" | "accessory")) =>
-                "host.macos.activationPolicy must be regular or accessory");
-            config.accessory = policy == Some("accessory");
-            reject_if!(config.accessory && launches_documents(&value) =>
+            reject_if!(!matches!(policy, Some("regular" | "accessory" | "automatic")) =>
+                "host.macos.activationPolicy must be regular, accessory or automatic");
+            config.automatic_activation = policy == Some("automatic");
+            config.accessory = config.automatic_activation || policy == Some("accessory");
+            reject_if!(!config.automatic_activation && config.accessory && launches_documents(value) =>
                 "manifest-accessory-documents: accessory apps cannot use navigate-new");
         }
         for (path, flag) in [
@@ -308,7 +353,7 @@ impl MacosAppConfig {
             config.transport_security = TransportSecurity::deserialize(exceptions)
                 .map_err(|e| format!("invalid host.macos.appTransportSecurity: {e}"))?;
         }
-        config.info_keys = info_keys(&value, Target::Macos)?;
+        config.info_keys = info_keys(value, Target::Macos)?;
         if let Some(store) = macos.get("storeSources") {
             config.store_sources = names(store, "host.macos.storeSources")?;
             reject_if!(config.store_sources.is_empty() =>
@@ -331,6 +376,39 @@ impl MacosAppConfig {
             w.height = size("height", w.height);
             w.min_width = size("minWidth", w.min_width);
             w.min_height = size("minHeight", w.min_height);
+            if let Some(named) = win.get("named") {
+                for (name, entry) in named
+                    .as_object()
+                    .ok_or("host.macos.window.named must map window names to dimensions")?
+                {
+                    let path = format!("host.macos.window.named.{name}");
+                    reject_if!(name == "main" =>
+                        "{path} cannot size the main window. For its dimensions use host.macos.window.");
+                    reject_if!(!exact_core_plan::native_tables::appkit_window_name(name) || name.chars().any(char::is_control) =>
+                        "{path} needs a valid named link target");
+                    let mut sizes = *w;
+                    for (key, value) in entry
+                        .as_object()
+                        .ok_or_else(|| format!("{path} must be an object of window dimensions"))?
+                    {
+                        let field = match key.as_str() {
+                            "width" => &mut sizes.width,
+                            "height" => &mut sizes.height,
+                            "minWidth" => &mut sizes.min_width,
+                            "minHeight" => &mut sizes.min_height,
+                            _ => {
+                                return Err(format!(
+                                "unknown {path}.{key}, use width, height, minWidth or minHeight"
+                            ))
+                            }
+                        };
+                        *field = value
+                            .as_f64()
+                            .ok_or_else(|| format!("{path}.{key} must be a positive number"))?;
+                    }
+                    config.named_windows.insert(name.clone(), sizes);
+                }
+            }
             w.background = win.get("background").map(window_background).transpose()?;
         }
         config.validate()?;
@@ -348,7 +426,9 @@ impl MacosAppConfig {
             lang: "en".to_owned(),
             start_url: "/".to_owned(),
             window: DEFAULT_WINDOW,
+            named_windows: Default::default(),
             accessory: false,
+            automatic_activation: false,
             store: false,
             mcp_relay: false,
             rust_package: None,
@@ -360,8 +440,9 @@ impl MacosAppConfig {
             tooltip_delays: [None; 2],
             workspace: None,
             document: None,
+            viewers: BTreeMap::new(),
             worker_engine: default_worker_engine(),
-            canonical: false,
+            uniform: false,
             keyboard_navigation: false,
             prewarm_reader: false,
             explicit_otp_autofill: true,
@@ -409,6 +490,9 @@ impl MacosAppConfig {
         if let Some(document) = &self.document {
             document.validate()?;
         }
+        for (name, sizes) in &self.named_windows {
+            sizes.validate_at(&format!("host.macos.window.named.{name}"))?;
+        }
         self.window.validate()
     }
 }
@@ -442,6 +526,8 @@ pub struct MacosProduct {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entitlements_path: Option<PathBuf>,
     pub dsym_archive: Option<PathBuf>,
+    /// Where the build compiled, which `--out` does not choose.
+    pub compiler_work: PathBuf,
     pub executable_bytes: u64,
     pub bundle_bytes: u64,
     pub plan_digest: String,

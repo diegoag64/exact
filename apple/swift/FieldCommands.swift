@@ -7,7 +7,7 @@ extension SessionView {
   @inline(__always) private func replaceTextCommand<T>(_ batch: T) -> Bool { false }
   @inline(__always) private func openURLCommand<T>(_ batch: T) {}
   @inline(__always) private func showPicker<T>(_: T) {}
-  @inline(__always) private func selectRange<T>(_: T) {}
+  @inline(__always) private func selectRange<T, U>(_: T, _: U) {}
   @inline(__always) private func commitRange<T>(_: T) {}
   @inline(__always) private func revealElement<T>(_ batch: T) {}
   @inline(__always) private func followReveal<T>(_ batch: T) -> Bool { false }
@@ -47,6 +47,7 @@ extension SessionView {
     var sharing = shareCommands(self)
     var explicit = false
     var start = commands.startIndex
+    let unsettled = unsettledFields(self)
     for index in commands.indices {
       let (kind, argument) = commands[index]
       guard session == owner else { return true }
@@ -60,10 +61,12 @@ extension SessionView {
       case 16...47, 56, 101, Float.leastNormalMagnitude.bitPattern...:
         if !followReveal(batch) { revealElement(batch) }
       case 65: explicit = replaceTextCommand(batch) || explicit
-      case 73: selectRange(batch)
+      case 73: selectRange(batch, unsettled)
       case 48...52, 54, 55, 57, 58, 61...64, 67...72, 80, 81, 90...97, 100, 102: continue
       case 59: openURLCommand(batch)
-      case 104: showPicker(argument)
+      case 106: flashIndicators(self, argument)
+      case 107, 108: continue
+      case 109: showPicker(batch)
       case 98: commitRange(batch)
       case 84, 85: floatVideo(kind == 84 ? argument : nil)
       case 89, 103: documentCommand(kind, argument)
@@ -78,7 +81,11 @@ extension SessionView {
   }
 }
 
+@inline(__always) private func unsettledFields(_: some UIView) -> Set<UInt32> { [] }
+
 @inline(__always) private func applySurfaceCommand(_: some UIView, _: UInt32, _: UInt32) {}
+
+@inline(__always) private func flashIndicators<T>(_: T, _: UInt32) {}
 
 private struct NoShareCommands {
   @inline(__always) func apply(_: SessionView, _: UInt32, _: UInt32) {}

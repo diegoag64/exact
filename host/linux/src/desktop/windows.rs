@@ -285,6 +285,7 @@ fn request(
         target_id,
         reuse,
         issued_epoch,
+        ..
     } = intent
     else {
         live[&source].close();

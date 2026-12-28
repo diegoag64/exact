@@ -470,6 +470,7 @@ pub(super) fn split(
     }
     let blur = declares.contains_key("routeBlur");
     let login = crate::admission::auth::declared(plan);
+    let fades = plan.facts.route_options.page_fade;
     let fields = a.context_fields(&declares, &context);
     let mut out = if plan.facts.route_options.client_shell {
         "function regionLibrary(regionModule,$c){".to_owned()
@@ -502,7 +503,8 @@ pub(super) fn split(
                 // A guarded visit can outlive a session change even without a field.
                 // Capture clears the old wait before the entry listener installs the new one.
                 let retry = include_str!("blur-retry.js");
-                let retry = crate::routes::select_template(retry, "field-retry", blur);
+                let retry = crate::routes::select_template(retry, "page-fade", fades);
+                let retry = crate::routes::select_template(&retry, "field-retry", blur);
                 // The start of a guarded shell attaches these listeners after its question.
                 let asked = guards && plan.facts.route_options.client_shell;
                 let retry = crate::routes::select_template(&retry, "asked", asked);
@@ -510,18 +512,19 @@ pub(super) fn split(
                 out.push_str(&crate::routes::select_template(&retry, "guards", guards));
             } else {
                 // `turn.reads` belongs to one wait (LLP 1172.007.001 D3).
-                out.push_str(concat!(
+                let turn = concat!(
                     "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
                     "if(routeTop()[0]!==o[0])regionVisit++;",
                     "if(!p){/*split-reads{*/if(turn.reads?.visit!==regionVisit)turn.reads?.drop();/*}split-reads*/regionSeen();return v;}",
                     "const to=turn.error.to,t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
                     "/*split-reads{*/const reads=turn.reads;reads.visit=t;/*}split-reads*/",
                     "p.then(()=>{if(t!==regionVisit||tr===true&&u!==location.href)return;",
-                    "traversing=tr;try{if(turn(...a)!=='Accepted')return}finally{traversing=false}",
-                    "if(tr===true)routeRestore()},e=>regionFailed(e,to,tr,()=>t===regionVisit&&u===location.href))/*split-reads{*/.finally(reads.drop)/*}split-reads*/;",
+                    "/*page-fade{*/routeSlide(()=>{/*}else{*//*}page-fade*/traversing=tr;try{if(turn(...a)!=='Accepted')return}finally{traversing=false}",
+                    "if(tr===true)routeRestore()/*page-fade{*/},!!tr)/*}else{*//*}page-fade*/},e=>regionFailed(e,to,tr,()=>t===regionVisit&&u===location.href))/*split-reads{*/.finally(reads.drop)/*}split-reads*/;",
                     "return 'Deferred'}",
                     "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
-                ));
+                );
+                out.push_str(&crate::routes::select_template(turn, "page-fade", fades));
             }
             out.push_str(concat!(
                 "const regionArms=new Map();",

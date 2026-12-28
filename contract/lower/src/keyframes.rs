@@ -55,7 +55,10 @@ pub(crate) fn computed_string<'a>(
     e: &'a Expr,
     fns: &impl Fn(&str) -> Option<(&'a FnDecl, &'a Expr)>,
 ) -> Option<String> {
-    if !matches!(e, Expr::Template(..) | Expr::Call(..) | Expr::Binary(..)) {
+    if !matches!(
+        e,
+        Expr::Template(..) | Expr::Call(..) | Expr::Binary(..) | Expr::Ternary(..)
+    ) {
         return None;
     }
     match fold::<true>(e, fns, &mut Vec::new(), 0, &mut Budget::new())? {

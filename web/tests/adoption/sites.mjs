@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {tool} from '../../../tools/browser/paths.mjs';
+import {webPublisher} from '../support/browser.mjs';
 import {documentFor} from '../routes-publication.mjs';
 import {routeScripts} from '../support/route-scripts.mjs';
 
@@ -35,7 +35,7 @@ export const kinds = {plain, routed, split: request, deferred, resource};
 
 export function publications(shapes, referencePublisher) {
   const work = mkdtempSync(join(tmpdir(), 'web-adoption-'));
-  const publisher = referencePublisher ?? tool(resolve(import.meta.dir, '../../..'), 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
+  const publisher = referencePublisher ?? webPublisher();
   const dirs = new Map();
   try {
     const members = readFileSync(join(import.meta.dir,'../fixtures/covered-request.contract'),'utf8');

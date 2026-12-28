@@ -91,13 +91,11 @@ extension CAShapeLayer {
     set { setValue(newValue, forKey: "exactOutlineLength") }
   }
 
-  /// Measures an outline and cuts the dashes of a shape along it. Returns
-  /// false for one with too many dashes, which stays hidden.
-  @discardableResult
-  func dash(_ s: VectorShape, along outline: CGPath) -> Bool {
+  /// Measures an outline and cuts the dashes of a shape along it.
+  func dash(_ s: VectorShape, along outline: CGPath) {
     guard s.live else {
-      (lineDashPattern, isHidden) = (nil, false)
-      return true
+      lineDashPattern = nil
+      return
     }
     lineWidth = s.width * dashScale
     let length = outline.length
@@ -106,20 +104,25 @@ extension CAShapeLayer {
     // The margin keeps rounding from starting the next dash at the very end of the outline.
     let share = length > 0 ? s.pathLength.map { length * 1.00001 / $0 } : nil
     dashUnit = dashScale * (share ?? 1)
-    return setDashes(s)
+    setDashes(s)
   }
 
-  /// Cuts the dashes of a shape along the outline that the layer has.
-  @discardableResult
-  func setDashes(_ s: VectorShape) -> Bool {
+  /// Cuts the dashes of a shape along the outline that the layer has. A stroke
+  /// of too many is solid, and the log says so once.
+  func setDashes(_ s: VectorShape) {
     // A stroke whose dashes have no length is solid (SVG 2 §13.5.4).
     let solid = s.dashes.isEmpty || s.pathLength != nil && outlineLength == 0
     let periods = solid ? 0 : (s.pathLength ?? outlineLength) / s.dashes.reduce(0, +)
-    let drawn = periods * CGFloat(s.dashes.count) <= maxComputedDashes
-    isHidden = !drawn
+    let count = periods * CGFloat(s.dashes.count)
+    let cut = count <= maxComputedDashes
+    if !cut, value(forKey: "exactDashesReported") == nil {
+      setValue(true, forKey: "exactDashesReported")
+      NSLog(
+        "Exact: an SVG stroke is drawn solid: its %.0f dashes and gaps are more than 1000. Use a longer stroke-dasharray.",
+        count)
+    }
     lineDashPattern =
-      solid || !drawn ? nil : s.dashes.map { NSNumber(value: Double($0 * dashUnit)) }
+      solid || !cut ? nil : s.dashes.map { NSNumber(value: Double($0 * dashUnit)) }
     lineDashPhase = s.phase(s.dashOffset) * dashUnit
-    return drawn
   }
 }

@@ -29,7 +29,7 @@ internal class TextRun(buf: ByteBuffer) {
             it.fontWeight = weight
             it.fontFamily = family
             it.letterSpacing = node.letterSpacing
-            it.textFlags = (numeric and 1) or (if (italic) 2 else 0) or (decoration and 3 shl 2)
+            it.textFlags = (numeric and 1) or (if (italic) 2 else 0) or (decoration and node.lineInks.plain shl 2)
             if (TEXT_LANGUAGE) it.language = node.language
         },
         ink,
@@ -38,7 +38,7 @@ internal class TextRun(buf: ByteBuffer) {
     /** The paint of a text that has no other run, and so no span for the line through it. */
     fun paintAlone(node: SceneNode, measurer: TextMeasurer, ink: Int): LabelPaint {
         val style = paint(node, measurer, ink)
-        if (TEXT_DECORATION || decoration and 2 == 0) return style
+        if (TEXT_DECORATION || decoration and node.lineInks.plain and 2 == 0) return style
         return LabelPaint(0).apply {
             set(style)
             isStrikeThruText = true
@@ -80,7 +80,7 @@ internal fun SceneNode.atomPaint(measurer: TextMeasurer, ink: Int): LabelPaint? 
 
 /** Several runs, and lines with the height of their fonts, draw where StaticLayout puts them. */
 internal fun CanvasPrimitives.textLeading(node: SceneNode, layout: StaticLayout): Float =
-    if (layout.text is Spanned && (node.atoms != null || lineOf(node.lineHeight) == 0f)) 0f
+    if (layout.text.styled && (node.atoms != null || lineOf(node.lineHeight) == 0f)) 0f
     else leading(node, layout.paint as LabelPaint)
 
 /** Lay out a text of several styles from [content], which takes the ink and the width in pixels. */

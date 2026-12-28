@@ -26,7 +26,7 @@ pub(crate) fn rows(name: &str) -> &'static [StyleId] {
         "border-right" => &[BorderWidthRight, BorderStyleRight, BorderColorRight],
         "border-bottom" => &[BorderWidthBottom, BorderStyleBottom, BorderColorBottom],
         "border-left" => &[BorderWidthLeft, BorderStyleLeft, BorderColorLeft],
-        "text-decoration" => &[TextDecorationLine],
+        "text-decoration" => &[TextDecorationLine, TextDecorationColor],
         // @ref LLP 1093 §1
         "columns" => &[ColumnWidth, ColumnCount],
         "column-rule" => &[ColumnRuleWidth, ColumnRuleStyle, ColumnRuleColor],
@@ -123,7 +123,7 @@ pub(crate) fn component(value: &Expr, name: &str, index: usize) -> Result<Expr, 
         }),
         Expr::Str(text, span) => {
             if name == "text-decoration" {
-                Ok(Expr::Str(decoration(text, *span)?, *span))
+                Ok(Expr::Str(decoration(text, *span)?[index].clone(), *span))
             } else {
                 Ok(border(name, text, *span)?[index % 3].clone())
             }
@@ -591,7 +591,8 @@ fn text_box(name: &str, text: &str, span: Span) -> Result<[String; 2], LowerErro
     ])
 }
 
-fn decoration(text: &str, span: Span) -> Result<String, LowerError> {
+/// The line and the colour of a `text-decoration`, in either order. Without a colour, CSS resets it.
+fn decoration(text: &str, span: Span) -> Result<[String; 2], LowerError> {
     let tokens = words(text);
     if tokens.is_empty() {
         return err(
@@ -603,22 +604,65 @@ fn decoration(text: &str, span: Span) -> Result<String, LowerError> {
     let mut none = false;
     let mut underline = false;
     let mut strike = false;
+    let mut ink = None;
     for word in tokens {
         match word.to_ascii_lowercase().as_str() {
             "none" if !none && !underline && !strike => none = true,
             "underline" if !underline && !none => underline = true,
             "line-through" if !strike && !none => strike = true,
-            "solid" | "currentcolor" | "auto" => {},
+            "solid" | "auto" => {},
             "underline-line-through" => return err("lower-css-shorthand", "`underline-line-through` is spelled `underline line-through`, CSS's two keywords", span),
-            _ => return err("lower-css-shorthand", format!("CSS text-decoration component `{word}` is not implemented; native text painters support underline and line-through with solid currentcolor at the platform's default thickness{}", crate::edits::role_hint(word, false).map(|e| format!("; {}", e.clause())).unwrap_or_default()), span),
+            lower if ink.is_none() && names_ink(lower) => ink = Some(word.to_string()),
+            _ => return err("lower-css-shorthand", format!("CSS text-decoration component `{word}` is not implemented; it takes `underline` and `line-through`, drawn solid at the platform's default thickness, and one colour{}", crate::edits::role_hint(word, false).map(|e| format!("; {}", e.clause())).unwrap_or_default()), span),
         }
     }
-    match (underline, strike) {
-        (true, true) => Ok("underline line-through".into()),
-        (true, false) => Ok("underline".into()),
-        (false, true) => Ok("line-through".into()),
-        _ => Ok("none".into()),
+    let line = match (underline, strike) {
+        (true, true) => "underline line-through",
+        (true, false) => "underline",
+        (false, true) => "line-through",
+        _ => "none",
+    };
+    Ok([line.into(), ink.unwrap_or_else(|| "currentcolor".into())])
+}
+
+/// Whether a word can only be a colour. A word that is neither a line nor a style of a line may
+/// name a token, and the colour's own check names one that does not exist.
+fn names_ink(word: &str) -> bool {
+    const REFUSED: [&str; 9] = [
+        "none",
+        "underline",
+        "line-through",
+        "overline",
+        "blink",
+        "double",
+        "dotted",
+        "dashed",
+        "wavy",
+    ];
+    !REFUSED.contains(&word)
+        && word != "from-font"
+        && (word.starts_with("-exact-")
+            || !word.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+}
+
+/// Whether a value of `text-decoration` names a colour, in any of its branches.
+pub(crate) fn decoration_inks(value: &Expr) -> bool {
+    match style_input(value) {
+        Expr::Str(text, span) => {
+            decoration(text, *span).is_ok_and(|[_, ink]| !ink.eq_ignore_ascii_case("currentcolor"))
+        }
+        Expr::Ternary(_, yes, no, _) => decoration_inks(yes) || decoration_inks(no),
+        Expr::Match { some, none, .. } => decoration_inks(some) || decoration_inks(none),
+        Expr::Let { body, .. } => decoration_inks(body),
+        _ => false,
     }
+}
+
+/// Whether an attribute gives the lines of a text a colour of their own. `text-decoration` without
+/// one resets the colour, which needs a row only over another colour.
+pub(crate) fn colours_lines(a: &Attr) -> bool {
+    crate::anatomy::rows_of(a).contains(&StyleId::TextDecorationColor)
+        && (a.name.ends_with("text-decoration-color") || decoration_inks(&a.value))
 }
 
 impl Lowerer<'_> {
@@ -680,7 +724,17 @@ impl Lowerer<'_> {
                 return Ok(());
             }
         }
+        let plain_line = a.name == "text-decoration" && !decoration_inks(&a.value);
         for (index, row) in rows(&a.name).iter().copied().enumerate() {
+            // A colour that no earlier declaration sets needs no reset.
+            if plain_line
+                && row == StyleId::TextDecorationColor
+                && !bindings
+                    .iter()
+                    .any(|b| b.kind == BindingKind::Style && b.id == row as u16)
+            {
+                continue;
+            }
             let value = component(&a.value, &a.name, index)?;
             let component = Attr {
                 name: a.name.clone(),
@@ -1007,6 +1061,7 @@ pub fn style_values(name: &str, value: &Expr) -> Result<Vec<(StyleId, Expr)>, Lo
         Some(tags::AttrTarget::Shorthand) => super::shorthands::rows(name)
             .iter()
             .enumerate()
+            .filter(|(_, &row)| row != StyleId::TextDecorationColor || decoration_inks(value))
             .map(|(i, row)| Ok((*row, super::shorthands::component(value, name, i)?)))
             .collect(),
         _ => Ok(Vec::new()),

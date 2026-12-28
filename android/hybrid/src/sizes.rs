@@ -62,7 +62,7 @@ impl Session {
                 value: String::new(),
             };
             let posted = ShownInputs::post_shown(
-                &mut self.engine,
+                crate::core_engine::core(&mut self.engine),
                 self.shown_identity,
                 revision,
                 target.generation,

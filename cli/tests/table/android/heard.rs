@@ -57,7 +57,7 @@ fn the_web_and_android_hear_a_pinch_and_the_other_hosts_name_it() {
 }
 
 #[test]
-fn the_web_and_android_hear_a_snap_change_and_the_other_hosts_name_it() {
+fn a_snap_change_names_the_settled_element_on_supported_hosts() {
     let check = |host: &str, container: &str| {
         let source = format!(
             r#"component App:
@@ -86,11 +86,12 @@ fn the_web_and_android_hear_a_snap_change_and_the_other_hosts_name_it() {
         )
         .0
     };
-    for host in ["web", "android"] {
+    for host in ["web", "android", "ios", "macos"] {
         let out = check(host, "scroll");
         assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
     }
-    for host in ["ios", "macos", "linux"] {
+    {
+        let host = "linux";
         let out = check(host, "scroll");
         let hint = finding(&out, "handlers.event.scrollsnapchange")
             .unwrap_or_else(|| panic!("{host}: {:?}", out.findings))
@@ -98,7 +99,7 @@ fn the_web_and_android_hear_a_snap_change_and_the_other_hosts_name_it() {
             .as_deref()
             .unwrap();
         assert!(
-            hint.contains("`scrollend`") && hint.contains("web and Android"),
+            hint.contains("`scrollend`") && hint.contains("iOS") && hint.contains("macOS"),
             "{hint}"
         );
     }
@@ -166,7 +167,49 @@ component App:
 }
 
 #[test]
-fn only_android_wraps_an_input() {
+fn only_android_answers_what_an_element_asks_of_the_window() {
+    let app = |inside: &str| {
+        format!(
+            r#"type Page = {{ platform: string }}
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      text "4111"{inside}
+"#
+        )
+    };
+    for (request, name) in [
+        ("screencapture=\"none\"", "`screencapture`"),
+        ("screenbrightness=1", "`screenbrightness`"),
+    ] {
+        let everywhere = app(&format!(" {request}"));
+        let android = app(&format!(
+            "\n      if page.platform == \"android\":\n        column {request}"
+        ));
+        for host in ["web", "android", "ios", "macos", "linux", "windows"] {
+            let check = |source: &str| {
+                let app = include_bytes!("../../../../apps/hello/app.json");
+                let files: &[(&str, &[u8])] =
+                    &[("app.contract", source.as_bytes()), ("app.json", app)];
+                run(&format!("exact check {host}"), files).0
+            };
+            let report = check(&everywhere);
+            let refused = host != "android";
+            assert_eq!(report.exit_code, i32::from(refused), "{host} {report:?}");
+            let named = report.findings.iter().any(|d| {
+                d.message.contains(name)
+                    && d.message.contains(r#"`if page.platform == "android":`"#)
+            });
+            assert_eq!(named, refused, "{host} {report:?}");
+            let report = check(&android);
+            assert_eq!(report.exit_code, 0, "{host} {report:?}");
+        }
+    }
+}
+
+#[test]
+fn apple_and_android_wrap_an_input() {
     let app = br#"component App:
   state address = ""
   state applied = ""
@@ -190,7 +233,7 @@ fn only_android_wraps_an_input() {
         );
         assert_eq!(
             report.exit_code,
-            i32::from(host != "android"),
+            i32::from(!matches!(host, "android" | "ios" | "macos")),
             "{host} {report:?}"
         );
         let named = report.findings.iter().any(|d| {
@@ -198,7 +241,11 @@ fn only_android_wraps_an_input() {
             (message.contains("exact-text-axis") || message.contains("textaxis"))
                 && message.contains("overflow-wrap=\"break-word\"")
         });
-        assert_eq!(named, host != "android", "{host} {report:?}");
+        assert_eq!(
+            named,
+            !matches!(host, "android" | "ios" | "macos"),
+            "{host} {report:?}"
+        );
     }
 }
 
@@ -223,9 +270,10 @@ fn scroll_drag_listeners_match_each_native_host() {
         )
         .0
     };
-    for host in ["android", "ios"] {
+    for host in ["android", "ios", "macos"] {
         for source in [
             &list,
+            &list.replace(" scrolldragend=drag", ""),
             &app("scroll"),
             &list.replace(" scrolldragstart=drag", ""),
         ] {
@@ -233,8 +281,6 @@ fn scroll_drag_listeners_match_each_native_host() {
             assert!(report.findings.is_empty(), "{host}: {:?}", report.findings);
         }
     }
-    let mac = check("macos", &list.replace(" scrolldragend=drag", ""));
-    assert!(mac.findings.is_empty(), "{:?}", mac.findings);
     let column = check("android", &app("column"));
     for event in ["scrolldragstart", "scrolldragend"] {
         assert!(
@@ -247,16 +293,13 @@ fn scroll_drag_listeners_match_each_native_host() {
         "handlers.event.scrolldragstart",
         "handlers.event.scrolldragend",
     );
-    assert!(finding(&check("macos", &list), start).is_none());
-    for (host, keys) in [("macos", &[end][..]), ("linux", &[start, end])] {
-        let out = check(host, &list);
-        for key in keys {
-            let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
-            assert!(
-                hint.contains("`scrollend`") && hint.contains("Android"),
-                "{hint}"
-            );
-        }
+    let out = check("linux", &list);
+    for key in [start, end] {
+        let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
+        assert!(
+            hint.contains("`scrollend`") && hint.contains("Android"),
+            "{hint}"
+        );
     }
     let web = check("web", &list);
     let text = format!("{:?}", web.findings);
@@ -290,7 +333,7 @@ fn linux_check_accepts_a_stopped_key_and_no_stopped_press() {
     }
 }
 
-/// Android records with the options and cannot silence the sound. iOS records without them.
+/// Both phones accept the camera options. Only iOS can silence the microphone.
 #[test]
 fn each_host_refuses_the_video_calls_and_options_that_it_lacks() {
     let clip = include_str!("../../../../modules/packages/media/tests/clip/app.contract");
@@ -303,12 +346,7 @@ fn each_host_refuses_the_video_calls_and_options_that_it_lacks() {
         crate::clipboard::refuses(&format!("exact check {host}"), config, entry, found);
     };
     check("android", clip, &[]);
-    let options = ["facingMode", "frameRate", "height", "maxDuration", "width"].map(|option| {
-        format!("Remove `{option}` from `startVideoRecording` on `ios`: it works on Android")
-    });
-    let options: Vec<_> = options.iter().map(|text| [text.as_str()]).collect();
-    let options: Vec<_> = options.iter().map(|text| &text[..]).collect();
-    check("ios", clip, &options);
+    check("ios", clip, &[]);
     let (before, after) = clip.split_once("facingMode").unwrap();
     let plain = format!("{before}{}", &after[after.find(')').unwrap()..]);
     for host in ["android", "ios"] {

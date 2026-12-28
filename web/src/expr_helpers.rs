@@ -214,7 +214,7 @@ helpers! {
     LocalNumber => include_str!("local-number.js"),
     Bytes => include_str!("file-size.js"),
     FileSize => concat!(
-        "const $fileSize=n=>$bytes(n,(x,i)=>Intl.NumberFormat('en-US').format(x)+' '+",
+        "const $fileSize=n=>$bytes(n,(x,i)=>$decimal(x)+' '+",
         "(i?' KMGTP'[i]+'B':Math.abs(x)===1?'byte':'bytes'));",
     ),
     // A fraction takes the first form of its unit, a whole number that of its plural category.
@@ -226,14 +226,14 @@ helpers! {
     Elapsed => include_str!("duration.js"),
     Duration => concat!(
         "const $duration=(ms,style,units)=>$elapsed(ms,units,(parts,minus)=>(minus?'-':'')+parts.map(([n,i])=>",
-        "Intl.NumberFormat('en-US').format(n)+' '+(style==='long'?['hour','minute','second'][i]+(n===1?'':'s'):",
+        "$decimal(n)+' '+(style==='long'?['hour','minute','second'][i]+(n===1?'':'s'):",
         "['hr','min','sec'][i])).join(style==='long'?', ':' '));",
     ),
     LocalDuration => include_str!("local-duration.js"),
     Relative => include_str!("relative-time.js"),
     RelativeTime => concat!(
         "const $relativeTime=(ms,unit)=>$relative(ms,unit,(n,i,name,past)=>{if(!n)return 'now';",
-        "const text=Intl.NumberFormat('en-US').format(n)+' '+(n===1?name.slice(0,-1):name);",
+        "const text=$decimal(n)+' '+(n===1?name.slice(0,-1):name);",
         "return past?text+' ago':'in '+text});",
     ),
     LocalRelativeTime => concat!(
@@ -414,10 +414,10 @@ impl Helpers {
             LocalDate | LocalRange => self.with(Date).with(Fill),
             LocalTime => self.with(Fill),
             LocalDay => self.with(LocalTime),
-            FileSize => self.with(Bytes),
-            Duration => self.with(Elapsed),
+            FileSize => self.with(Bytes).with(Decimal),
+            Duration => self.with(Elapsed).with(Decimal),
             LocalDuration => self.with(Elapsed).with(LocalForm),
-            RelativeTime => self.with(Relative),
+            RelativeTime => self.with(Relative).with(Decimal),
             LocalRelativeTime => self.with(Relative).with(LocalForm),
             LocalForm => self.with(LocalNumber),
             LocalFileSize => self.with(Bytes).with(LocalForm),

@@ -52,13 +52,17 @@ impl Options {
     }
 }
 
-pub fn run_product(commands: bool) -> Result<(), String> {
-    let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
-    run_presenter(
+/// `MOTION` is for a collection whose boxes move.
+pub fn run_product<const MOTION: bool>(commands: bool) -> Result<(), String> {
+    let provider = match MOTION {
+        true => api::MotionWindow::Origin.presenter(true),
+        false => api::Provider::origin(commands && cfg!(feature = "commands")),
+    };
+    run_presenter::<MOTION>(
         provider,
         commands,
         |bytes| decode(bytes, provider),
-        #[cfg(any(feature = "script", feature = "notifications"))]
+        #[cfg(any(feature = "script", feature = "providers"))]
         |_| None,
     )
 }
@@ -73,26 +77,23 @@ pub fn run_script_product<S: crate::worker::Requests + Default>() -> Result<(), 
         true => admitted(api::origin::decode_sending(bytes)?, provider),
         false => decode(bytes, provider),
     };
-    run_presenter(provider, true, read, script::connect::<S>)
+    run_presenter::<false>(provider, true, read, script::connect::<S>)
 }
 
-fn run_presenter(
+fn run_presenter<const MOTION: bool>(
     provider: api::Provider,
     commands: bool,
     read: impl Fn(&[u8]) -> Result<Opened, String> + Sync,
-    #[cfg(any(feature = "script", feature = "notifications"))] connect: impl FnOnce(
+    #[cfg(any(feature = "script", feature = "providers"))] connect: impl FnOnce(
         &mut api::App,
     ) -> Option<
         script::Connect,
     >,
 ) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<MOTION>(provider)? else {
         return Ok(());
     };
-    #[cfg_attr(
-        not(any(feature = "script", feature = "notifications")),
-        allow(unused_mut)
-    )]
+    #[cfg_attr(not(any(feature = "script", feature = "providers")), allow(unused_mut))]
     let (mut app, plan) = bundle.decode(read)?;
     // `package_for` leaves a package with a client to this check.
     if std::env::args_os()
@@ -116,14 +117,17 @@ fn run_presenter(
     }
     options.entry = entry;
     options.hint_delays = app.hint_delays;
+    if MOTION {
+        options.motion = Some(motion::install);
+    }
     #[cfg(feature = "surfaces")]
     {
         options.surfaces = surface::App::new(&app);
     }
-    #[cfg(any(feature = "script", feature = "notifications"))]
+    #[cfg(any(feature = "script", feature = "providers"))]
     let calls = connect(&mut app);
     window(app.name.clone(), options, move |font, channels| {
-        run(
+        run::<MOTION>(
             data_dir(&app)?,
             app,
             plan,
@@ -131,7 +135,7 @@ fn run_presenter(
             font,
             channels,
             dev,
-            #[cfg(any(feature = "script", feature = "notifications"))]
+            #[cfg(any(feature = "script", feature = "providers"))]
             calls,
         )
     })
@@ -143,6 +147,7 @@ pub(super) fn decode(bytes: &[u8], provider: api::Provider) -> Result<Opened, St
     let opened = match provider {
         #[cfg(feature = "script")]
         api::Provider::OriginScript => api::origin::decode_script(bytes)?,
+        api::Provider::MotionWindow(_) => api::origin::decode_moving(bytes)?,
         _ => api::origin::decode(bytes)?,
     };
     admitted(opened, provider)
@@ -246,7 +251,7 @@ pub(super) fn first_size(
     }
 }
 
-pub(super) fn run(
+pub(super) fn run<const MOTION: bool>(
     directory: std::path::PathBuf,
     app: api::App,
     envelope: exact_plan::collection::CollectionPlan,
@@ -254,7 +259,7 @@ pub(super) fn run(
     font: text::Font,
     mut channels: worker::Channels,
     dev: bool,
-    #[cfg(any(feature = "script", feature = "notifications"))] calls: Option<script::Connect>,
+    #[cfg(any(feature = "script", feature = "providers"))] calls: Option<script::Connect>,
 ) -> Result<(), String> {
     let Some(size) = first_size(&channels.events, &mut channels.seen)? else {
         return Ok(());
@@ -265,7 +270,7 @@ pub(super) fn run(
     let Some(mut session) = startup.connect(&app, envelope, path, font, dev)? else {
         return Ok(());
     };
-    #[cfg(any(feature = "script", feature = "notifications"))]
+    #[cfg(any(feature = "script", feature = "providers"))]
     let calls = calls
         .map(|open| open(session.engine.0.engine().plan(), channels.input.clone()))
         .transpose()?;
@@ -276,7 +281,7 @@ pub(super) fn run(
     channels.seen = startup.seen;
     let mut host = Device {
         wall: timed.then_some(wall),
-        #[cfg(any(feature = "script", feature = "notifications"))]
+        #[cfg(any(feature = "script", feature = "providers"))]
         calls,
         session,
         input: channels.input.clone(),
@@ -287,7 +292,7 @@ pub(super) fn run(
         },
     };
     host.settle()?;
-    worker::drive::<false, _>(
+    worker::drive::<MOTION, _>(
         host,
         Default::default(),
         catalogue,
@@ -357,7 +362,7 @@ pub(super) struct Display {
 
 struct Device {
     wall: Option<WallPoll>,
-    #[cfg(any(feature = "script", feature = "notifications"))]
+    #[cfg(any(feature = "script", feature = "providers"))]
     calls: Option<script::CollectionCalls<exact_engine_origin::Capability>>,
     session: Started<Local>,
     input: Sender<Action>,
@@ -419,28 +424,22 @@ impl Backend for Device {
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
-        #[cfg(any(feature = "script", feature = "notifications"))]
+        #[cfg(any(feature = "script", feature = "providers"))]
         if let Some(calls) = &mut self.calls {
-            calls.drain(|capability, reply| {
-                self.session.engine.0.deliver(&capability, reply);
+            let engine = &mut self.session.engine.0;
+            calls.receive(|capability, arrived| match arrived {
+                script::Arrived::Reply(reply) => engine.deliver(capability, reply),
+                #[cfg(feature = "providers")]
+                script::Arrived::Value(sequence, value) => {
+                    let verdict = engine.publish_module_value(capability, sequence, value);
+                    while engine.run() != Verdict::Idle {}
+                    verdict
+                }
             });
         }
         turn(&mut self.session);
-        #[cfg(any(feature = "script", feature = "notifications"))]
-        if let Some(calls) = &mut self.calls {
-            use exact_engine_api::Calls;
-            let engine = &mut self.session.engine.0;
-            #[cfg_attr(not(feature = "script"), allow(unused_mut))]
-            let mut sent = engine.take_calls();
-            #[cfg(feature = "script")]
-            {
-                let cancelled = engine.take_cancelled();
-                // An action can cancel the call that it has just sent.
-                sent.retain(|call| !cancelled.contains(&Collecting::info(&call.capability).ticket));
-                calls.retire(|capability| cancelled.contains(&Collecting::info(capability).ticket));
-            }
-            calls.dispatch(sent, |capability| Some(Collecting::info(capability).kind));
-        }
+        #[cfg(any(feature = "script", feature = "providers"))]
+        self.dispatch(false);
         self.view.update(&mut self.session.engine.0)
     }
 
@@ -458,8 +457,16 @@ impl Backend for Device {
     }
 
     fn input(&mut self, action: Action) -> Result<(), String> {
+        #[cfg(feature = "providers")]
+        let press = action.presses();
         self.view
             .input(&mut self.session.engine.0, &mut self.size, action)?;
+        #[cfg(feature = "providers")]
+        if press {
+            // The replies that `settle` delivers can release calls that are not of this press.
+            while self.session.engine.0.run() != Verdict::Idle {}
+            self.dispatch(true);
+        }
         self.settle()
     }
 
@@ -482,13 +489,46 @@ impl Backend for Device {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
-        #[cfg(any(feature = "script", feature = "notifications"))]
+        #[cfg(any(feature = "script", feature = "providers"))]
         drop(self.calls);
         let notify = self.input;
         let closing = self.session.begin_close(move || {
             let _ = notify.send(Action::Wake);
         });
         drain(closing, events)
+    }
+}
+
+#[cfg(any(feature = "script", feature = "providers"))]
+impl Device {
+    /// Send the calls that the engine released. Only those of a `press` can read the clipboard,
+    /// and only its texts are written.
+    fn dispatch(&mut self, press: bool) {
+        use exact_engine_api::Calls;
+        let Some(calls) = &mut self.calls else {
+            return;
+        };
+        let engine = &mut self.session.engine.0;
+        let mut sent = engine.take_calls();
+        let cancelled = engine.take_cancelled();
+        // An action can cancel the call that it has just sent.
+        sent.retain(|call| !cancelled.contains(&Collecting::info(&call.capability).ticket));
+        calls.retire(|capability| cancelled.contains(&Collecting::info(capability).ticket));
+        let kind = |capability: &_| Some(Collecting::info(capability).kind);
+        #[cfg(all(feature = "clipboard", feature = "clipboard-read"))]
+        for (earlier, text) in engine.take_ordered_clipboard_writes(&mut sent) {
+            calls.dispatch(earlier, press, kind);
+            if press {
+                calls.write_text(&text);
+            }
+        }
+        #[cfg(all(feature = "clipboard", not(feature = "clipboard-read")))]
+        engine.take_clipboard_writes(|text| {
+            if press {
+                calls.write_text(text);
+            }
+        });
+        calls.dispatch(sent, press, kind);
     }
 }
 
@@ -593,11 +633,18 @@ impl Display {
         self.presented = Some(painted);
         self.held = false;
         if let Some(revision) = self.revision.take() {
-            engine.acknowledge(Acknowledgement {
+            let shown = Acknowledgement {
                 session: self.scene.header.session,
                 generation: self.scene.header.generation,
                 revision,
-            });
+            };
+            engine.acknowledge(shown);
+            // A command on something that this scene was the first to show.
+            #[cfg(feature = "commands")]
+            {
+                let commands = engine.take_host_commands(Some(shown));
+                self.obey(commands);
+            }
         }
     }
     /// Read the status items of the applied revision.
@@ -623,8 +670,8 @@ impl Display {
         self.placed = Some(placed);
     }
 
-    pub(super) fn update(&mut self, engine: &mut Collecting) -> Result<(), String> {
-        for command in engine.take_host_commands(None) {
+    fn obey(&mut self, commands: Vec<exact_core_engine::HostCommand>) {
+        for command in commands {
             use exact_core_engine::HostCommand::*;
             match command {
                 #[cfg(feature = "tray")]
@@ -632,9 +679,19 @@ impl Display {
                 #[cfg(feature = "tray")]
                 HideWindow => self.asks.push_back(tray::Ask::Hide),
                 Fullscreen(full) => self.fill = Some(full),
+                #[cfg(feature = "commands")]
+                ShowPicker { id, .. } => {
+                    self.aim.push((id, crate::host::Aimed::Picker));
+                    self.dirty = true;
+                }
                 _ => {}
             }
         }
+    }
+
+    pub(super) fn update(&mut self, engine: &mut Collecting) -> Result<(), String> {
+        let commands = engine.take_host_commands(None);
+        self.obey(commands);
         self.closes |= engine.take_window_close();
         if !self.held && self.revision.is_none() {
             #[cfg(feature = "commands")]
@@ -722,6 +779,12 @@ impl Display {
                     self.dirty = true;
                 }
                 self.dirty |= crate::host::Media::follow(&mut self.media, engine.engine())?;
+                // A `showPicker` waited for this look at the scene.
+                #[cfg(feature = "commands")]
+                {
+                    let commands = engine.take_host_commands(None);
+                    self.obey(commands);
+                }
             }
             // A frame in flight can hold back the revision that shows a new canvas. Its messages
             // stay in the engine until then.
@@ -765,6 +828,8 @@ impl Display {
                 if let Some(node) = crate::host::editor_node(&self.companion, &id) {
                     self.aim.push((node, crate::host::Aimed::Edit(edit)));
                     self.dirty = true;
+                } else {
+                    crate::host::unformatted(&edit, crate::host::NO_MARKDOWN);
                 }
             }
         }
@@ -789,10 +854,7 @@ impl Display {
         name: &str,
         release: Option<exact_engine_api::MouseRelease>,
     ) -> Result<(), String> {
-        let Some(dialog) = self.companion.nodes.iter().find_map(|(&node, meta)| {
-            (meta.id.as_deref() == Some(name) && meta.semantic_tag.as_deref() == Some("dialog"))
-                .then_some(node)
-        }) else {
+        let Some(dialog) = crate::paint::dialog(&self.companion, name) else {
             return Ok(());
         };
         let generation = self

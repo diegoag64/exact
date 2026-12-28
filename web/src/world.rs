@@ -4,6 +4,7 @@ use crate::control_emission::{optional, pick};
 use crate::diagnostic::input_error;
 use crate::diagnostic::reject_if;
 use crate::events::Template;
+use crate::projection::styles::Sides;
 use crate::routes::select_template;
 use crate::{plan::Plan, resource::quote};
 use exact_kernel_style::NodeType;
@@ -42,6 +43,9 @@ pub(crate) struct Worlds {
     live: BTreeMap<u32, Vec<(String, exact_plan::Code)>>,
     /// The nodes whose own `touch-action` their canvas takes.
     touch: BTreeSet<usize>,
+    /// The declarations of the colours that a canvas passes its surface, by its node, and what the
+    /// colours say about the scheme of a page that has the canvas.
+    colours: BTreeMap<usize, (String, Sides)>,
     /// Whether a canvas is drawn from a worker of the page's origin.
     workers: bool,
 }
@@ -85,7 +89,23 @@ impl Worlds {
         plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(input_error(
             "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
         ))?;
-        if let Some(rows) = manifest.get("web_worlds").and_then(Value::as_object) {
+        let delivered = manifest.get("web_worlds").and_then(Value::as_object);
+        // A game of `web_worlds` starts with its canvas's arguments.
+        let passed = plan.nodes.iter().enumerate().find_map(|(site, node)| {
+            let name = plan.facts.worlds.surface_name(plan, &node)?;
+            let own = delivered.is_none_or(|rows| !rows.contains_key(name));
+            (own && plan.surface(node.surface?).args.len != 0).then_some((site, name))
+        });
+        if let Some((site, name)) = passed {
+            let mut error = crate::diagnostic::refusal(
+                crate::diagnostic::INPUT,
+                contract::surfaces::game_arguments(name),
+                "Remove the arguments from the canvas",
+            );
+            error.range = crate::provenance::range(map, site, app).ok();
+            return Err(error.into());
+        }
+        if let Some(rows) = delivered {
             for (name, row) in rows {
                 let selection = bundle::select(plan, name, row, app, inputs, assets, static_only)
                     .map_err(|why| {
@@ -195,6 +215,13 @@ impl Worlds {
 }
 
 fn canvas_style(plan: &Plan, name: &str, site: usize) -> String {
+    let colours = plan.facts.worlds.colours.get(&site);
+    let mut style = canvas_box(plan, name, site);
+    style.push_str(colours.map_or("", |(css, _)| css));
+    style
+}
+
+fn canvas_box(plan: &Plan, name: &str, site: usize) -> String {
     if shader::is(name) {
         shader::STYLE.into()
     } else if plan.facts.worlds.touch.contains(&site) {
@@ -279,6 +306,9 @@ pub(crate) fn children(
     let Some(name) = worlds.surface_name(plan, node) else {
         return children;
     };
+    if let Some((_, sides)) = worlds.colours.get(&site) {
+        census.sides |= *sides;
+    }
     let attrs = worlds.canvas_attrs(name, site, ",tabindex:'0'", |s| {
         format!(",'data-world-options':{}", quote(s))
     });

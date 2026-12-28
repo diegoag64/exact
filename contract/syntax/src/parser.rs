@@ -604,6 +604,10 @@ impl Parser<'_> {
                     self.first_refused = true;
                 }
                 self.hidden.extend(word(k, name));
+                // The name can be what was refused, and most apps use this one.
+                if k == "routes" {
+                    self.hidden.extend(word(k, &TokenKind::Ident("nav".into())));
+                }
             }
             _ => {}
         }
@@ -1117,6 +1121,17 @@ impl Parser<'_> {
                 });
             }
         }
+        // The verb of a kept state (LLP 1172.009 E7), an ordinary name elsewhere as `refresh` is.
+        if self.at_ident("forget") && matches!(self.peek2(), TokenKind::Ident(_)) {
+            self.bump();
+            let (target, span) = self.ident()?;
+            self.item_end()?;
+            return Ok(Stmt::Command {
+                name: crate::inline::forget::FORGET.into(),
+                args: vec![Expr::Ident(target, span)],
+                span,
+            });
+        }
         // @ref LLP 1035.005.000 D2 — `let` starts a statement only before a
         // name, as `send` does; `let = x` assigns a state named `let`.
         if self.at_ident("let") && matches!(self.peek2(), TokenKind::Ident(_)) {
@@ -1164,7 +1179,7 @@ impl Parser<'_> {
         }
         self.err(
             "syntax-expected-statement",
-            "expected `slot = expr`, `let name = expr`, a call of an action or command `name(args)`, `send mutation = source(args)`, `refresh resource`, `more resource`, `retry resource`, `if cond`, or `match option`",
+            "expected `slot = expr`, `let name = expr`, a call of an action or command `name(args)`, `send mutation = source(args)`, `refresh resource`, `more resource`, `retry resource`, `forget state`, `if cond`, or `match option`",
         )
     }
 

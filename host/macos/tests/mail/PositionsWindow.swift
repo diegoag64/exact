@@ -90,6 +90,10 @@ extension ExactMacAppDelegate {
     wait("clamped top, got \(pane.scrollPosition)") {
       pane.scrollPosition == CGPoint(x: 120, y: 430)
     }
+    let beforeFlash = pane.scrollPosition
+    press("expand")
+    wait("expanded answer") { pane.scrollRange.maxY >= 520 }
+    require(pane.scrollPosition == beforeFlash)
     require(text("events") == "1:1:8640")
     // Two rows of three are taller than the estimate, and the last fifty are shorter. A near row is
     // reached by an animation.

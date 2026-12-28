@@ -96,6 +96,13 @@ impl Folder {
             format!("{name}.json"),
         )?)
     }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        match unlinkat(&self.dir, format!("{name}.json"), AtFlags::empty()) {
+            Err(rustix::io::Errno::NOENT) => Ok(()),
+            other => Ok(other?),
+        }
+    }
 }
 
 impl Files {
@@ -154,6 +161,17 @@ impl RootSettings for Files {
             encode(value, &mut text);
             unsaved.insert(id.0, text);
         }
+    }
+
+    fn forget(&self, plan: &Plan, id: SlotsId, initial: &Value) {
+        let name = plan.str(plan.slot(id).name);
+        let folder = self.folder().filter(|f| f.writable);
+        if let Some(Err(e)) = folder.map(|folder| folder.remove(name)) {
+            eprintln!("Could not forget {name}: {e}");
+        }
+        let mut text = String::new();
+        encode(initial, &mut text);
+        self.unsaved.lock().unwrap().insert(id.0, text);
     }
 }
 

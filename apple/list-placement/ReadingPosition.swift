@@ -2,6 +2,7 @@ import UIKit
 
 private func placesListRows(_: some UIView, _: UInt32) -> Bool { false }
 private func materialMountTargetHook(_: some UIView, _ view: UIView) -> UIView { view }
+private func boxEdgeContent(_ view: some UIView) -> UIView { view }
 private func endRevealActive(_: some UIScrollView) -> Bool { false }
 
 extension SessionView {
@@ -117,7 +118,7 @@ extension SessionView {
     }
     func collect(in parent: UIView) {
       var hasChildren = false
-      for view in materialMountTargetHook(self, parent).subviews {
+      for view in boxEdgeContent(materialMountTargetHook(self, parent)).subviews {
         guard let id = UInt32(exactly: view.tag), views[id] === view else { continue }
         hasChildren = true
         guard !view.isHidden, view.alpha > 0 else { continue }

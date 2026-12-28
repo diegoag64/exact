@@ -6,7 +6,7 @@ import java.nio.ByteBuffer
 internal const val FIELD_COMMANDS = true
 
 // One counter per surface invalidates requests still waiting for window focus.
-internal open class FieldCommandHost : DisclosureHost() {
+internal open class FieldCommandHost : MarkdownHost() {
     var focusCommand = 0L
 }
 
@@ -45,6 +45,12 @@ internal fun ExactFieldHost.applyFieldCommand(id: Int, blur: Boolean) {
     }
 }
 
+/** `focus("id")` and `blur()`, for a field or for an element of [canvas] that takes keys. */
+internal fun ExactFieldHost?.moveFocus(canvas: ExactCanvasView?, id: Int, blur: Boolean) = inOrder(id) {
+    this?.applyFieldCommand(id, blur)
+    if (KEY_SURFACES || SURFACE_KEYBOARD) canvas?.commandKeys(id, blur)
+}
+
 /** Select a range of the field that has the focus. Offsets past the text, or inside a character, move back to it. */
 internal fun ExactFieldHost.selectRange(id: Int, anchor: Int, edge: Int) {
     val node = scene.nodes[id] ?: return
@@ -65,15 +71,21 @@ internal fun ByteBuffer.commandsField(row: Int) = getInt(row + 4) in 3 until REV
 // Pass each run of reveals, including its insets, to the canvas in authored order.
 internal inline fun ByteBuffer.applyFieldCommands(
     reveal: (ByteBuffer, Boolean) -> Unit, select: (id: Int, anchor: Int, edge: Int) -> Unit, field: (id: Int, blur: Boolean) -> Unit,
+    format: (id: Int, words: String) -> Unit,
 ) {
     val end = limit()
     var start = position()
-    // Only the last reveal may start a glide, even with field commands in between.
+    // Only the last move may start a glide, even with field commands in between.
     var last = end - 24
-    while (last >= start && getInt(last + 4) !in 1..2) last -= 24
+    while (last >= start && !movesScroller(last)) last -= 24
     while (start < end) {
         if (commandsField(start)) {
             val kind = getInt(start + 4)
+            if (MARKDOWN_FIELD && kind == 7) {
+                format(getInt(start), formatWords(start))
+                start += 24
+                continue
+            }
             if (kind != 5) field(getInt(start), kind == 4)
             if (kind >= 5) select(getInt(start), getInt(start + 8), getInt(start + 12))
             start += 24

@@ -3,6 +3,7 @@ package exact.android
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.RectF
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -37,6 +38,7 @@ object SharedElementsTest {
         fun frame(part: Double) {
             along(part)
             scene.layoutMotion.doFrame(0)
+            scene.shared.fades?.doFrame(0)
         }
         fun named(testId: String) = scene.nodes.values.single { it.testId == testId && !isCovered(scene, it) }
 
@@ -202,6 +204,94 @@ object SharedElementsTest {
         change("leave")
         same(20f, named("kept").run { fontSize }, "the label that stays has its new size")
         same(false, scene.shared.flying, "a label in the same place does not fly")
+
+        // A photo opens over its list. Its picture of 200 by 100 fills the thumbnail and fits into the large box.
+        scene = SceneState()
+        change("start")
+
+        /** Each photo in the air: its box, the place of its picture on the screen, its corner and its opacity. */
+        fun photos(): List<String> {
+            val out = ArrayList<String>()
+            val canvas = Canvas()
+            scene.shared.draw(scene, canvas, 1f) { node, width, height ->
+                val m = FloatArray(9)
+                Matrix().also { canvas.getMatrix(it) }.getValues(m)
+                val scale = m[Matrix.MSCALE_X]
+                val at = scene.shared.place(node, 200f, 100f, width, height, 1f)
+                    ?: RectF().also { fitImage(it, node.objectFit, 200f, 100f, width, height, 1f) }
+                val box = listOf(m[Matrix.MTRANS_X], m[Matrix.MTRANS_Y], width * scale, height * scale).map { Math.round(it) }
+                val picture = listOf(at.left, at.top, at.width(), at.height()).map { Math.round(it * scale) }
+                val look = "${Math.round(node.radiusTL * scale)} ${Math.round(node.opacity * 100)}"
+                if (node.imageUrl.substringAfterLast('/').substringBefore('.') == "photo") out.add("$box $picture $look") else out.add("strip $box $picture")
+            }
+            return out.sorted()
+        }
+        fun photo() = photos().filter { !it.startsWith("strip") }
+        val thumbnail = "[0, 260, 130, 130] [-65, 0, 260, 130] 20 100"
+        val middle = "[0, 130, 260, 218] [-44, 22, 348, 174] 10 75"
+        change("cell-2")
+        same(listOf(thumbnail), photo(), "the photo starts as the thumbnail")
+        same(listOf("strip [0, 400, 90, 90] [-45, 0, 180, 90]"), photos() - photo().toSet(), "a cut picture without a transition")
+        frame(0.5)
+        same(listOf(middle), photo(), "half way, with the crop of its box and in its own proportions")
+        same(300L, Math.round(duration("large") * 1000), "in the time of its transition")
+        same(1f to FIT_CONTAIN, named("large").let { it.opacity to it.objectFit }, "drawing leaves the photo as it is")
+        same(null, scene.shared.place(named("large"), 200f, 100f, 390f, 306f, 1f), "and so is its picture at rest")
+
+        // Back turns it round, and the next press turns that round. One photo is in the air each time.
+        change("close")
+        same(listOf(middle), photo(), "Back starts from the same picture")
+        frame(1.0)
+        same(emptyList<String>(), photo(), "the thumbnail has landed")
+        change("cell-2")
+        change("close")
+        change("cell-2")
+        same(listOf(thumbnail), photo(), "opened, closed and opened at once")
+        frame(1.0)
+        same(emptyList<String>(), photo(), "no copy stays behind")
+        same(1f, scene.shared.opacity(named("large").id), "and the photo shows")
+        change("close")
+        frame(1.0)
+
+        // The upper part of the thumbnail is scrolled out of view, so the photo fades in where it is.
+        val grid = named("grid")
+        grid.scrollY = 300f
+        change("cell-2")
+        fun fade(testId: String) = named(testId).let { scene.shared.opacity(it.id) to scene.shared.hides(it) }
+        same(emptyList<String>(), photo(), "a cut thumbnail does not fly")
+        same(0f to false, fade("large"), "the photo begins to fade in")
+        same(false, named("large").animatingLayout, "in its place from the first frame")
+        frame(0.5)
+        same(0.5f to false, fade("large"), "half way in")
+        same(0.5f, scene.shared.faded(named("large").id, null)!!.opacity, "as the canvas draws it")
+        frame(1.0)
+        same(1f to false, fade("large"), "the photo is there")
+        same(null, scene.shared.faded(named("large").id, null), "without a layer")
+        change("close")
+        same(listOf("[0, 0, 390, 306] [0, 56, 390, 195] 0 50"), photo(), "the thumbnail shows whole again")
+        frame(1.0)
+
+        // The list cuts the lower part of this one, both ways.
+        change("cell-3")
+        same(0f to false, fade("large"), "the photo fades in")
+        frame(1.0)
+        change("close")
+        same(0f to false, fade("thumb-3"), "the thumbnail fades in")
+        same(emptyList<String>(), photo(), "and does not fly")
+        frame(1.0)
+
+        // A thumbnail that is out of view, and then animations off.
+        named("grid").scrollY = 200f
+        change("cell-0")
+        same(0f to false, fade("large"), "nothing to fly from")
+        animations(false)
+        frame(0.5)
+        same(1f to false, fade("large"), "a fade ends when animations are turned off")
+        change("close")
+        named("grid").scrollY = 200f
+        change("cell-0")
+        same(1f to false, fade("large"), "and none starts")
+        animations(true)
         same(false, buf.hasRemaining(), "steps left over")
         println("SharedElementsTest passed")
     }

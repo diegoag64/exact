@@ -251,11 +251,10 @@ final class MacControlServer {
       return value.doubleValue
     }
     let testId = cmd["testId"] as? String
-    func target() -> UInt32? { testId.flatMap { host.stepTarget($0, drawn: false).id } }
+    func target() -> UInt32? { testId.flatMap { host.stepTarget($0).id } }
     func control() -> NSView? { target().flatMap { host.views[$0] } }
-    func field() -> UInt32? { testId.flatMap { host.stepTarget($0).id } }
     func missing(_ kind: String) -> Message {
-      let refusal = testId.map { host.stepTarget($0, drawn: false).refusal } ?? ""
+      let refusal = testId.map { host.stepTarget($0).refusal } ?? ""
       return Self.failure(refusal.isEmpty ? "unknown \(kind) testId" : refusal)
     }
     let op = cmd["op"] as? String ?? ""
@@ -270,7 +269,7 @@ final class MacControlServer {
       guard let id = target() else { return missing("element") }
       return show(host.performAccessiblePress(id))
     case "type":
-      guard let value = cmd["text"] as? String, let id = field()
+      guard let value = cmd["text"] as? String, let id = target()
       else { return missing("field") }
       return show(host.postScriptText(id, value))
     case "scroll":
@@ -341,10 +340,10 @@ final class MacControlServer {
       else { return Self.failure("invalid key") }
       return show(host.dispatchMacKeyEvent(ev))
     case "submit":
-      guard let id = field() else { return missing("field") }
+      guard let id = target() else { return missing("field") }
       return show(deliverAppFieldSubmit(host, id))
     case "contextmenu":
-      guard let id = target(), let v = host.views[id] else { return missing("element") }
+      guard let id = target(), let v = mountedMacView(host, id) else { return missing("element") }
       let pt = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: host)
       var res = show(host.triggerContextMenu(for: id, at: pt))
       res["items"] = host.lastContextMenuItems.map(\.title)

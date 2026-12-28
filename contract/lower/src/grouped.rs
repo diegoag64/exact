@@ -10,7 +10,7 @@ pub(crate) use cell::value_row;
 pub(crate) mod count;
 mod inputs;
 mod inset;
-pub(crate) use inset::{list_space, section_bottoms, sheet, CARD_INSET};
+pub(crate) use inset::{list_space, section_margins, sheet, CARD_INSET};
 use inset::{look, Look};
 mod lines;
 mod messages;
@@ -20,6 +20,8 @@ mod pair;
 mod part;
 mod required;
 pub(crate) use required::REQUIRES;
+mod section;
+use section::section;
 pub(crate) mod shadow;
 mod title;
 mod value;
@@ -142,6 +144,7 @@ pub(crate) const MARK: &str = "ua:";
 const BUTTON_CONTEXT: &str = "ua:button-context";
 // A swipe moves the separator to its scroll. This mark stays on the authored row.
 pub(crate) const ROW: &str = "ua:grouped-row";
+pub(crate) const HEADING: &str = "ua:grouped-heading";
 const SEPARATED: &str = "ua:grouped-row-separator";
 
 /// What the sheet says of the platform's separator: `true` on the row it is under, `false` on the
@@ -204,6 +207,7 @@ pub(crate) fn split(attrs: &[Attr]) -> (Vec<Attr>, Option<Vec<Attr>>) {
         if let Some(stripped) = a.name.strip_prefix(MARK) {
             if ![
                 BUTTON_CONTEXT,
+                HEADING,
                 ROW,
                 SEPARATED,
                 actions::ACTION_MARK,
@@ -415,6 +419,50 @@ impl ClassRows<'_> {
     }
 }
 
+/// A cleared class or inline margin reveals the section's own spacing.
+pub(crate) fn section_margin(sheet: &mut [Attr], authored: &mut [Attr]) {
+    let Some(top) = sheet.iter().find(|a| a.name == "margin-top") else {
+        return;
+    };
+    let mut under = &top.value;
+    for row in authored.iter_mut().filter(|a| a.name == "margin-top") {
+        if crate::states::unset_in(&row.value) {
+            row.value = crate::states::over(row.value.clone(), under);
+            row.written &= !crate::states::metric_in(&row.value);
+        }
+        under = &row.value;
+    }
+    // UIKit adds six points above a bare card to the preceding margin. Use
+    // padding so they do not collapse. Follow the same cases as the margin
+    // when a header appears or a class clears its own value.
+    if let Some(at) = sheet.iter().position(|a| a.name == "padding-top") {
+        fn padding(value: &mut Expr) {
+            match value {
+                Expr::Ternary(_, a, b, _)
+                | Expr::Match {
+                    some: a, none: b, ..
+                } => {
+                    padding(a);
+                    padding(b);
+                }
+                Expr::Let { body, .. } => padding(body),
+                Expr::Str(name, _) if *name == metric("compact-section-top") => {
+                    *name = metric("compact-padding-top");
+                }
+                _ => *value = Expr::Number(0., value.span()),
+            }
+        }
+        let mut value = under.clone();
+        // A block margin sets both edges. Project only its top here so
+        // the padding fallback never becomes the bottom margin.
+        for block in authored.iter().filter(|a| a.name == "margin-block") {
+            value = crate::states::over(block.value.clone(), &value);
+        }
+        padding(&mut value);
+        sheet[at].value = value;
+    }
+}
+
 /// The list's children with the sheet written into them: each `section`'s
 /// header, footer and rows, its rows wrapped in one `column` (the rounded
 /// group the web draws; UIKit's section). `class` finds the rows a section's
@@ -425,15 +473,15 @@ pub(crate) fn sections(
     class: ClassRows<'_>,
     declaration_arms: &HashSet<(u32, u8)>,
 ) -> Result<Vec<Node>, LowerError> {
+    // A section made by a loop or a condition may stand first or follow others.
+    let fixed_start = matches!(children.first(), Some(Node::Element { .. }));
     let mut sections = children
         .iter()
         .enumerate()
         .map(|(i, child)| {
-            // Only a section written first: one under control flow may
-            // share its body with others, or come after nothing.
-            let first = i == 0 && matches!(child, Node::Element { .. });
+            let position = fixed_start.then_some(i);
             over(child, &mut |node| {
-                section(list, node, first, class, declaration_arms)
+                section(list, node, position, class, declaration_arms)
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -450,429 +498,6 @@ use cell::{over, stray_label, Stray};
 
 fn is(node: &Node, name: &str) -> bool {
     matches!(node, Node::Element { tag, .. } if tag == name)
-}
-
-/// Whether a section's `display` only shows or hides it: `"block"` or
-/// `"none"`, written or chosen between, or unset (the side of a class choice
-/// that sets none).
-fn shown_or_hidden(value: &Expr) -> bool {
-    match value {
-        Expr::Str(v, _) => v == "block" || v == "none",
-        Expr::None(_) => true,
-        Expr::Ternary(_, yes, no, _) => shown_or_hidden(yes) && shown_or_hidden(no),
-        Expr::Let { body, .. } => shown_or_hidden(body),
-        _ => false,
-    }
-}
-
-fn section(
-    list: inset::Sheet,
-    node: &Node,
-    first: bool,
-    class: ClassRows<'_>,
-    declaration_arms: &HashSet<(u32, u8)>,
-) -> Result<Node, LowerError> {
-    let Node::Element {
-        tag,
-        positional,
-        attrs,
-        children,
-        span,
-        instance,
-    } = node
-    else {
-        unreachable!("`over` passes elements")
-    };
-    let span = *span;
-    let style = list.look.style;
-    if tag != "section" {
-        return err(
-            "lower-grouped-list",
-            format!("a grouped list holds `section`s, not `{tag}`: put rows in a `section`"),
-            span,
-        );
-    }
-    // LLP 1116.017 D3, before the label's check: copied only when one folds.
-    let fold = |c: &Node| {
-        (is(c, "header") || is(c, "footer"))
-            .then(|| messages::fold_label(c, declaration_arms))
-            .flatten()
-    };
-    let folded: Option<Vec<Node>> = children.iter().any(|c| fold(c).is_some()).then(|| {
-        children
-            .iter()
-            .map(|c| fold(c).unwrap_or_else(|| c.clone()))
-            .collect()
-    });
-    let children = folded.as_ref().unwrap_or(children);
-    let head = children.iter().take_while(|c| is(c, "header")).count();
-    let tail = children[head..]
-        .iter()
-        .rev()
-        .take_while(|c| is(c, "footer"))
-        .count();
-    if head > 1 || tail > 1 {
-        return err(
-            "lower-grouped-list",
-            "a section has at most one `header` and one `footer`",
-            span,
-        );
-    }
-    let (above, last) = children.split_at(children.len() - tail);
-    let rows = &above[head..];
-    let plain = style == "plain";
-    // The margin below a conditional footer, or below the rows without it, is an empty
-    // box's: it collapses with the footer's own and through the section. An authored
-    // margin of the section replaces both.
-    let authors_bottom = || {
-        let written = class.written(attrs);
-        written
-            .iter()
-            .any(|a| tags::rows(a).contains(&StyleId::MarginBottom))
-    };
-    let spaces = (!plain && !last.is_empty() && !authors_bottom()).then(|| {
-        ["section-bottom-footer", list.gap("section-bottom")].map(|metric| Node::Element {
-            tag: "view".into(),
-            positional: Vec::new(),
-            attrs: vec![m("margin-bottom", metric, span)],
-            children: Vec::new(),
-            span,
-            instance: *instance,
-        })
-    });
-    // A windowed host gives each section a slot, where an empty box's margin collapses with
-    // nothing. The section takes the margin by the footer's own conditions.
-    let boxes = spaces.as_ref().filter(|_| !list.windowed);
-    let conditional = last
-        .first()
-        .and_then(|footer| messages::conditional_footer(footer, boxes, declaration_arms));
-    let moved = conditional.is_some() && boxes.is_some();
-    let shown = if list.windowed && conditional.is_some() && spaces.is_some() {
-        let Some(shown) = messages::footer_shown(&last[0], declaration_arms) else {
-            return err(
-                "lower-grouped-list",
-                "a `virtualized` list reads from the section whether this `footer` has a text, and here a condition inside a component with a `state`, `resource` or `mutation` decides it: move that condition out of the component, or give the component a `text` for every case",
-                last[0].span(),
-            );
-        };
-        // In a slot, a margin inside the section adds to the section's own.
-        let spaced = Node::walk(last).find_map(|node| match node {
-            Node::Element { attrs, .. } => class
-                .written(attrs)
-                .into_iter()
-                .find(|a| tags::rows(a).contains(&StyleId::MarginBottom)),
-            _ => None,
-        });
-        if let Some(margin) = spaced {
-            return err(
-                "lower-grouped-list",
-                "in a `virtualized` list, a `footer` that comes and goes leaves the space below it to its section: use `padding-bottom` in the `footer`, or set `margin-bottom` on the `section`",
-                margin.span,
-            );
-        }
-        Some(shown)
-    } else {
-        None
-    };
-    if let Some(stray) = rows.iter().find_map(stray_label) {
-        return err(
-            "lower-grouped-list",
-            messages::stray_message(&stray),
-            stray.span,
-        );
-    }
-    let always = if conditional.is_some() { &[] } else { last };
-    for label in children[..head].iter().chain(always) {
-        if let Node::Element {
-            tag,
-            children,
-            span,
-            ..
-        } = label
-        {
-            if !messages::text_label(tag, children) {
-                let (message, at) = messages::label(tag, children, *span);
-                return err("lower-grouped-list", message, at);
-            }
-        }
-    }
-    // The space around a section is the platform's: UIKit opens an inset or
-    // grouped list whose first section has no header with a deeper gap and
-    // leaves none beside a header or a footer, whose own padding is the
-    // space; the Mac's form spaces a header and a footer by the section. A
-    // plain list's sections meet.
-    let mut sheet = if plain {
-        vec![n("margin-top", 0.0, span), n("margin-bottom", 0.0, span)]
-    } else {
-        let top = match (head == 1, first) {
-            (true, true) => "section-top-header-first",
-            (true, false) => "section-top-header",
-            (false, true) => "section-top-first",
-            (false, false) => list.gap("section-top"),
-        };
-        let bottom = if moved {
-            n("margin-bottom", 0.0, span)
-        } else if let Some(shown) = shown {
-            let value = Expr::Ternary(
-                Box::new(shown),
-                Box::new(mv("section-bottom-footer", span)),
-                Box::new(mv(list.gap("section-bottom"), span)),
-                span,
-            );
-            attr("margin-bottom", value, span)
-        } else if tail == 1 {
-            m("margin-bottom", "section-bottom-footer", span)
-        } else {
-            m("margin-bottom", list.gap("section-bottom"), span)
-        };
-        vec![
-            m("margin-top", top, span),
-            bottom,
-            // Where a platform's form has a widest (the Mac's, centred),
-            // the section is that wide at most; no row elsewhere.
-            m("width", "section-width", span),
-            m("max-width", "section-max-width", span),
-            m("margin-left", "section-margin-inline", span),
-            m("margin-right", "section-margin-inline", span),
-        ]
-    };
-    // `background-color="transparent"` on a section drops its card (§6.2), as
-    // Signal's profile and conversation headers sit on the list's background
-    // (UIKit's clear cell background). Only that literal: a coloured card or
-    // a class's background would draw differently on iOS, which keeps the
-    // system's card.
-    let own = class.own(attrs);
-    let mut cardless = false;
-    for a in own.iter().filter(|a| a.name == "background-color") {
-        match &a.value {
-            Expr::Str(v, _) if v == "transparent" => cardless = true,
-            _ => {
-                return err(
-                    "lower-grouped-list",
-                    "a section's `background-color` is the literal `\"transparent\"`, which drops its card; the system draws the card otherwise",
-                    a.span,
-                )
-            }
-        }
-    }
-    if cardless {
-        if let Some(c) = own.iter().find(|a| a.name == "class") {
-            return err(
-                "lower-grouped-list",
-                "a section without its card takes no `class`: a class's background would show through",
-                c.span,
-            );
-        }
-    }
-    // The platform lays a section out: UIKit's list draws its rows one
-    // under another across the card, whatever the kernel would make of a
-    // section laid out otherwise. What it draws of the section's own layout
-    // is the space above and below it and whether it shows; its text styles
-    // reach the rows as they do in any box.
-    let classed = class
-        .expand(&own)?
-        .map(|(_, rows)| rows)
-        .unwrap_or_default();
-    let authored: Vec<_> = classed.iter().chain(own.iter()).cloned().collect();
-    let shadows: Vec<_> = authored.iter().filter(|a| shadow::is_shadow(a)).collect();
-    if cardless && !shadows.is_empty() {
-        return err(
-            "lower-grouped-list",
-            "a section without its card takes no `box-shadow`: the shadow belongs to the card",
-            shadows[0].span,
-        );
-    }
-    let drawn = |a: &Attr, row: &StyleId| match row {
-        StyleId::MarginTop | StyleId::MarginBottom => true,
-        StyleId::Display => shown_or_hidden(&a.value),
-        _ => !row.affects_layout() || row.affects_text() || row.inherited(),
-    };
-    if let Some(a) = own
-        .iter()
-        .chain(&classed)
-        .find(|a| !tags::rows(a).iter().all(|row| drawn(a, row)))
-    {
-        return err(
-            "lower-grouped-list",
-            format!(
-                "a grouped list's section is laid out by the platform, its rows one under another across the card, so its `{}` would place the rows where the native list cannot draw them; a section takes only `margin-top`, `margin-bottom` and `display=\"none\"` of its own layout: leave the rest to the list, or lay the rows out in a `column` of your own",
-                a.name
-            ),
-            a.span,
-        );
-    }
-    sheet.extend(
-        attrs
-            .iter()
-            .filter(|a| a.name != "background-color")
-            .filter(|a| !shadow::moves_to_card(a))
-            .map(|a| {
-                if !shadows.is_empty() && a.name == "transition" {
-                    shadow::transition(a, false)
-                } else {
-                    a.clone()
-                }
-            }),
-    );
-    sheet.push(shadow::mark(false, span));
-    let label = |node: &Node, footer: bool| -> Node {
-        let Node::Element {
-            tag,
-            positional,
-            attrs,
-            children,
-            span,
-            instance,
-        } = node
-        else {
-            unreachable!("a header or footer is an element")
-        };
-        let span = *span;
-        let (font, ink) = if list.heads(children) {
-            ("heading-font", "heading-color")
-        } else {
-            ("header-font", "header-color")
-        };
-        let mut rows = vec![
-            s("box-sizing", "border-box", span),
-            list.padding("padding-left", span),
-            list.padding("padding-right", span),
-        ];
-        rows.extend(if footer {
-            [
-                m("padding-top", "footer-padding-top", span),
-                m("padding-bottom", "footer-padding-bottom", span),
-                m("font-size", "footer-font", span),
-                s("color", SECONDARY, span),
-            ]
-        } else {
-            [
-                m("padding-top", "header-padding-top", span),
-                m("padding-bottom", "header-padding-bottom", span),
-                m("font-size", font, span),
-                m("color", ink, span),
-            ]
-        });
-        if !footer {
-            rows.push(m("font-weight", "header-weight", span));
-        }
-        rows.extend(attrs.iter().cloned());
-        Node::Element {
-            tag: tag.clone(),
-            positional: positional.clone(),
-            attrs: rows,
-            children: children.clone(),
-            span,
-            instance: *instance,
-        }
-    };
-    // Plain rows use the list's ground, as UIKit's plain cells and AppKit's table rows do.
-    let mut group = vec![if cardless {
-        s("background-color", "transparent", span)
-    } else if style == "plain" {
-        m("background-color", "ground-plain", span)
-    } else {
-        m("background-color", "card-fill", span)
-    }];
-    // An inset card's edge where the platform draws one (the web's, on the
-    // page's own ground), and a grouped card's at its top and bottom.
-    if style == "inset-grouped" && !cardless {
-        let edge = [
-            ("border-width", "card-edge-width"),
-            ("border-style", "card-edge-style"),
-        ];
-        group.extend(edge.map(|(row, metric)| m(row, metric, span)));
-        group.push(m("border-color", "separator", span));
-    }
-    if style == "grouped" && !cardless {
-        group.extend([
-            m("border-top-width", "edge-width", span),
-            m("border-bottom-width", "edge-width", span),
-            s("border-top-style", "solid", span),
-            s("border-bottom-style", "solid", span),
-            m("border-color", "separator", span),
-        ]);
-    }
-    // An inset list's card stands in from the list's edges. A grouped
-    // list's runs edge to edge where the platform has that shape (UIKit's);
-    // where it has one shape for both (the Mac's form), its inset and its
-    // corners are the inset list's, and are no row elsewhere.
-    let (edge, corner) = match style {
-        "inset-grouped" => (
-            Some("card-inset"),
-            Some(("card-radius", "card-corner-shape")),
-        ),
-        "grouped" => (
-            Some("edge-inset"),
-            Some(("edge-radius", "edge-corner-shape")),
-        ),
-        _ => (None, None),
-    };
-    if let Some(edge) = edge {
-        group.extend([
-            list.margin("margin-left", edge, span),
-            list.margin("margin-right", edge, span),
-        ]);
-    }
-    // No card, no card corners to clip a header image to; their curve is the platform's.
-    if let Some((radius, shape)) = corner.filter(|_| !cardless) {
-        group.extend([
-            m("border-radius", radius, span),
-            m("corner-shape", shape, span),
-        ]);
-    }
-    // Where a platform's separator stands between two rows and takes no
-    // height from either (the Mac's), the rows are that far apart and the
-    // separator is drawn in the gap; no row elsewhere, where it is drawn at
-    // the foot of the row above it.
-    if !cardless {
-        group.push(m("row-gap", "separator-gap", span));
-    }
-    group.push(s("overflow", "hidden", span));
-    // The card casts the shadow; the section also contains its header and footer.
-    if !shadows.is_empty() {
-        group.extend(shadow::card(attrs, &authored));
-        group.push(shadow::mark(true, span));
-    }
-    let class = ClassRows {
-        follow: if cardless {
-            Follow::Never
-        } else {
-            Follow::on(class.cx.and_then(|cx| cx.shortcut_platform), style)
-        },
-        ..class
-    };
-    let mut styled = |n: &Node| Ok(swipe_rows::grouped(n, &|n| row(n, !cardless, class)));
-    let body = rows
-        .iter()
-        .map(|r| over(r, &mut styled))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut out: Vec<Node> = children[..head].iter().map(|h| label(h, false)).collect();
-    out.push(Node::Element {
-        tag: "column".into(),
-        positional: Vec::new(),
-        attrs: group,
-        children: body,
-        span,
-        instance: *instance,
-    });
-    if let Some(footer) = conditional.as_ref().or(last.first()) {
-        out.push(over(footer, &mut |node| {
-            Ok(if is(node, "footer") {
-                label(node, true)
-            } else {
-                node.clone()
-            })
-        })?);
-    }
-    Ok(Node::Element {
-        tag: tag.clone(),
-        positional: positional.clone(),
-        attrs: sheet,
-        children: out,
-        span,
-        instance: *instance,
-    })
 }
 
 /// A symbol a prop or an expression names (`symbol:${name}`, a library

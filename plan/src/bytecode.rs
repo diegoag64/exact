@@ -127,6 +127,17 @@ pub fn direct(body: &[u8], load: Opcode) -> Option<u32> {
     (op == load as u8 && ret == Opcode::Return as u8).then(|| u32::from_le_bytes([a, b, c, d]))
 }
 
+/// Whether the app computes the string of an attribute, so that only a host knows it. The check
+/// of the source and the check of a saved plan both ask this.
+pub fn computes_string(body: &[u8]) -> bool {
+    direct(body, Opcode::Str).is_none()
+}
+
+/// Whether a boolean attribute can be on. The literal `false` leaves it out.
+pub fn can_be_true(body: &[u8]) -> bool {
+    body != [Opcode::Bool as u8, 0, Opcode::Return as u8]
+}
+
 /// Does the expression return the value on top of the stack unchanged?
 /// A helper may drop locals and a branch may jump over its alternative.
 /// A malformed exit or a backward jump has no answer.

@@ -15,7 +15,7 @@ fn hosts_that_cannot_widen_a_scrolls_clip_refuse_it() {
         let built = contract::check_plan_target(&plan, host, Some(&map), path);
         let saved = contract::check_plan_target(&plan, host, None, path);
         let checked = session.check_target(path, Some(host), &mut Default::default());
-        if matches!(host, "web" | "android") {
+        if matches!(host, "web" | "android" | "ios" | "macos") {
             built.unwrap();
             saved.unwrap();
             checked.unwrap();

@@ -9,10 +9,11 @@ pub(super) const POPOVER_ERR: &str =
 pub(super) struct Menus {
     pub panels: BTreeSet<u32>,
     pub openers: BTreeMap<u32, u32>,
-    pub actions: BTreeSet<u32>,
+    /// Action node to DialogPart kind (4 dismisses, 6 stays open).
+    pub actions: BTreeMap<u32, u32>,
     /// Rows that open a dialog.
     pub dialogs: BTreeSet<u32>,
-    /// Buttons that act on a tap and open their menu on a hold.
+    /// Buttons and rows that open a menu on a hold.
     holds: BTreeMap<u32, u32>,
     /// The menus of a navigation entry.
     entries: Named,
@@ -44,6 +45,15 @@ fn route(reader: &ReaderProjection, node: u32) -> Option<u32> {
 pub(super) fn parent(reader: &ReaderProjection, node: u32) -> Option<u32> {
     let slot = reader.get(reader.resolve(node)?)?.layout?.parent?;
     Some(reader.get(slot)?.number)
+}
+
+pub(super) fn preview(props: &Properties) -> bool {
+    props.carried().is_some_and(|c| {
+        matches!(
+            c.get(PropId::ContextPreview as u16),
+            Some(Value::Bool(true))
+        )
+    })
 }
 
 pub(super) fn context_id(props: &Properties) -> Option<Text> {
@@ -159,6 +169,7 @@ impl Dialogs {
                     }
                 }
             }
+            let mut has_preview = false;
             for &child in &rows {
                 if self.roots.contains_key(&child)
                     || role(child) == exact_scene::Role::Separator as u32
@@ -167,10 +178,51 @@ impl Dialogs {
                 }
                 let (p, pressed) = self.parts.get(&child).ok_or(POPOVER_ERR)?;
                 let kind = item_at(child)?.node.kind;
-                let columns = p.carried().ok_or(POPOVER_ERR)?;
-                let action = columns.get(PropId::Popovertargetaction as u16);
                 if kind != Kind::Button as u32 && kind != Kind::Pressable as u32 {
                     return Err(POPOVER_ERR.into());
+                }
+                let columns = p.carried();
+                if !preview(p)
+                    && *pressed
+                    && [
+                        exact_scene::Role::Menuitemcheckbox,
+                        exact_scene::Role::Menuitemradio,
+                    ]
+                    .iter()
+                    .any(|&r| role(child) == r as u32)
+                    && [
+                        PropId::Popovertarget,
+                        PropId::Popovertargetaction,
+                        PropId::Commandfor,
+                        PropId::Command,
+                    ]
+                    .iter()
+                    .all(|&id| columns.as_ref().and_then(|c| c.get(id as u16)).is_none())
+                {
+                    result.actions.insert(child, 6);
+                    continue;
+                }
+                let columns = columns.ok_or(POPOVER_ERR)?;
+                let action = columns.get(PropId::Popovertargetaction as u16);
+                if preview(p) {
+                    if has_preview
+                        || !*pressed
+                        || parent(reader, child) != Some(node)
+                        || action.is_some()
+                        || [
+                            PropId::Popovertarget,
+                            PropId::Commandfor,
+                            PropId::Command,
+                            PropId::ContextPopover,
+                        ]
+                        .iter()
+                        .any(|&key| columns.get(key as u16).is_some())
+                    {
+                        return Err(POPOVER_ERR.into());
+                    }
+                    has_preview = true;
+                    result.actions.insert(child, 4);
+                    continue;
                 }
                 if opens_dialog(p) {
                     result.dialogs.insert(child);
@@ -223,7 +275,7 @@ impl Dialogs {
             if !hides(node) && openers.peek().is_some() && !openers.any(hides) {
                 return Err(POPOVER_ERR.into());
             }
-            result.actions.insert(child);
+            result.actions.insert(child, 4);
         }
         if !UIKIT_BAR_MENUS {
             return Ok(result);
@@ -240,6 +292,17 @@ impl Dialogs {
             add(&mut result.entries, route(reader, node));
         }
         for (&id, (props, press)) in &self.parts {
+            // A row aims its shared menu on a hold, whether or not it handles a tap.
+            if let Some(name) = context_id(props) {
+                let row = &item_at(id)?.node;
+                if row.kind == Kind::Box as u32
+                    && row.flags & exact_scene::flag::NATIVECONTEXTMENU != 0
+                {
+                    let target = result.nearest(reader, id, &name)?.ok_or(POPOVER_ERR)?;
+                    result.holds.insert(id, target);
+                    continue;
+                }
+            }
             // A button with an action keeps its menu for a hold.
             let key = if *press {
                 PropId::ContextPopover

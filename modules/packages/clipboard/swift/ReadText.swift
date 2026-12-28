@@ -32,8 +32,7 @@ extension ExactClipboardModule {
       cancelled.withLock { $0 = true }
     }
     guard (text?.utf8.count ?? 0) <= 1 << 20 else {
-      throw ModuleCallError.custom(
-        code: "PAYLOAD_TOO_LARGE", message: "The clipboard holds more than 1 MiB of text")
+      throw ModuleCallError.declaredRefusal(reason: "The clipboard holds more than 1 MiB of text")
     }
     return ClipboardText(text: text)
   }

@@ -4,8 +4,12 @@ import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Bundle
 import android.text.format.DateFormat
+import android.view.ContextThemeWrapper
+import exact.android.power.WINDOW_REQUESTS
+import exact.android.power.secureNewWindow
 import java.nio.ByteBuffer
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -21,8 +25,11 @@ internal interface Picker {
     fun caption(locale: Locale, clock24: Boolean): String?
 
     /** The first dialog. It can put another in its place with [show], and [commit] sends the value. */
-    fun dialog(activity: Activity, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit): Dialog
+    fun dialog(context: Context, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit): Dialog
 }
+
+private fun SceneNode.pickerLocale(): Locale =
+    if (TEXT_LANGUAGE && language.isNotEmpty()) Locale.forLanguageTag(language) else Locale.getDefault()
 
 // Only products with date or time inputs add this state to the scene.
 open class ExactPickerHost {
@@ -43,7 +50,7 @@ open class ExactPickerHost {
         fun bound() = buf.int.takeUnless { it == Int.MIN_VALUE }?.let { LocalDate.ofEpochDay(it.toLong()) }
         val picker = if (TIME_PICKERS && timed) readTime(node, buf) else PickerValue(node.text, bound(), bound())
         pickers[node.id] = picker
-        node.text = picker.caption(Locale.getDefault(), clock24) ?: node.placeholder.ifEmpty { "—" }
+        node.text = picker.caption(node.pickerLocale(), clock24) ?: node.placeholder.ifEmpty { "—" }
         if (node.label.isNotEmpty()) node.label = "${node.label}, ${node.text}"
     }
 
@@ -75,7 +82,7 @@ internal fun SceneState.followReader(context: Context): Boolean {
     for ((id, picker) in pickers) {
         val node = nodes[id] ?: continue
         val old = node.text
-        val text = picker.caption(locale, hours)?.takeIf { it != old } ?: continue
+        val text = picker.caption(node.pickerLocale(), hours)?.takeIf { it != old } ?: continue
         node.text = text
         if (node.label.isNotEmpty()) node.label = node.label.removeSuffix(old) + text
         markEnclosingRowDirty(id)
@@ -109,13 +116,13 @@ internal data class PickerValue(val raw: String, val min: LocalDate?, val max: L
         return value.takeIf { it.year in 1..9999 && it == it.coerceIn(min, upper) }?.toString()
     }
 
-    override fun dialog(activity: Activity, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit) =
-        dateDialog(activity, theme, commit)
+    override fun dialog(context: Context, theme: Int, show: (() -> Dialog) -> Unit, commit: (String) -> Unit) =
+        dateDialog(context, theme, commit)
 
-    fun dateDialog(activity: Activity, theme: Int, commit: (String) -> Unit): DatePickerDialog {
+    fun dateDialog(context: Context, theme: Int, commit: (String) -> Unit): DatePickerDialog {
         val start = day(LocalDate.now())
         val dialog = DatePickerDialog(
-            activity, theme, { _, y, m, d -> dateResult(y, m, d)?.let(commit) },
+            context, theme, { _, y, m, d -> dateResult(y, m, d)?.let(commit) },
             start.year, start.monthValue - 1, start.dayOfMonth,
         )
         val picker = dialog.datePicker
@@ -139,9 +146,11 @@ internal class PickerRequest(val value: Picker, val live: () -> Boolean) {
 internal fun SceneState.beginPicker(id: Int, gen: Int): PickerRequest? {
     val value = pickers[id] ?: return null
     val sceneGeneration = generation
+    val language = if (TEXT_LANGUAGE) nodes[id]?.language else null
     val request = PickerRequest(value) {
         val node = nodes[id]
         generation == sceneGeneration && node != null && node.generation == gen &&
+            (!TEXT_LANGUAGE || node.language == language) &&
             !node.isDisabled && !node.isFieldReadonly && node.isPressable && !node.isPointerNone &&
             !isHiddenByCoverOrInert(id) && pickers[id] == value
     }
@@ -166,6 +175,14 @@ internal fun SceneState.present(request: PickerRequest, make: () -> Dialog, stat
     }
     // Restoring the state of an open dialog shows it.
     if (state == null) dialog.show() else dialog.onRestoreInstanceState(state)
+    if (WINDOW_REQUESTS) dialog.context.secureNewWindow()
+    // The calendar header starts in the process locale. Its view joins the dialog on show.
+    if (TEXT_LANGUAGE) {
+        val configuration = dialog.context.resources.configuration
+        if (configuration.locales[0] != Locale.getDefault()) {
+            dialog.window?.decorView?.dispatchConfigurationChanged(configuration)
+        }
+    }
 }
 
 /** An open dialog keeps the layout it was made with, and in a window of another shape its buttons can be cut off. */
@@ -198,6 +215,12 @@ internal fun SceneState.showPicker(
         }
     }
     orientation = activity.resources.configuration.orientation
-    show { request.value.dialog(activity, theme, show, send) }
+    val locale = nodes.getValue(id).pickerLocale()
+    val context = if (TEXT_LANGUAGE && locale != activity.resources.configuration.locales[0]) {
+        ContextThemeWrapper(activity, theme).apply {
+            applyOverrideConfiguration(Configuration().apply { setLocale(locale) })
+        }
+    } else activity
+    show { request.value.dialog(context, theme, show, send) }
     return true
 }

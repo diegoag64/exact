@@ -13,10 +13,14 @@ impl LooksRow {
         self.state >> 2
     }
 
-    /// An element's own `:active` lowers to its press paint, so only a named child has a look of
-    /// state 3.
+    /// `:has(:active)` follows descendant controls. A positive distance instead names
+    /// the ancestor whose press this node shows. The node's own press uses its paint.
+    pub fn follows_controls(&self) -> bool {
+        self.state == 3
+    }
+
     pub(crate) fn has_state(&self) -> bool {
-        self.held() != 0 && self.state != 3
+        self.held() != 0
     }
 }
 

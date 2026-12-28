@@ -664,7 +664,45 @@ async function typeText(text){
   }
   return secure;
 }
+// Run an action of `aria-actions` as assistive technology does (LLP 1114.008). The browser gives the
+// names, and the button takes a click without the pointer or the focus.
+async function elementAction({target,name,refused}){
+  const fail=(reason,missing)=>{throw new InputRefusal('action',target,reason,missing);};
+  await gesture?.withdraw();
+  await observe('action',target);
+  const node=`${surface}.node(${JSON.stringify(target)})`;
+  const buttons=`(${node}.getAttribute('aria-actions')??'').split(/\\s+/).map(id=>document.getElementById(id)).filter(Boolean)`;
+  const state=await evaluate(`(node=>!node?{missing:true}:!node.checkVisibility({checkVisibilityCSS:true})||node.closest('[inert],[aria-hidden="true"]')?{hidden:true}:
+    {count:${buttons}.length,refusals:self.__exactTest?.refusals.length})(${node})`);
+  if(state.missing)fail('use a mounted test id',true);
+  if(state.hidden)fail('no screen reader reaches the element now');
+  const offered=[],objectGroup='exact-action';
+  try{
+    for(let n=0;n<state.count;n++){
+      const {result:{objectId}}=await call('Runtime.evaluate',{expression:`${buttons}[${n}]`,objectGroup});
+      const {nodes:[button]}=await call('Accessibility.getPartialAXTree',{objectId,fetchRelatives:false});
+      if(!button.ignored&&button.name?.value)offered.push({objectId,name:button.name.value,
+        disabled:!!button.properties?.some(({name,value})=>name==='disabled'&&value.value)});
+    }
+    const [button,other]=offered.filter(action=>action.name===name);
+    if(!button){
+      const names=offered.filter(action=>!action.disabled).map(action=>JSON.stringify(action.name));
+      fail(`it offers no action ${JSON.stringify(name)}. It offers `+(names.join(', ')||'none now'));
+    }
+    if(other)fail(`it offers several actions named ${JSON.stringify(name)}. Give their buttons different names`);
+    if(button.disabled){
+      if(refused)return;
+      fail(`the button of the action ${JSON.stringify(name)} is disabled`);
+    }
+    await call('Runtime.callFunctionOn',{objectId:button.objectId,functionDeclaration:'function(){this.click()}',userGesture:true});
+  }finally{await call('Runtime.releaseObjectGroup',{objectGroup});}
+  await observe('action',target);
+  const refusal=authored&&await evaluate(`__exactTest.refusals[${state.refusals}]`);
+  if(refused&&!refusal)fail('the app accepted the action');
+  if(refusal&&!refused)fail('the app refused the action: '+refusal);
+}
 async function runGesture(step){
+  if(step.form==='action')return elementAction(step);
   gesture??=(await import('./gestures.mjs')).gestures(
     {cdp,call,evaluate,surface,observe,traverse,inputBox,requireFocus,typeText,InputRefusal});
   return gesture(step);
@@ -1111,6 +1149,10 @@ async function act(record,receipt){
     await observe(op,value);
     const {verdict}=await evaluate(surface+'.frame()');
     return {input:{verdict,through:'platform'}};
+  }
+  if(op==='action'){
+    await elementAction({target:value.test_id,name:value.name});
+    return {input:{verdict:(await evaluate(surface+'.frame()')).verdict,through:'platform'}};
   }
   const kind=op==='type'?'input':'click',before=op==='back'?0:(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
   let secureType;

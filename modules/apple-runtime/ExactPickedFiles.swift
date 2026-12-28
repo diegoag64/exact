@@ -72,6 +72,12 @@ extension ExactSDKHost {
 }
 
 extension ExactModuleContext {
+  @_spi(Picker) public func registerPickedFiles(
+    _ directory: URL, paths: [(path: String, suffix: String)], for call: CallContext
+  ) throws {
+    try sdk(call).registerPickedFiles(directory, paths: paths)
+  }
+
   private func picked(_ path: String, _ call: CallContext) throws -> (
     app: ExactAppFiles, name: String
   ) {
@@ -141,31 +147,12 @@ extension ExactModuleContext {
   ) async throws -> Value {
     let (app, name) = try await picked(path, call)
     guard let source = try? app.open(path).file else { throw CocoaError(.fileReadNoSuchFile) }
-    let manager = FileManager.default
-    let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let url = folder.appendingPathComponent(name)
-    do {
-      try manager.createDirectory(
-        at: folder, withIntermediateDirectories: false,
-        attributes: [.posixPermissions: 0o700])
-    } catch {
-      throw CocoaError(.fileWriteUnknown)
+    let snapshot = try withExtendedLifetime(source) {
+      try ExactFileSnapshot(source.fileDescriptor, name: name)
     }
-    defer { try? manager.removeItem(at: folder) }
-    let fd = source.fileDescriptor
-    try withExtendedLifetime(source) {
-      if fclonefileat(fd, AT_FDCWD, url.path, 0) != 0 {
-        let output = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o400)
-        guard output >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { Darwin.close(output) }
-        guard fcopyfile(fd, output, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else {
-          throw CocoaError(.fileWriteUnknown)
-        }
-      }
-    }
-    guard chmod(url.path, 0o400) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    defer { snapshot.remove() }
     _ = try await sdk(call, grant: "fs.read")
-    let result = try await operation(url)
+    let result = try await operation(snapshot.url)
     try Task.checkCancellation()
     _ = try await sdk(call, grant: "fs.read")
     return result

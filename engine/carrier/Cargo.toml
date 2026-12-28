@@ -8,9 +8,11 @@ publish = false
 
 [features]
 # Builds the carrier of an app. The carrier itself and the hosts on a device leave it out.
-build = ["dep:exact-module-schema", "dep:sha2", "dep:toml", "dep:syn"]
+build = ["dep:exact-plan", "dep:exact-core-plan", "dep:exact-module-schema", "dep:sha2", "dep:toml", "dep:syn"]
 
 [dependencies]
+exact-plan = { path = "../../plan", optional = true }
+exact-core-plan = { path = "../core-plan", optional = true }
 exact-data-seam = { path = "../../data/seam" }
 exact-engine-api = { path = "../api" }
 exact-logic-abi = { path = "../../logic/abi" }

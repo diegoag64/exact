@@ -5,30 +5,60 @@ use crate::Refusal;
 pub struct Arg {
     pub name: &'static str,
     kind: Kind,
+    loose: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Number,
     String,
     Boolean,
+    List,
+    Color,
 }
 impl Arg {
     pub const fn number(name: &'static str) -> Self {
         Self {
             name,
             kind: Kind::Number,
+            loose: false,
         }
     }
     pub const fn string(name: &'static str) -> Self {
         Self {
             name,
             kind: Kind::String,
+            loose: false,
         }
     }
     pub const fn boolean(name: &'static str) -> Self {
         Self {
             name,
             kind: Kind::Boolean,
+            loose: false,
+        }
+    }
+    /// A list of numbers, which only a shader canvas takes (LLP 1181).
+    #[doc(hidden)]
+    pub const fn list(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: Kind::List,
+            loose: false,
+        }
+    }
+    /// Leaves the argument out of [`Args`] while a canvas passes another type, so that the surface
+    /// says so itself. A build still refuses a type that it knows to be wrong.
+    #[doc(hidden)]
+    pub const fn loose(mut self) -> Self {
+        self.loose = true;
+        self
+    }
+    /// A colour that the page names with `color("…")`.
+    pub const fn color(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: Kind::Color,
+            loose: false,
         }
     }
     fn kind(&self) -> &'static str {
@@ -36,6 +66,8 @@ impl Arg {
             Kind::Number => "number",
             Kind::String => "string",
             Kind::Boolean => "boolean",
+            Kind::List => "list",
+            Kind::Color => "color",
         }
     }
 }
@@ -50,6 +82,8 @@ enum Value {
     Number(f64),
     String(String),
     Boolean(bool),
+    List(Vec<f64>),
+    Color([u8; 4]),
 }
 impl Args {
     pub fn with_boolean(mut self, name: &'static str, value: bool) -> Self {
@@ -60,6 +94,31 @@ impl Args {
         match self.values.iter().find(|(n, _)| *n == name) {
             Some((_, Value::Boolean(value))) => Ok(*value),
             _ => Err(missing(name, "boolean")),
+        }
+    }
+    #[doc(hidden)]
+    pub fn with_list(mut self, name: &'static str, value: Vec<f64>) -> Self {
+        self.values.push((name, Value::List(value)));
+        self
+    }
+    #[doc(hidden)]
+    pub fn list(&self, name: &str) -> Result<&[f64], Refusal> {
+        match self.values.iter().find(|(n, _)| *n == name) {
+            Some((_, Value::List(value))) => Ok(value),
+            _ => Err(missing(name, "list")),
+        }
+    }
+    pub fn with_color(mut self, name: &'static str, rgba: [u8; 4]) -> Self {
+        self.values.push((name, Value::Color(rgba)));
+        self
+    }
+    /// Red, green, blue and alpha in sRGB, as they show at the canvas's place: under its
+    /// `color-scheme`, and under the scheme that the app or the system has now. The channels are
+    /// not multiplied by alpha.
+    pub fn color(&self, name: &str) -> Result<[u8; 4], Refusal> {
+        match self.values.iter().find(|(n, _)| *n == name) {
+            Some((_, Value::Color(rgba))) => Ok(*rgba),
+            _ => Err(missing(name, "color")),
         }
     }
     pub fn with_number(mut self, name: &'static str, value: f64) -> Self {
@@ -84,7 +143,8 @@ impl Args {
     }
     /// Reads what a host's engine wrote: the name, the type and the value of each argument,
     /// each a little-endian `u32` length and that many bytes. A number's value is its `f64`.
-    /// A boolean is one byte, 0 for false or 1 for true.
+    /// A boolean is one byte, 0 for false or 1 for true. A color is its four bytes. A list is
+    /// the `f64` of each number.
     #[doc(hidden)]
     pub fn read(surface: &str, declared: &[Arg], mut bytes: &[u8]) -> Result<Self, Refusal> {
         let mut fields = Vec::new();
@@ -97,14 +157,18 @@ impl Args {
         }
         let text = |bytes| std::str::from_utf8(bytes).unwrap_or_default();
         let (rows, _) = fields.as_chunks::<3>();
-        check(
-            surface,
-            declared,
-            rows.iter().map(|[name, kind, _]| (text(name), text(kind))),
-        )?;
+        let loose = |name| declared.iter().any(|arg| arg.loose && arg.name == name);
+        let passed = rows.iter().map(|[name, kind, _]| {
+            let name = text(name);
+            (name, if loose(name) { "" } else { text(kind) })
+        });
+        check(surface, declared, passed)?;
         let mut args = Self::default();
         for arg in declared {
             let value = rows.iter().find(|row| text(row[0]) == arg.name);
+            if value.is_some_and(|row| text(row[1]) != arg.kind()) {
+                continue;
+            }
             let value = value.map_or(&[][..], |row| row[2]);
             args = match arg.kind {
                 Kind::Number => {
@@ -112,6 +176,15 @@ impl Args {
                     args.with_number(arg.name, f64::from_le_bytes(bytes))
                 }
                 Kind::String => args.with_string(arg.name, text(value)),
+                Kind::List => {
+                    let (numbers, _) = value.as_chunks::<8>();
+                    let numbers = numbers.iter().map(|n| f64::from_le_bytes(*n)).collect();
+                    args.with_list(arg.name, numbers)
+                }
+                Kind::Color => {
+                    let rgba = value.try_into().map_err(|_| missing(arg.name, "color"))?;
+                    args.with_color(arg.name, rgba)
+                }
                 Kind::Boolean => match value {
                     [0] => args.with_boolean(arg.name, false),
                     [1] => args.with_boolean(arg.name, true),

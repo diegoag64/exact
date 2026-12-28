@@ -25,6 +25,12 @@ impl Manifest {
         self.channel_rows().filter_map(|row| row["id"].as_str())
     }
 
+    /// The importance that app.json gives a declared channel.
+    pub(super) fn channel_importance(&self, id: &str) -> Option<&str> {
+        let row = self.channel_rows().find(|row| row["id"] == id)?;
+        Some(row["importance"].as_str().unwrap_or("default"))
+    }
+
     /// The extension and the bytes of `host.android.notificationIcon`.
     pub fn notification_icon(&self, app_dir: &Path) -> Result<Option<(&str, Vec<u8>)>, String> {
         let Some(path) = self.json["host"]["android"]["notificationIcon"].as_str() else {

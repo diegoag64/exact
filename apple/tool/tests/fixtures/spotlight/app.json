@@ -1,0 +1,5 @@
+{
+  "app": { "id": "org.example.savedarticles", "name": "SavedArticles" },
+  "packages": ["local/library"],
+  "grants": ["app.spotlight"]
+}

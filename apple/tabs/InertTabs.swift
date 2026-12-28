@@ -1,11 +1,9 @@
 import ObjectiveC
 import UIKit
 
-/// UIKit takes no word on a tab that leaves it out of accessibility or keyboard focus, so this
-/// hides the views that UIKit draws for an inert tab. It finds them by the frame of the tab. The
-/// floating bar of an iPad reports the frame in the sidebar, and an older system none, so there
-/// the label tells. UIKit can give such a view to another tab, so the host asks again at each
-/// layout and whenever the accessibility tree is read.
+/// UIKit can report a sidebar frame for a floating tab. The collection index distinguishes
+/// tabs with the same spoken name. UIKit reuses cells, so refresh them at layout and when
+/// reading the accessibility tree.
 @MainActor func hideInertTabs(_ host: TabBarHost) {
   let held = objc_getAssociatedObject(host, HiddenTabs.key) as? HiddenTabs
   for view in held?.views.allObjects ?? [] { setInert(view, false) }
@@ -20,6 +18,14 @@ import UIKit
     frames = zip(host.currentItems, bar.tabs).filter(\.0.inert).compactMap { $1.frame(in: root) }
       .filter { !$0.isEmpty }
   }
+  // UIKit draws the search button outside the floating collection. A second
+  // search request is an ordinary tab, so use the actual UISearchTab.
+  var fixed = host.currentItems
+  if #available(iOS 18.0, *), let search = bar.tabs.firstIndex(where: { $0 is UISearchTab }),
+    fixed.indices.contains(search)
+  {
+    fixed.remove(at: search)
+  }
   let labels = Set(host.currentItems.filter(\.inert).map(\.label))
     .subtracting(host.currentItems.filter { !$0.inert }.map(\.label))
   func cell(_ view: UIView) -> UIView? {
@@ -29,6 +35,25 @@ import UIKit
   func shows(_ view: UIView) -> Bool {
     let frame = view.convert(view.bounds, to: root)
     if frames.contains(where: { near($0, frame) && near(frame, $0) }) { return true }
+    // Both the floating bar and sidebar can be mounted. Match each in its own collection,
+    // where the fixed tabs keep their authored order even in a right-to-left layout.
+    if view is UICollectionViewCell || view.accessibilityLabel != nil,
+      let item = cell(view) as? UICollectionViewCell,
+      let collection = sequence(first: view, next: \.superview)
+        .first(where: { $0 is UICollectionView }) as? UICollectionView,
+      let path = collection.indexPath(for: item), path.section == 0
+    {
+      let title = (item.contentConfiguration as? UIListContentConfiguration)?.text
+      let tabs = title == nil ? fixed : host.currentItems
+      if collection.numberOfItems(inSection: path.section) == tabs.count,
+        tabs.indices.contains(path.item)
+      {
+        let tab = tabs[path.item]
+        if title.map({ $0 == tab.title }) ?? (view.accessibilityLabel == tab.label) {
+          return tab.inert
+        }
+      }
+    }
     guard let label = view.accessibilityLabel, labels.contains(label) else { return false }
     return cell(view) != nil || view.isDescendant(of: bar.tabBar)
   }

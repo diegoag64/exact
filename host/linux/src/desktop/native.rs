@@ -585,12 +585,14 @@ impl Native {
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
         let applying: LazyCell<Rc<Cell<bool>>> = LazyCell::default();
-        let edit =
-            (c.kind == Kind::Field).then(|| FieldEdit::new(c.target, serial.clone(), tx.clone()));
+        let edit = (c.kind == Kind::Field)
+            .then(|| FieldEdit::new(c.target, serial.clone(), tx.clone(), mounts));
         let target = c.target;
         let motion = tx.clone();
         #[cfg(feature = "context-menus")]
         let context = tx.clone();
+        #[cfg(feature = "commands")]
+        let contacts = tx.clone();
         let drag = (tx.clone(), serial);
         let scroll = c
             .port
@@ -606,7 +608,7 @@ impl Native {
             .as_ref()
             .map(|_| forms::picker::Field::new(target, tx.clone()));
         #[cfg(feature = "commands")]
-        let kept = forms::Kept::new(c.kind, target, &tx, &applying);
+        let kept = forms::Kept::new(c, &tx, &applying);
         #[cfg(feature = "providers")]
         let mut child = None;
         let fresh = revealed.is_none();
@@ -658,7 +660,6 @@ impl Native {
                 let field = hints::new();
                 let editor = edit.as_ref().unwrap();
                 let observe = editor.observe(tx.clone(), field.upcast_ref(), applying.clone());
-                let changed = editor.changed(applying.clone());
                 field.connect_preedit_changed(move |_, text| observe(text));
                 let (weak, writes) = (Rc::downgrade(editor), applying.clone());
                 field.buffer().connect_insert_text(move |b, at, text| {
@@ -670,11 +671,7 @@ impl Native {
                     b.stop_signal_emission_by_name("insert-text");
                     b.insert(at, &text[..fits]);
                 });
-                field.buffer().connect_changed(move |b| {
-                    fields::keep_language(b);
-                    let (start, end) = b.bounds();
-                    changed(b.text(&start, &end, true).into());
-                });
+                editor.watch_buffer(&field.buffer(), applying.clone());
                 ScrolledWindow::builder()
                     .child(&field)
                     .has_frame(true)
@@ -808,6 +805,14 @@ impl Native {
             });
             widget.add_controller(controller);
         }
+        #[cfg(feature = "commands")]
+        if c.meta.pointer.any() {
+            let slider = match &kept {
+                Some(forms::Kept::Range(slide)) => Some(slide.trail.clone()),
+                _ => None,
+            };
+            contacts::attach(&widget, target, c.meta.pointer, slider, contacts);
+        }
         #[cfg(feature = "context-menus")]
         if layers::asks_context(&c.meta) {
             layers::watch_context(&widget, target, c.kind == Kind::Field, &context);
@@ -874,7 +879,9 @@ impl Native {
             if !rows::plain(c) {
                 group.imp().bound.set(true);
             }
-            group.imp().passive.set(c.passive);
+            // What such an element holds can still tell it of the pointer.
+            let ignored = c.meta.pointer_ignored && layers::hears_pointer(&c.meta);
+            group.imp().passive.set(c.passive || ignored);
             group.imp().single.set(false);
             // Fixed clips by default, including a child's shadow and focus ring.
             w.set_overflow(if (c.passive || c.spills) && !c.meta.height_owner {
@@ -1173,6 +1180,8 @@ impl Native {
             field.update_property(&[Property::Label(name), Property::MultiLine(true)]);
             let edit = self.edit.as_ref().unwrap();
             edit.limit.set(c.meta.maxlength());
+            #[cfg(feature = "commands")]
+            edit.markdown.set(c.meta.markup_markdown);
             hints::apply(field, c, edit);
             let buffer = field.buffer();
             fields::speak_area(field, c.language);

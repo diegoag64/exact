@@ -58,13 +58,20 @@ pub(crate) fn open_roles(
     Some(())
 }
 
+/// Whether an animation follows its own element through a scroller.
+pub fn follows_view(declaration: &Declaration) -> bool {
+    use exact_core_plan::paint::Timeline::Consumer;
+    use exact_scene::motion::{VIEW_X, VIEW_Y};
+    let mut modes = declaration.in_modes().iter();
+    modes.any(|d| matches!(d, Declaration::Timeline(Consumer(VIEW_X | VIEW_Y))))
+}
+
 /// Reads a style value for Android.
 ///
 /// Android resolves a system caret at the field, where the palette and
 /// any local accent are known. A fixed theme override still supplies a pair.
 pub(crate) fn android(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declaration> {
-    use exact_core_plan::paint::{PaintOp, Timeline};
-    use exact_scene::motion::{VIEW_X, VIEW_Y};
+    use exact_core_plan::paint::PaintOp;
     if let Some(word) = value
         .as_str()
         .filter(|_| binding.is_style(StyleId::CaretColor))
@@ -83,17 +90,10 @@ pub(crate) fn android(plan: &Plan, binding: &BindingsRow, value: &Value) -> Opti
         }
     }
     let declaration = parse_in_column(plan, binding, value, Column::Web)?;
-    let view_timeline = binding.is_style(StyleId::AnimationTimeline)
-        && declaration.in_modes().iter().any(|d| {
-            matches!(
-                d,
-                Declaration::Timeline(Timeline::Consumer(VIEW_X | VIEW_Y))
-            )
-        });
     // The canvas blurs a picture. It draws no shadow of what a picture covers.
     let shadow = binding.is_style(StyleId::Filter)
         && (declaration.in_modes().iter()).any(|d| matches!(d, Declaration::Shadows(_)));
-    (!shadow && !view_timeline).then_some(declaration)
+    (!shadow && !follows_view(&declaration)).then_some(declaration)
 }
 
 fn caret_role(plan: &Plan, word: &str) -> Option<u8> {

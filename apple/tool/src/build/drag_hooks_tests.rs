@@ -222,7 +222,7 @@ fs.read app:/tmp`;"#,
         )
         .unwrap();
         let (plan, map) = contract::compile_path_mapped(&entry).unwrap();
-        let reads = crate::build::stage_drag_reads(root, &plan, &map);
+        let reads = crate::build::stage_file_reads(root, &plan, &map, None);
         if allowed {
             reads.unwrap();
             if file.contains("app:/tmp/") {
@@ -257,7 +257,7 @@ fn rebuilding_without_drag_files_removes_the_read_table() {
     ] {
         std::fs::write(&entry, format!("component App:\n  view:\n    {link}\n")).unwrap();
         let (plan, map) = contract::compile_path_mapped(&entry).unwrap();
-        crate::build::stage_drag_reads(root, &plan, &map).unwrap();
+        crate::build::stage_file_reads(root, &plan, &map, None).unwrap();
         assert_eq!(root.join("ExactDragReads.json").exists(), expected);
     }
 }

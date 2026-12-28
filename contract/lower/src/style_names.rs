@@ -21,31 +21,28 @@ macro_rules! define_style_names {
     };
 }
 
-const fn before(a: &[u8], b: &[u8]) -> bool {
-    let mut i = 0;
-    while i < a.len() && i < b.len() && a[i] == b[i] {
-        i += 1;
+// Every attribute asks for its style row, including names outside the table.
+// Keep the index below half full, with zero marking the end of a probe.
+const SLOTS: usize = (STYLE_NAMES.len() * 2 + 1).next_power_of_two();
+
+const fn bucket(name: &str) -> usize {
+    let bytes = name.as_bytes();
+    let n = bytes.len();
+    if n == 0 {
+        return 0;
     }
-    i < b.len() && (i == a.len() || a[i] < b[i])
+    (n * 31 + bytes[0] as usize * 17 + bytes[n / 2] as usize * 7 + bytes[n - 1] as usize) % SLOTS
 }
 
-/// The rows of [`STYLE_NAMES`] in the order of their names. A `match` on the names compares them
-/// one after another, and every attribute of a page asks.
-static BY_NAME: [u16; STYLE_NAMES.len()] = {
-    let mut rows = [0; STYLE_NAMES.len()];
+static BY_NAME: [u16; SLOTS] = {
+    let mut rows = [0; SLOTS];
     let mut row = 0;
-    while row < rows.len() {
-        let mut at = row;
-        while at > 0
-            && before(
-                STYLE_NAMES[row].0.as_bytes(),
-                STYLE_NAMES[rows[at - 1] as usize].0.as_bytes(),
-            )
-        {
-            rows[at] = rows[at - 1];
-            at -= 1;
+    while row < STYLE_NAMES.len() {
+        let mut at = bucket(STYLE_NAMES[row].0);
+        while rows[at] != 0 {
+            at = (at + 1) % SLOTS;
         }
-        rows[at] = row as u16;
+        rows[at] = (row + 1) as u16;
         row += 1;
     }
     rows
@@ -53,9 +50,15 @@ static BY_NAME: [u16; STYLE_NAMES.len()] = {
 
 /// The target of a style attribute, if `name` is one.
 pub fn lookup(name: &str) -> Option<AttrTarget> {
-    let row = |&row: &u16| &STYLE_NAMES[row as usize];
-    let at = BY_NAME.binary_search_by(|at| row(at).0.cmp(name)).ok()?;
-    Some(row(&BY_NAME[at]).2.clone())
+    let mut at = bucket(name);
+    while BY_NAME[at] != 0 {
+        let row = &STYLE_NAMES[BY_NAME[at] as usize - 1];
+        if row.0 == name {
+            return Some(row.2.clone());
+        }
+        at = (at + 1) % SLOTS;
+    }
+    None
 }
 
 #[rustfmt::skip]
@@ -152,6 +155,7 @@ define_style_names! {
     ("position-try-fallbacks", "css CSS Anchor Positioning 1", AttrTarget::Styles(&[StyleId::PositionTryFallbacks])),
     ("position-area", "css CSS Anchor Positioning 1", AttrTarget::Styles(&[StyleId::PositionArea])),
     ("text-decoration-line", "css CSS Text Decoration 3", AttrTarget::Styles(&[StyleId::TextDecorationLine])),
+    ("text-decoration-color", "css CSS Text Decoration 3", AttrTarget::Styles(&[StyleId::TextDecorationColor])),
     // @ref LLP 1064 D5
     ("text-transform", "css CSS Text 3", AttrTarget::Styles(&[StyleId::TextTransform])),
     ("font-size", "css CSS Fonts 4", AttrTarget::Styles(&[StyleId::FontSize])),
@@ -364,6 +368,7 @@ define_style_names! {
     ("-exact-symbol-rendering", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolRendering])),
     ("-exact-symbol-variant", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolVariant])),
     ("-exact-allows-tightening", "exact LLP 1077", AttrTarget::Styles(&[StyleId::AllowsTightening])),
+    ("-exact-max-text-size", "exact LLP 1172.015", AttrTarget::Styles(&[StyleId::MaxTextSize])),
     ("-exact-tint-adjustment", "exact LLP 1077", AttrTarget::Styles(&[StyleId::TintAdjustment])),
     // @ref LLP 1121 D5 — a subtree's app modes, pinned.
     ("-exact-mode", "exact LLP 1121", AttrTarget::Styles(&[StyleId::Mode])),

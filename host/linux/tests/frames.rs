@@ -1020,9 +1020,20 @@ fn seeded_app_that_a_frame_cannot_show_is_refused_by_name() {
     let kept = "component App\n  state score = 0 persist\n  view\n    text `${score}`\n";
     let error = open_error(kept);
     assert!(error.contains("persist"), "{error}");
-    let lang = "component App\n  state size = 7\n  action seek(n: number)\n    size = langOf(\"tile\").length + n\n  view\n    box id=\"tile\" width=size\n";
-    let error = open_error(lang);
-    assert!(error.contains("langOf"), "{error}");
+    for (read, named) in [
+        ("langOf(\"tile\").length", "langOf"),
+        ("elementsFromPoint(1, 1).length", "elementsFromPoint"),
+        (
+            "(match elementFromPoint(1, 1) { case some(id) => 1, case none => 0 })",
+            "elementFromPoint",
+        ),
+    ] {
+        let error = open_error(&format!(
+            "component App\n  state size = 7\n  action seek(n: number)\n    size = {read} + n\n  view\n    box id=\"tile\" width=size\n"
+        ));
+        let expected = format!("remove {named}(). Frames cannot answer it");
+        assert!(error.contains(&expected), "{error}");
+    }
 }
 
 fn open_error(source: &str) -> String {
@@ -1066,4 +1077,64 @@ component App
     frames.press(5, 15).unwrap();
     assert_eq!(frames.take_links(), [""; 0]);
     assert_eq!(pixel(&frames.frame(), 60, 40), [0, 0, 255, 255]);
+}
+
+/// How many pixels are reddish, greenish, bluish and nearly black. A line can be spread over two rows.
+fn inks(frame: &Frame<'_>, width: usize, height: usize) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for at in 0..width * height {
+        let [b, g, r, _] = pixel(frame, at % width, at / width).map(i32::from);
+        let more = |ink: i32, others: [i32; 2]| others.iter().all(|other| ink > other + 60);
+        let found = [
+            more(r, [g, b]),
+            more(g, [r, b]),
+            more(b, [r, g]),
+            r.max(g).max(b) < 100,
+        ];
+        if let Some(ink) = found.iter().position(|found| *found) {
+            counts[ink] += 1;
+        }
+    }
+    counts
+}
+
+#[test]
+fn seeded_lines_of_a_text_have_the_colour_of_the_box_that_draws_them() {
+    let shown = |text: &str| {
+        let source = format!(
+            "component App\n  state dark = false\n  view\n    column width=200 height=120 background-color=\"#ffffff\" color=\"#000000\" font-size=20\n{text}"
+        );
+        let mut frames = sized(&source, 200, 120, 1.).unwrap();
+        frames.advance(STEP).unwrap();
+        inks(&frames.frame(), 200, 120)
+    };
+    // Three lines of black letters with both lines.
+    let [red, green, blue, black] = shown(
+        "      text \"One two three four five six seven eight\" width=150 text-decoration=\"underline #00ff00\"\n",
+    );
+    assert!(green > 200 && black > 200, "{green} {black}");
+    assert_eq!([red, blue], [0; 2]);
+    let both = "      text width=150 text-decoration=\"underline #00ff00\":\n        text \"One two three four five six seven eight\" text-decoration=\"line-through #ff0000\"\n";
+    let [red, green, blue, black] = shown(both);
+    assert!(
+        red > 200 && green > 200 && black > 200,
+        "{red} {green} {black}"
+    );
+    assert_eq!(blue, 0);
+    // A link keeps the line of its own, in the colour of its letters.
+    let link = "      text text-decoration=\"underline #00ff00\":\n        text \"Read \"\n        text \"terms\" color=\"#0000ff\" text-decoration=\"underline\"\n";
+    let [red, green, blue, _] = shown(link);
+    let [_, all, _, _] = shown(&link.replace(" text-decoration=\"underline\"", ""));
+    assert!(
+        blue > 40 && green > 30 && all > green + 30,
+        "{blue} {green} {all}"
+    );
+    assert_eq!(red, 0);
+    // A pair of colours follows the scheme.
+    let paired = |scheme: &str| {
+        shown(&format!("      text \"Sale\" color-scheme=\"{scheme}\" text-decoration=\"light-dark(#ff0000, #0000ff) underline\"\n"))
+    };
+    let ([red, _, none, _], [no, _, blue, _]) = (paired("light"), paired("dark"));
+    assert!(red > 30 && blue > 30, "{red} {blue}");
+    assert_eq!([none, no], [0; 2]);
 }

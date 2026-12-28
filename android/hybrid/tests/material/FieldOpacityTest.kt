@@ -68,6 +68,20 @@ class FieldOpacityTest {
         fields.sync(darkMode = false)
         assertEquals("A change on the way", listOf(0.25f, 1f), shown())
         assertEquals("The field is in its place", 0f, fields.bindings.getValue(name.id).view.translationX, 0f)
+        // A page that keeps its opacity as it goes down by its own keyframes. It is as large as the one beneath.
+        fun sinks(byPx: Float) = fields.applyPredictiveBackTransform(
+            ExactPredictiveBack.StackFrame(
+                outgoingTxPx = 0f, outgoingTyPx = byPx, outgoingScale = 1f, pivotXPx = 100f, pivotYPx = 20f,
+                cornerRadiusPx = 0f, scrimAlpha = 0f, borderAlpha = 0f, incomingTxPx = 0f, incomingScale = 1f,
+                outgoingAlpha = 1f, incomingAlpha = 0f, slides = true, over = true,
+            ).also { it.scaleY = 1f },
+            here.id, 0f, 0f,
+        )
+        name.height = 20f
+        sinks(19f)
+        assertEquals("The page still covers a part of the field", listOf(0f, 1f), shown())
+        sinks(20f)
+        assertEquals("The page has left the field", listOf(0.5f, 1f), shown())
         fields.clearPredictiveBackTransform()
         assertEquals(listOf(0.5f, 1f), shown())
     }

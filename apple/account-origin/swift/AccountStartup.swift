@@ -5,12 +5,12 @@ enum MacAccountStartup {
   static func begin(in view: SessionView) {
     guard let window = view.window as? ExactWindow, let host = origin(under: view) else { return }
     view.originStartupStorage = host
-    host.onMount = { [weak window] raw in
+    host.onMount = { [weak window, pictures = host.entries.showPictures] raw in
       guard let window, let old = window.sessionView, !old.retired else {
         if let raw { exact_session_free(raw) }
         return
       }
-      replace(old, in: window, at: "/", with: raw)
+      replace(old, in: window, at: "/", with: raw, pictures: pictures)
     }
     host.onRefusal = { [weak window] in window?.sessionView?.presentRefusal($0) }
     host.onUpdate = { [weak window] in window?.sessionView?.take() }
@@ -51,7 +51,8 @@ enum MacAccountStartup {
 
   /// Puts a new page in the place of `old`, which shows `raw` from `url` on, or nothing.
   static func replace(
-    _ old: SessionView, in window: ExactWindow, at url: String, with raw: UnsafeMutableRawPointer?
+    _ old: SessionView, in window: ExactWindow, at url: String, with raw: UnsafeMutableRawPointer?,
+    pictures: ((AnyObject) -> Void)?
   ) {
     // A retired view may still own a field editor, a draft and a pending sheet.
     old.teardownForTermination()
@@ -59,6 +60,7 @@ enum MacAccountStartup {
       planData: Data(), startURL: url, frame: old.frame, sessionId: old.sessionId,
       isPrimary: old.isPrimaryWindow)
     next.originStartupStorage = old.originStartupStorage
+    pictures?(next)
     next.autoresizingMask = [.width, .height]
     next.appearance = old.appearance
     window.contentView = next

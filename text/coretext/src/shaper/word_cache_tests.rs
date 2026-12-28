@@ -1,15 +1,14 @@
 use super::*;
 
 #[test]
-fn isolated_runs_use_the_cache_without_certifying_word_boundaries() {
+fn isolated_runs_use_the_cache() {
     let mut shaper = CoreTextShaper::default();
     let style = FontStyle::default();
     let code = "let x = 0;\r\n\treturn x;\n";
     let font = shaper.fallback(code, &style, Lang(0))[0].1;
+    shaper.pairs.insert(font, Lang(0), None);
     assert!(shaper.scratch.utf16.units.is_empty());
-    // The first word exceeds the assembly limit, even on a certified face.
-    let long = "a".repeat(MAX_CACHED_WORD_BYTES + 1);
-    let text = format!("{long} {long}");
+    let text = "let y = 1; ".repeat(12);
     let req = ShapeRequest {
         paragraph: &text,
         shared: None,
@@ -28,7 +27,7 @@ fn isolated_runs_use_the_cache_without_certifying_word_boundaries() {
         level: req.level,
         features: req.features,
     };
-    assert!(!shaper.word_cache.get(&key, &text).unwrap().concat_safe);
+    assert!(shaper.word_cache.get(&key, &text).is_some());
     assert_eq!(shaper.try_shape_isolated_run(&req), Some(first.clone()));
     shaper.scratch.utf16.units.clear();
     assert_eq!(shaper.shape(&req), first);
@@ -39,24 +38,7 @@ fn isolated_runs_use_the_cache_without_certifying_word_boundaries() {
 }
 
 #[test]
-fn a_word_batch_must_fit_the_remaining_glyph_budget() {
-    let mut shaper = CoreTextShaper::default();
-    let font = FontId(0).at_size(16.);
-    let text = "café noir";
-    let expected = shaper.shape(&make_ltr_req(text, font, FeatureSetId(0)));
-    let count = expected.glyphs.len();
-    shaper.scratch.utf16.fill(text);
-    let string = attributed(&shaper.scratch.utf16.units, shaper.fonts.font(font), None);
-    let line = CtLine::from_attributed(&string);
-    let runs = line.glyph_runs();
-    assert_eq!(runs.len(), 1);
-    let mut extract = |limit| shaper.extract_clean_run_glyphs(&runs[0], Some(limit));
-    assert!(extract(count - 1).is_none());
-    assert_eq!(extract(count).as_deref(), Some(expected.glyphs.as_ref()));
-}
-
-#[test]
-fn glyph_limit_applies_to_upgrades_and_oversized_runs() {
+fn glyph_limit_applies_to_oversized_runs() {
     let key = WordCacheKey {
         font: FontId(0),
         lang: Lang(0),
@@ -70,22 +52,20 @@ fn glyph_limit_applies_to_upgrades_and_oversized_runs() {
         y_offset: 0.,
         cluster: 0,
     };
-    let entry = |len, concat_safe| CachedWord {
+    let entry = |len| CachedWord {
         glyphs: vec![glyph; len].into_boxed_slice(),
         cluster_count: 1,
         safe_interior_clusters: Box::default(),
-        concat_safe,
     };
     let mut cache = WordCache::default();
-    cache.insert(key, "a", entry(MAX_WORD_CACHE_GLYPHS - 1, false));
-    cache.insert(key, "b", entry(1, false));
-    cache.insert(key, "b", entry(2, true));
+    cache.insert(key, "a", entry(MAX_WORD_CACHE_GLYPHS - 1));
+    cache.insert(key, "b", entry(1));
+    cache.insert(key, "e", entry(2));
     assert!(cache.total_glyphs <= MAX_WORD_CACHE_GLYPHS);
-    cache.insert(key, "c", entry(MAX_WORD_CACHE_GLYPHS + 1, false));
+    cache.insert(key, "c", entry(MAX_WORD_CACHE_GLYPHS + 1));
     assert!(cache.get(&key, "c").is_none());
-    cache.insert(key, "d", entry(1, false));
-    assert_eq!(cache.total_glyphs, 1);
-    assert_eq!(cache.len(), 1);
+    cache.insert(key, "d", entry(1));
+    assert_eq!((cache.total_glyphs, cache.len()), (3, 2));
 }
 
 fn make_ltr_req<'a>(text: &'a str, font: FontId, features: FeatureSetId) -> ShapeRequest<'a> {
@@ -100,101 +80,6 @@ fn make_ltr_req<'a>(text: &'a str, font: FontId, features: FeatureSetId) -> Shap
         script: exact_layout::Script(0),
         lang: Lang(0),
     }
-}
-
-#[test]
-fn inline_and_spilled_word_cache_assembly_matches_fresh_shaper() {
-    let mut shaper = CoreTextShaper::default();
-    let style = FontStyle {
-        font: FontId(0),
-        size: 14.0,
-        ..Default::default()
-    };
-    let seed = "alpha beta gamma delta epsilon theta lambda sigma omega";
-    let font = shaper.fallback(seed, &style, Lang(0))[0].1;
-    let _ = shaper.shape(&make_ltr_req(seed, font, style.features));
-    let _ = shaper.shape(&make_ltr_req(" ", font, style.features));
-
-    let small = "omega  alpha gamma beta delta epsilon theta lambda sigma";
-    let large = "alpha beta gamma delta epsilon theta lambda sigma omega ".repeat(10);
-    let large = large.trim_end();
-    for text in [small, large] {
-        shaper.scratch.utf16.units.clear();
-        let cached_run = shaper.shape(&make_ltr_req(text, font, style.features));
-        assert!(
-            shaper.scratch.utf16.units.is_empty(),
-            "all-hit paragraph should assemble without calling Core Text: len={}",
-            text.len()
-        );
-        let mut fresh = CoreTextShaper::default();
-        let fresh_font = fresh.fallback(text, &style, Lang(0))[0].1;
-        let oracle_run = fresh.shape(&make_ltr_req(text, fresh_font, style.features));
-        assert_eq!(cached_run.glyphs, oracle_run.glyphs);
-        assert_eq!(cached_run.unsafe_to_break, oracle_run.unsafe_to_break);
-        assert_eq!(cached_run.unsafe_to_concat, oracle_run.unsafe_to_concat);
-    }
-}
-
-#[test]
-fn uncertifiable_word_cache_bails_early_and_matches_fresh_shaper() {
-    let mut shaper = CoreTextShaper::default();
-    let mut fresh = CoreTextShaper::default();
-    let style = FontStyle {
-        font: FontId(0),
-        size: 14.0,
-        ..Default::default()
-    };
-    // 'j' in SF Pro has negative left overhang, so "jumps" fails edge certification.
-    let seed = "quick brown fox jumps over lazy dog";
-    let font = shaper.fallback(seed, &style, Lang(0))[0].1;
-    let fresh_font = fresh.fallback(seed, &style, Lang(0))[0].1;
-    let _ = shaper.shape(&make_ltr_req(seed, font, style.features));
-    let key = WordCacheKey {
-        font,
-        lang: Lang(0),
-        level: BidiLevel(0),
-        features: style.features,
-    };
-    assert!(
-        shaper
-            .word_cache
-            .uncertifiable
-            .get(&key)
-            .is_some_and(|s| s.contains("jumps")),
-        "negative-overhang word should be recorded in uncertifiable cache"
-    );
-    let text = "lazy dog jumps over brown fox quick";
-    shaper.shape(&make_ltr_req(" ", font, style.features));
-    shaper.scratch.utf16.units.clear();
-    let req = make_ltr_req(text, font, style.features);
-    assert!(shaper.try_shape_ltr_words(&req).is_none());
-    assert!(
-        shaper.scratch.utf16.units.is_empty(),
-        "retried a rejected batch"
-    );
-    let got = shaper.shape(&req);
-    let expected = fresh.shape(&make_ltr_req(text, fresh_font, style.features));
-    assert_eq!(got, expected);
-    shaper.reset_session_caches();
-    assert!(shaper.word_cache.uncertifiable.is_empty());
-}
-
-#[test]
-fn record_unique_deduplicates_past_linear_threshold_preserving_order() {
-    let mut list = Vec::new();
-    let mut set = None;
-    let words = [
-        "w0", "w1", "w2", "w1", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w0", "w8", "w10", "w11",
-        "w10",
-    ];
-    for w in words {
-        record_unique(&mut list, &mut set, w);
-    }
-    assert!(set.is_some());
-    assert_eq!(
-        list,
-        vec!["w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9", "w10", "w11"]
-    );
 }
 
 #[test]
@@ -399,33 +284,6 @@ fn post_burst_scratch_trim_exhausted_fallback_drop_and_reset_reclaim_buffers() {
 }
 
 #[test]
-fn rejected_words_share_the_session_limit_with_cached_runs() {
-    let mut cache = WordCache::default();
-    let mut key = WordCacheKey::from_req(&make_ltr_req("j", FontId(0), FeatureSetId(0)));
-    for i in 0..=MAX_WORD_CACHE_ENTRIES {
-        key.lang = Lang((i % 2) as u32);
-        let word = format!("j{i}");
-        cache.mark_uncertifiable(key, &word);
-        cache.mark_uncertifiable(key, &word);
-    }
-    let kept: usize = cache.uncertifiable.values().map(|set| set.len()).sum();
-    assert_eq!(kept, MAX_WORD_CACHE_ENTRIES);
-    assert_eq!(cache.len(), kept);
-    cache.insert(
-        key,
-        "a",
-        CachedWord {
-            glyphs: Box::default(),
-            cluster_count: 0,
-            safe_interior_clusters: Box::default(),
-            concat_safe: false,
-        },
-    );
-    assert_eq!(cache.len(), 1);
-    assert_eq!(cache.uncertifiable.capacity(), 0);
-}
-
-#[test]
 fn tokenization_releases_the_utf16_offset_table_at_the_limit() {
     let mut shaper = CoreTextShaper::default();
     let text = "é".repeat(SCRATCH_HIGH_WATER / 2);
@@ -462,7 +320,6 @@ fn rollover_keeps_a_reread_word_and_evicts_its_cold_neighbor() {
         glyphs: Box::default(),
         cluster_count: 0,
         safe_interior_clusters: Box::default(),
-        concat_safe: false,
     };
     for i in 0..MAX_WORD_CACHE_ENTRIES {
         shaper.word_cache.insert(key, &i.to_string(), word.clone());
@@ -484,7 +341,6 @@ fn clear_releases_oversized_word_cache_tables() {
         glyphs: Box::default(),
         cluster_count: 0,
         safe_interior_clusters: Box::default(),
-        concat_safe: false,
     };
     let cache = &mut shaper.word_cache;
     for i in 0..512 {
@@ -493,7 +349,6 @@ fn clear_releases_oversized_word_cache_tables() {
             ..key
         };
         cache.insert(face, "a", word.clone());
-        cache.mark_uncertifiable(face, "j");
     }
     cache.rotate();
     assert_eq!(cache.buckets[1].len(), 512);
@@ -502,9 +357,7 @@ fn clear_releases_oversized_word_cache_tables() {
     assert_eq!(cache.buckets[0].capacity(), 0);
     cache.insert(key, "c", word);
     assert!(cache.buckets.iter().all(|g| !g.is_empty()));
-    assert_eq!(cache.uncertifiable.len(), 512);
     cache.clear();
     assert_eq!(cache.len(), 0);
     assert!(cache.buckets.iter().all(|g| g.capacity() == 0));
-    assert_eq!(cache.uncertifiable.capacity(), 0);
 }

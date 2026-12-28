@@ -24,6 +24,11 @@ impl Data for Entity {
         w.u32(self.index);
         w.u32(self.generation);
     }
+    const SIZE: Option<usize> = Some(8);
+    #[inline(always)]
+    fn place(&self, out: &mut [u8]) {
+        [self.index, self.generation].place(out);
+    }
     fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
         Ok(Self {
             index: r.u32()?,

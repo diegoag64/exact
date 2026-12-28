@@ -51,10 +51,11 @@ fn click_tap_and_css_attr_hints_name_the_repair() {
         msg.contains("sync, async, auto"),
         "expected the supported decoding hints, got: {msg}"
     );
-    let (id, msg) =
-        compile_err("component App:\n  view:\n    column -exact-safe-area-extend=\"top\"\n");
+    let (id, msg) = compile_err(
+        "component App:\n  view:\n    text \"caption\" -exact-safe-area-extend=\"top\"\n",
+    );
     assert_eq!(id, "lower-attr-tag");
-    assert!(msg.contains("belongs to `image`"), "{msg}");
+    assert!(msg.contains("`image`") && msg.contains("`column`"), "{msg}");
 }
 
 #[test]

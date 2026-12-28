@@ -56,16 +56,22 @@ export { ask };"#;
 
 fn module(source: &str, origin: &str, other: &str) -> Vec<u8> {
     let source = source.replace("ORIGIN", origin).replace("OTHER", other);
+    granted(
+        &source,
+        &[
+            format!("net.fetch {origin}"),
+            "fs.read app:/data".into(),
+            "fs.write app:/data".into(),
+        ],
+    )
+}
+
+fn granted(source: &str, grants: &[String]) -> Vec<u8> {
     let range = source.rfind("export {").unwrap()..source.len();
     let names = [("ask".to_owned(), "ask".to_owned())];
-    let input = BundleInput::admit(&source, range.clone(), &names).unwrap();
+    let input = BundleInput::admit(source, range.clone(), &names).unwrap();
     let compiled = compile_bundle("app.bundle.mjs", &input.with_http(), Some(range)).unwrap();
-    let grants = [
-        format!("net.fetch {origin}"),
-        "fs.read app:/data".into(),
-        "fs.write app:/data".into(),
-    ];
-    compiled.with_fetch_grants(&grants).bytes
+    compiled.with_fetch_grants(grants).bytes
 }
 
 /// One request that a server read to its end, with the connection that waits for the reply.

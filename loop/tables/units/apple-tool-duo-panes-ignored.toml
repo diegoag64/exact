@@ -10,7 +10,7 @@ platform = "macos"
 
 package = "exact-apple-tool"
 
-paths = ["apple", "engine/core-layout"]
+paths = ["modules/packages/sensors/tests/page", "apple", "engine/core-layout"]
 
 requires = ["xcrun --find simctl"]
 

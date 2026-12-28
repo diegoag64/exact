@@ -277,6 +277,7 @@ fn seeded_reorder_uses_the_full_list_and_the_destination_generation() {
         let node = host.find(to).unwrap();
         let generation = host.snapshot().item(node).unwrap().node.generation;
         let action = GestureCommitKind::ReorderDrop(Box::new(ReorderDropCommit {
+            copy: false,
             from_list_id: from.into(),
             to_list_id: to.into(),
             item_key: key.into(),

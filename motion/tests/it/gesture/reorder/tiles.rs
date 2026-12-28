@@ -1,6 +1,11 @@
 //! A grid of three 100 × 100 tiles to a row, 8 apart, in a page that scrolls.
 
-use super::*;
+use super::reorder::{commits, make_list};
+use exact_motion::gesture::{
+    GestureCommit, GestureCommitKind, PointerPhase, ReorderDropCommit, ReorderHandleDesc,
+    ReorderListDesc, ReorderSession, ReorderStepAction,
+};
+use exact_motion::Engine;
 
 const KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 const PITCH: f64 = 108.;
@@ -96,6 +101,7 @@ fn tiles(keys: &[&str], scroll: f64) -> (ReorderListDesc, Vec<ReorderHandleDesc>
 
 fn drop_before(before: Option<&str>) -> Vec<GestureCommit> {
     let drop = ReorderDropCommit {
+        copy: false,
         item_key: "b".into(),
         before_key: before.map(Into::into),
         from_list_id: "tiles".into(),

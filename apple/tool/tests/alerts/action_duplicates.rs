@@ -481,6 +481,10 @@ fn compile_direct_alert_app(
             .join("apple/swift/Dialogs.swift")
             .display()
             .to_string(),
+        root()
+            .join("apple/swift/DialogPresentation.swift")
+            .display()
+            .to_string(),
         update_swift.display().to_string(),
         harness_swift.display().to_string(),
         "-o".into(),
@@ -559,6 +563,12 @@ fn alert_action_deduplication_contract_seed_and_swift6_matrix() -> Result<()> {
                 args.push((*flag).into());
             }
             args.push(dialogs_path.display().to_string());
+            args.push(
+                dialogs_path
+                    .with_file_name("DialogPresentation.swift")
+                    .display()
+                    .to_string(),
+            );
             args.push(update_path.display().to_string());
             args.push(harness.display().to_string());
             run_swift(&args, dir.path())?;

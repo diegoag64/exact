@@ -201,9 +201,16 @@ fn grouped_list_publishes_generated_shapes() {
             for cardless in [false, true] {
                 let case = format!("{style}-{cardless}-{development}");
                 let out = temp.path().join(&case);
-                let result = publish(&app, &out, &source(style, cardless), development);
+                let grouped =
+                    source(style, cardless).replacen("text \"Header\"", "strong \"Header\"", 1);
+                let result = publish(&app, &out, &grouped, development);
                 if result.exit_code == 0 && out.join("index.html").is_file() {
                     let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+                    assert_eq!(
+                        html.contains("section>header>strong"),
+                        style != "plain",
+                        "{case}"
+                    );
                     let sections = matrix_shape();
                     let rows = sections.iter().map(|s| s[3]).sum::<usize>();
                     assert_eq!(html.matches(" role=\"listitem\"").count(), rows, "{case}");
@@ -321,6 +328,55 @@ theme
         }
         emit(format!("footer-margin-{development}"), margins);
         std::fs::remove_file(design).unwrap();
+        emit(
+            format!("static-{development}"),
+            r#"routes nav:
+  home "/" render=build
+  detail "/detail" render=build
+  notfound render=build
+component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  action follow(url: string):
+    nav = replace(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      link "Details" href="/detail"
+      if top(nav).name == "home":
+        button "Toggle" press=toggle testId="toggle"
+        list listStyle="grouped" testId="static":
+          section:
+            header:
+              if shown:
+                text "Title"
+            row:
+              text "Unchanged"
+      else:
+        text "Details"
+"#
+            .into(),
+        );
+        emit(
+            format!("fixed-{development}"),
+            r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      list listStyle="grouped" testId="short" virtualized=true estimated-item-height=80 height=240:
+        for i in range(12) key=i:
+          section:
+            header height=8 padding=0:
+              if shown && i == 0:
+                text "Title"
+            row height=56:
+              text "Unchanged"
+"#
+            .into(),
+        );
         for kind in ["whole", "window"] {
             // Only a virtualized list scrolls to a row by key.
             let (window, jump) = if kind == "window" {
@@ -366,6 +422,9 @@ theme
 {component}"#
                 )
             };
+            let header = days("            header:\n              if selected == day:\n                text `Week ${day}`\n", "", "");
+            let (header, _) = header.split_once("            footer:").unwrap();
+            emit(format!("heading-{kind}-{development}"), header.to_owned());
             emit(format!("optional-{kind}-{development}"), days("", "", ""));
             emit(
                 format!("optional-headed-{kind}-{development}"),
@@ -397,6 +456,11 @@ theme
             text "Data source"
           row testId="card-3":
             text "Four"
+        section:
+          header testId="medium" font-weight=500:
+            strong "This week"
+          row:
+            text "Five"
 "#;
             let looped = r#":
         for s in range(20) key=s:
@@ -722,6 +786,13 @@ component App:
             if updated:
               row role="listitem":
                 text "New"
+        for name in ["Islands", "Rivers"] key=name:
+          section:
+            header:
+              if (name == "Rivers") == updated:
+                text name
+            row:
+              text "Map"
 "##
                 ),
             );
@@ -781,6 +852,9 @@ component App:
   view:
     list listStyle="inset-grouped":
       section:
+        header:
+          if name != "":
+            text "Deck details"
         row testId="named":
           input bind=name aria-label="Deck name" testId="field"
         footer:

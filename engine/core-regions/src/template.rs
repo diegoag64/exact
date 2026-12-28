@@ -331,6 +331,11 @@ pub trait Sole {
     fn beside(&self, _region: u32) -> bool {
         false
     }
+    /// Whether it keeps every such region of a node and not only the first. A panel gate reads
+    /// the rows of these as other children of the node.
+    fn keeps_each(&self) -> bool {
+        false
+    }
     /// How many rows the least of the root's own lists has whose rows it keeps, where it
     /// keeps those. Each is a site among the root's siblings.
     fn roots(&self) -> Option<usize> {
@@ -706,9 +711,26 @@ impl Template {
 }
 
 /// Whether an expression of `node` runs after its row rendered: the arguments of a handler or
-/// of a surface.
-fn reads_later(node: &exact_plan::NodesRow) -> bool {
-    !node.handlers.is_empty() || node.surface.is_some()
+/// of a surface, or whether a scroller is the page's own, which `scrollBy(x, y)` asks.
+fn reads_later(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    !node.handlers.is_empty() || node.surface.is_some() || binds_document(p, node)
+}
+
+#[cfg(any(exact_page_scroll, not(exact_core_product)))]
+fn binds_document(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use exact_schema::NodeType::{List, ScrollView};
+    let document = exact_schema::PropId::ScrollDocument as u16;
+    // Every row asks this of each of its nodes.
+    if node.node_type != ScrollView as u8 && node.node_type != List as u8 {
+        return false;
+    }
+    let mut bindings = node.bindings.iter().map(|id| p.binding(id));
+    bindings.any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == document)
+}
+
+#[cfg(not(any(exact_page_scroll, not(exact_core_product))))]
+fn binds_document(_: &Plan, _: &exact_plan::NodesRow) -> bool {
+    false
 }
 
 // Arms that own local slots, enclose such a node, pass a slot fill, or curry an action prop
@@ -727,7 +749,7 @@ fn arm_flags(
     let roots = p
         .nodes
         .iter()
-        .filter(|n| reads_later(n))
+        .filter(|n| reads_later(p, n))
         .filter_map(|n| n.arm)
         .chain(
             p.component_uses

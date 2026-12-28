@@ -101,6 +101,18 @@ impl BoxGeometry {
             && unit(rows) > inner
     }
 
+    /// Whether a flex container gives the grid a height that is not definite. The rows are stretched
+    /// to it only after rows in the grid's own limits have given ratios their widths.
+    pub(super) fn stretches_rows_late(&self) -> bool {
+        let [min, max] = self.limits[1];
+        self.basis[1].is_none() && min == max && self.limits[1] != self.repeat_limits[1]
+    }
+
+    /// Whether the grid's own maximum can keep its height below its rows'.
+    pub(super) fn has_maximum_height(&self) -> bool {
+        self.repeat_limits[1][1] != LayoutUnit::MAX
+    }
+
     /// Whether nothing keeps the block size below the content's.
     pub(super) fn block_holds_content(&self) -> bool {
         self.basis[1].is_none() && self.limits[1][1] == LayoutUnit::MAX
@@ -199,6 +211,15 @@ impl BoxGeometry {
                 edges[a] = edges[a] + gap + gap;
             }
         }
+        // A height that the grid has, or takes from the box around it, lets its minimum count.
+        let asked_late = match kind {
+            QuestionKind::Intrinsic(input) => input.height_known == HeightKnown::Late,
+            _ => false,
+        };
+        let late = asked_late
+            && space.fixed[1].is_none()
+            && !style.size[1].reads_basis(calc)
+            && style.min_size[1].reads_basis(calc);
         let mut limits = [[LayoutUnit::ZERO, LayoutUnit::MAX]; 2];
         let mut repeat_limits = limits;
         let mut basis = [None; 2];
@@ -213,13 +234,21 @@ impl BoxGeometry {
             // repeats against definite limits (CSS Grid 2 §7.2.3.2), also
             // those of the other axis through a ratio. A percentage of a
             // height is none.
-            let constrain = !space.ignore_own_size[axis] && !space.ignore_own_bounds[axis];
+            // The width that a grid takes from its content follows its height limits, also where
+            // the question leaves out its preferred height. Its width limits hold where a column
+            // fits it to its content, which leaves out its preferred width.
+            let holds = match kind {
+                QuestionKind::Intrinsic(_) => axis == 1,
+                _ => axis == 0,
+            };
+            let constrain =
+                (holds || !space.ignore_own_size[axis]) && !space.ignore_own_bounds[axis];
             if constrain || style.grid_container.auto_repeat != [None, None] {
                 let counts =
                     |limit: &LengthValue| constrain || axis == 0 || !limit.reads_basis(calc);
                 let min = space
                     .border_minimum(style, axis, box_edges[axis], calc)?
-                    .filter(|_| counts(&style.min_size[axis]))
+                    .filter(|_| counts(&style.min_size[axis]) && !(late && axis == 1))
                     .map_or(LayoutUnit::ZERO, |v| {
                         (v - edges[axis]).max(LayoutUnit::ZERO)
                     });
@@ -410,8 +439,8 @@ pub(crate) fn default_item_alignment(parent: &BoxStyle) -> [(AlignSelf, bool); 2
     let container = &parent.grid_container;
     let w = parent.writing;
     [
-        resolve_alignment(container.justify_items, AlignSelf::Normal, 0, w, w),
-        resolve_alignment(container.align_items, as_self(parent.align_items), 1, w, w),
+        resolve_alignment(container.justify_items, 0, w, w),
+        resolve_alignment(given_or(container.align_items, parent.align_items), 1, w, w),
     ]
 }
 
@@ -423,21 +452,29 @@ pub(crate) fn item_alignment(
     let container = &parent.grid_container;
     let item = &child.grid_item;
     let auto = GridAlignment::default();
-    let inherit = |own, default| if own == auto { default } else { own };
-    let (value, fallback) = if axis == 0 {
-        (
-            inherit(item.justify_self, container.justify_items),
-            AlignSelf::Normal,
-        )
-    } else if item.align_self == auto && child.align_self != AlignSelf::Auto {
-        (GridAlignment::Standard(child.align_self), AlignSelf::Normal)
+    let value = if axis == 0 {
+        if item.justify_self == auto {
+            container.justify_items
+        } else {
+            item.justify_self
+        }
+    } else if item.align_self != auto {
+        item.align_self
+    } else if child.align_self != AlignSelf::Auto {
+        child.align_self.into()
     } else {
-        (
-            inherit(item.align_self, container.align_items),
-            as_self(parent.align_items),
-        )
+        given_or(container.align_items, parent.align_items)
     };
-    resolve_alignment(value, fallback, axis, parent.writing, child.writing)
+    resolve_alignment(value, axis, parent.writing, child.writing)
+}
+
+/// A grid's own `align-items`, or the one it shares with flex containers.
+fn given_or(own: GridAlignment, shared: AlignItems) -> GridAlignment {
+    if own == GridAlignment::default() {
+        as_self(shared)
+    } else {
+        own
+    }
 }
 
 pub(crate) fn prefers_intrinsic_endpoint(size: LengthValue) -> bool {
@@ -945,7 +982,7 @@ pub(super) fn inline_content(space: &ConstraintSpace, epoch: Epoch) -> Intrinsic
         definite_block: space.fixed[1].map(|v| v.0),
         ignore_preferred_inline_size: true,
         ignore_inline_bounds: true,
-        ..space.intrinsic_input(epoch)
+        ..space.intrinsic_input(epoch, HeightKnown::First)
     }
 }
 
@@ -1368,11 +1405,22 @@ pub(super) fn holds_row_dependent(ctx: &StepContext<'_>, item: Item, known_row: 
         })
 }
 
+/// Whether an item is a column that wraps, so that its height decides how many columns it has.
+pub(super) fn wraps_columns(style: &BoxStyle) -> bool {
+    matches!(style.display, Display::Flex | Display::InlineFlex)
+        && style.flex_direction.is_column()
+        && style.flex_wrap != FlexWrap::Nowrap
+}
+
 /// Whether an item's height, and with it a width its ratio gives, depends on its rows.
 pub(super) fn block_reads_row(grid: &BoxStyle, style: &BoxStyle, calc: &CalcTable) -> bool {
     block_reads_percentage(style, calc)
         || style.size[1].is_auto()
-            && item_alignment(grid, style, 1).0 == AlignSelf::Stretch
+            && match item_alignment(grid, style, 1).0 {
+                AlignSelf::Stretch => true,
+                AlignSelf::Normal => !style.leaf_sizing.is_replaced(),
+                _ => false,
+            }
             && !logical_edges(grid.writing, style.margin)[1].contains(&LengthValue::Auto)
 }
 

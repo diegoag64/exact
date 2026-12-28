@@ -34,6 +34,8 @@ pub const REORDER_DROP_MAX_PAYLOAD_BYTES: usize = 1024;
 /// Boxed payload for [`GestureCommitKind::ReorderDrop`] (`8 B` inline, `LLP 1215.004`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReorderDropCommit {
+    /// The app inserts a fresh key and retains the source.
+    pub copy: bool,
     /// Raw string key of the moved row (decoded, without `"s:"` prefix).
     pub item_key: String,
     /// Insertion-before raw string key (`None` denotes logical end of target list).
@@ -155,6 +157,9 @@ impl GestureCommitKind {
     /// Formats the canonical UTF-8 payload consumed by `runner::Event` / `exact_scene` parsers.
     pub fn format_payload(&self) -> String {
         if let Self::ReorderDrop(drop) = self {
+            if drop.copy {
+                return self.payload().to_string();
+            }
             return format_reorder_drop_payload(
                 &drop.item_key,
                 drop.before_key.as_deref(),
@@ -197,6 +202,7 @@ impl GestureCommitKind {
                 drop.before_key.as_deref(),
                 &drop.from_list_id,
                 &drop.to_list_id,
+                drop.copy,
             ),
         })
     }
@@ -247,7 +253,8 @@ impl GestureCommitKind {
                         drop.before_key.as_deref(),
                         &drop.from_list_id,
                         &drop.to_list_id,
-                    ) <= REORDER_DROP_MAX_PAYLOAD_BYTES
+                    ) + if drop.copy { COPY_SUFFIX.len() } else { 0 }
+                        <= REORDER_DROP_MAX_PAYLOAD_BYTES
             }
         }
     }
@@ -268,10 +275,19 @@ pub fn format_reorder_drop_payload(
             + to_list_id.len()
             + 16,
     );
-    write_reorder_drop_payload(&mut out, item_key, before_key, from_list_id, to_list_id)
-        .expect("writing to a String cannot fail");
+    write_reorder_drop_payload(
+        &mut out,
+        item_key,
+        before_key,
+        from_list_id,
+        to_list_id,
+        false,
+    )
+    .expect("writing to a String cannot fail");
     out
 }
+
+const COPY_SUFFIX: &str = r#","copy""#;
 
 fn write_reorder_drop_payload(
     out: &mut impl fmt::Write,
@@ -279,6 +295,7 @@ fn write_reorder_drop_payload(
     before_key: Option<&str>,
     from_list_id: &str,
     to_list_id: &str,
+    copy: bool,
 ) -> fmt::Result {
     out.write_char('[')?;
     write_json_string(out, item_key)?;
@@ -291,6 +308,9 @@ fn write_reorder_drop_payload(
     write_json_string(out, from_list_id)?;
     out.write_char(',')?;
     write_json_string(out, to_list_id)?;
+    if copy {
+        out.write_str(COPY_SUFFIX)?;
+    }
     out.write_char(']')
 }
 

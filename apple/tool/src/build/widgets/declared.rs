@@ -55,7 +55,7 @@ fn bundle(
         swift += &choices::entity(kind, widgets);
     }
     for (index, widget) in widgets.iter().enumerate() {
-        let words = || title(&widget.kind);
+        let words = || widget.words();
         let name = widget.title.clone().unwrap_or_else(words);
         let description = widget.description.clone().unwrap_or_else(words);
         let families = widget.families.iter().map(|family| format!(".{family}"));
@@ -116,16 +116,6 @@ fn widgets(entries: &Entries) -> Vec<&contract::Widget> {
 /// Whether the Edit Widget sheet of a widget has a row.
 fn chooses(widgets: &[&contract::Widget]) -> bool {
     widgets.iter().any(|widget| widget.configuration.is_some())
-}
-
-/// `next-trains` as `Next Trains`.
-fn title(kind: &str) -> String {
-    let words = kind.split(['-', '_', '.']).filter(|word| !word.is_empty());
-    let words = words.map(|word| {
-        let (first, rest) = word.split_at(word.chars().next().map_or(0, char::len_utf8));
-        format!("{}{rest}", first.to_uppercase())
-    });
-    words.collect::<Vec<_>>().join(" ")
 }
 
 /// A Swift string literal. The manifest admits no control character in a label.

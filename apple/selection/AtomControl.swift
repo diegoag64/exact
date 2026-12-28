@@ -61,13 +61,6 @@ func isAtomControl(_ view: UIView) -> Bool { view is AtomControl }
   exact_snapshot_row(scene.raw, SceneTable.markdownruns.rawValue, UInt64(id)) != nil
 }
 
-/// Whether a text gets its first pill or loses its last one, which puts another label in its place.
-@MainActor func replacesAtomLabel(
-  _: SessionView, _ old: UIView, _ next: UIView.Type
-) -> Bool {
-  (old is InlineLabel) != (next is InlineLabel.Type)
-}
-
 /// Lays the controls over a label's pills. The answer is their frames.
 @MainActor func layAtoms(_ label: InlineLabel, _ text: NSAttributedString) -> [CGRect] {
   lazy var layout = SelectionLayout(label, text)

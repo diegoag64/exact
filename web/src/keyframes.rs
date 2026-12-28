@@ -24,6 +24,7 @@ pub(crate) fn stylesheet(plan: &Plan, mut used: BTreeSet<String>) -> String {
     if plan.keyframes.is_empty() {
         return String::new();
     }
+    used.extend(crate::page_motion::keyframes(plan));
     let looks = plan
         .looks
         .iter()

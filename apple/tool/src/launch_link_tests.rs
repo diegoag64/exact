@@ -391,7 +391,8 @@ fn an_app_with_collections_and_a_sign_in_can_take_shares() {
         panic!("expected collections")
     };
     let plan = compiled.plan.plan();
-    crate::admit::check_ios_plan(plan, &club, true, true).unwrap();
+    let check = |app: &Path| crate::admit::check_ios_product(plan, app, true, true, true, false);
+    check(&club).unwrap();
     let app = tempfile::tempdir().unwrap();
     let manifest = fs::read_to_string(club.join("app.json")).unwrap();
     let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
@@ -401,7 +402,7 @@ fn an_app_with_collections_and_a_sign_in_can_take_shares() {
     target.remove("handle");
     target.insert("claim".into(), json!("acknowledged"));
     fs::write(&file, claimed.to_string()).unwrap();
-    let errors = crate::admit::check_ios_plan(plan, app.path(), true, true).unwrap_err();
+    let errors = check(app.path()).unwrap_err();
     assert!(
         errors
             .iter()
@@ -411,13 +412,13 @@ fn an_app_with_collections_and_a_sign_in_can_take_shares() {
     );
     manifest["worlds"] = json!({"world": "exact-game-plant-life"});
     fs::write(&file, manifest.to_string()).unwrap();
-    let errors = crate::admit::check_ios_plan(plan, app.path(), true, true).unwrap_err();
+    let errors = check(app.path()).unwrap_err();
     assert!(errors
         .iter()
         .any(|e| e.key.as_deref() == Some("share_target")));
 }
 
-/// The scene of a collection outside an account never opens the inbox.
+/// A share arrives at a route, and a collection outside an account has no routes.
 #[test]
 fn a_collection_outside_an_account_takes_no_shares() {
     let app = tempfile::tempdir().unwrap();
@@ -442,15 +443,12 @@ component App:
 "#,
     )
     .unwrap();
-    let write = |target: bool| {
-        let mut manifest = json!({"app": {"id": "com.example.scores", "name": "Scores"}});
-        if target {
-            manifest["share_target"] = json!({"action": "/", "params": {"text": "text"}});
-        }
-        fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
-    };
+    let manifest = json!({
+        "app": {"id": "com.example.scores", "name": "Scores"},
+        "share_target": {"action": "/", "params": {"text": "text"}},
+    });
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     // `exact check ios` and the build refuse the collection at its declaration, with one text.
-    write(true);
     let contract::PortCompiled::Collection(compiled) =
         contract::compile_path_ported(&source).unwrap()
     else {
@@ -462,20 +460,7 @@ component App:
     let built = prepare_simulator(&source);
     assert_eq!(checked.to_string(), built.to_string());
     assert!(built.to_string().contains("app.contract:6:1"), "{built}");
-    assert!(built.to_string().contains("partition account keep-sealed"));
-
-    // The build of an origin qualification takes the collection, and refuses the share target.
-    let refusal = |target| {
-        write(target);
-        let manifest = contract::Manifest::read(app.path()).unwrap();
-        let (action, options) = (BuildAction::LinkOrigin, Options::release(true));
-        account_origin::tests::admit_origin(app.path(), &manifest, action, options, true)
-            .err()
-            .map(|refused| refused.to_string())
-    };
-    let refused = refusal(true).unwrap();
-    assert!(refused.contains("outside an account"), "{refused}");
-    assert_eq!(refusal(false), None);
+    assert!(built.to_string().contains("does not support `routes`"));
 }
 
 #[test]
@@ -751,7 +736,7 @@ fn simulator_extensions_link_the_declared_keychain_groups() {
     let app = Entitlements::new(&manifest, id, SdkTarget::Simulator, true, false, false);
     let opts = publication::plist_options(id, "Sample", false, false, vec![], &manifest).unwrap();
     let inputs = swift_link::SwiftLinkInputs {
-        canonical: None,
+        uniform: None,
         share_code: None,
         shared_host: false,
         app: "sample",
@@ -1013,6 +998,15 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
     )
     .unwrap();
     assert!(publication::supports_multiple_scenes(&multi_plan));
+    let bundle = tempfile::tempdir().unwrap();
+    assert!(resident::Resident::accepts_edits(
+        &hello_plan,
+        bundle.path()
+    ));
+    assert!(!resident::Resident::accepts_edits(
+        &multi_plan,
+        bundle.path()
+    ));
     let mut split_hooks = swift_hooks::SwiftHooks::default();
     split_hooks.configure_window_hosts(&multi_plan, true, true, false, false, false);
     let emitted = emit(split_hooks);

@@ -164,8 +164,10 @@ impl Recipe {
             ResidentKind::Core if self.live => {
                 Some("exact-apple-session/gestures,exact-apple-session/ibex-carrier,exact-apple-images/clipboard-writer")
             }
-            ResidentKind::Calls | ResidentKind::CanvasCalls => Some("app-calls"),
-            _ => None,
+            ResidentKind::Core => Some("exact-apple-session/gestures"),
+            ResidentKind::Calls => Some("app-calls,exact-apple-session/gestures"),
+            ResidentKind::CanvasCalls => Some("app-calls"),
+            ResidentKind::Canvas => None,
         }
     }
 
@@ -184,8 +186,9 @@ impl Recipe {
     fn key(&self, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<Identity> {
         let mut recipe = self.cache_recipe();
         if self.live {
-            let runtime = root().join("modules/apple-runtime/ExactModules.swift");
-            recipe.push_str(&digest(&read(&runtime)?));
+            for runtime in super::swift_link::module_runtime(TRIPLE) {
+                recipe.push_str(&digest(&read(&runtime)?));
+            }
         }
         input_key(&root(), self.packages(), SDK, &recipe, read)
     }
@@ -199,7 +202,12 @@ impl Recipe {
             (true, "exact_native"),
             (shared || app.button_hints, "exact_advisory"),
             (shared || app.access_options, "exact_access_options"),
+            (
+                shared || app.accessibility_actions,
+                "exact_accessibility_actions",
+            ),
             (shared || app.access_focus, "exact_access_focus"),
+            (shared || app.access_disabled, "exact_access_disabled"),
             (shared || development || app.layout_pan, "exact_layout_pan"),
             (shared || app.press_detail, "exact_press_detail"),
             (shared || app.apple_backdrop, "exact_apple_backdrop"),
@@ -207,7 +215,15 @@ impl Recipe {
             (shared || app.popover_side, "exact_popover_side"),
             (shared || app.popover_anchor, "exact_popover_anchor"),
             (shared || app.background_layers, "exact_background_layers"),
+            (shared, "exact_motion_transaction"),
+            (shared, "exact_apple_motion"),
             (shared || app.text_language, "exact_text_language"),
+            (shared || app.box_edges, "exact_box_edges"),
+            (shared || app.scroll_clip, "exact_scroll_clip"),
+            (shared || app.inset_clip, "exact_inset_clip"),
+            (shared, "exact_motion_transaction"),
+            (shared, "exact_apple_motion"),
+            (shared || app.text_size_limit, "exact_text_size_limit"),
             (true, "exact_scene_admission"),
             (canvas, "exact_canvas_draw"),
             (canvas, "exact_apple_canvas"),
@@ -216,16 +232,23 @@ impl Recipe {
             (!canvas, "exact_vectors"),
             (!canvas, "exact_vector_images"),
             (!canvas, "exact_select_control"),
+            (!canvas, "exact_search_tokens"),
             (!canvas, "exact_show_picker"),
             (!canvas, "exact_live_options"),
+            (!canvas, "exact_shared_labels"),
+            (!canvas || app.keyboard_context, "exact_keyboard_context"),
             (!canvas, "exact_suggestions"),
             (!canvas, "exact_slider_limits"),
             (!canvas, "exact_switch_control"),
             (!canvas, "exact_grouped_rows"),
             (!canvas, "exact_key_routes"),
             (!canvas, "exact_pointer_events"),
+            (!canvas, "exact_pointer_samples"),
             (!canvas, "exact_context_events"),
-            (!canvas || app.localized, "exact_wall_clock"),
+            (
+                !canvas || app.localized || app.wall_clock,
+                "exact_wall_clock",
+            ),
             (shared || app.page, "exact_page"),
             (app.activities, "exact_activities"),
             (!canvas || app.localized, "exact_localized"),
@@ -237,6 +260,7 @@ impl Recipe {
             (app.app_upload || self.live, "exact_app_upload"),
             (app.app_download || self.live, "exact_app_download"),
             (app.app_secrets, "exact_app_secrets"),
+            (app.live_queries, "exact_live_queries"),
             (self.live, "exact_root_settings"),
             (self.live, "exact_sounds"),
             (app.images, "exact_canvas_images"),
@@ -638,7 +662,7 @@ pub(super) fn stamp_with<'a>(
     let haptics = haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
     let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app, None, interactive)?;
     let output = output()?;
-    let drawers = surfaces.drawers;
+    let drawers = surfaces.drawers.clone();
     let bytes = plan.encode();
     let kind = ResidentKind::for_plan(&bytes, !drawers.is_empty())?;
     let mut plan_step = step(
@@ -669,10 +693,10 @@ pub(super) fn stamp_with<'a>(
             data_app,
             &host,
             options,
-            drawers.clone(),
+            surfaces,
             super::canvas::Host::Resident(kind),
-            surfaces.has_undrawn,
             &plan,
+            None,
         )?;
         let archive_step = step(
             ARCHIVE,
@@ -746,12 +770,13 @@ pub(super) fn stamp_with<'a>(
     .map_err(|error| Failure::check(error.message))?
     .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
     opts.app_accent = exact_core_link::app_accent(&plan);
+    opts.accent_follows_dial = exact_core_link::accent_follows_dial(&plan);
     opts.start_location = opts.start_location.filter(|_| plan.router.is_some());
     module_pack::compile_host_icons(&manifest, app, "iphonesimulator", &bundle, &mut opts)?;
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist)?;
     fs::write(bundle.join("hello.plan"), &bytes)?;
-    super::stage_drag_reads(&bundle, &plan, &map).map_err(Failure::check)?;
+    super::stage_file_reads(&bundle, &plan, &map, None).map_err(Failure::check)?;
     publication::stage_font_stacks(&bundle, &plan)?;
     if kind.draws() {
         fs::write(

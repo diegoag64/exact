@@ -140,6 +140,25 @@ fn seeded_load_runs_once_for_each_document() {
 }
 
 #[test]
+fn a_frame_that_asks_for_the_height_of_its_document_gets_what_it_has_without_asking() {
+    let document = r#"iframe "data:text/html,<p>Mail" sandbox="" width=300 max-height=240"#;
+    let source = format!(
+        "component App:\n  view:\n    column align-items=\"start\":\n      {document} testId=\"plain\"\n      {document} frame-sizing=\"content-height\" testId=\"asks\"\n"
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let app = describe(folder.path(), false).unwrap();
+    let plan = contract::compile(&source).unwrap();
+    let mut app = launch(folder.path(), app, plan, None, || {});
+    for (height, shown) in [(60., 60), (180., 180), (480., 240)] {
+        for name in ["plain", "asks"] {
+            let frame = self::shown(&mut app, name);
+            measure(&mut app, &frame, height);
+            assert_eq!(bounds(&app, name)[2..], [300, shown], "{name} {height}");
+        }
+    }
+}
+
+#[test]
 fn seeded_what_lies_over_a_frame_is_cut_out_of_it() {
     let mut app = page();
     let terms = shown(&mut app, "terms");

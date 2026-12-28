@@ -2,6 +2,12 @@ import CoreGraphics
 
 /// The colour that an `input type="color"` shows while the person and the app both set it.
 struct ColorChoice {
+  let alpha: Bool
+
+  init(alpha: Bool = false) { self.alpha = alpha }
+
+  static func supportsAlpha(_ row: ExactSceneFormControl?) -> Bool { row?.colorAlpha ?? false }
+
   private(set) var current = ""
   /// The last value of the scene. The person's colour stays until the app writes another one.
   private var shown: String?
@@ -27,8 +33,8 @@ struct ColorChoice {
   mutating func settle(_ text: String) -> CGColor? {
     sent = []
     shown = text
-    let color = Self.color(text)
-    guard let value = Self.text(color), value != current else { return nil }
+    let color = Self.color(text, alpha: alpha)
+    guard let value = Self.text(color, alpha: alpha), value != current else { return nil }
     current = value
     return color
   }
@@ -37,7 +43,7 @@ struct ColorChoice {
 
   /// The value to send with `input`, or nil if it is the one on display.
   mutating func pick(_ color: CGColor) -> String? {
-    guard let text = Self.text(color), text != current else { return nil }
+    guard let text = Self.text(color, alpha: alpha), text != current else { return nil }
     current = text
     picked = true
     sent.append(text)
@@ -50,22 +56,25 @@ struct ColorChoice {
     return picked && start != current ? current : nil
   }
 
-  /// `#rrggbb` in sRGB. As on the web, any other text is black.
-  static func color(_ text: String) -> CGColor {
+  /// A missing alpha byte means opaque. Invalid values fall back to opaque black.
+  static func color(_ text: String, alpha: Bool = false) -> CGColor {
     let digits = text.dropFirst()
-    let valid = text.first == "#" && digits.count == 6 && digits.allSatisfy(\.isHexDigit)
-    let bits = valid ? UInt32(digits, radix: 16) ?? 0 : 0
+    let rgba = alpha && digits.count == 8
+    let valid = text.first == "#" && (rgba || digits.count == 6) && digits.allSatisfy(\.isHexDigit)
+    let value = valid ? UInt32(digits, radix: 16) : nil
+    let bits = rgba ? value ?? 255 : (value ?? 0) << 8 | 255
     let part = { (shift: UInt32) in CGFloat(bits >> shift & 0xff) / 255 }
-    return CGColor(srgbRed: part(16), green: part(8), blue: part(0), alpha: 1)
+    return CGColor(srgbRed: part(24), green: part(16), blue: part(8), alpha: part(0))
   }
 
-  static func text(_ color: CGColor) -> String? {
+  static func text(_ color: CGColor, alpha: Bool = false) -> String? {
     guard let space = CGColorSpace(name: CGColorSpace.sRGB),
       let parts = color.converted(to: space, intent: .defaultIntent, options: nil)?.components,
       parts.count == 4
     else { return nil }
-    let bits = parts.prefix(3).reduce(0) { $0 << 8 | Int((min(max($1, 0), 1) * 255).rounded()) }
+    let count = alpha ? 4 : 3
+    let bits = parts.prefix(count).reduce(0) { $0 << 8 | Int((min(max($1, 0), 1) * 255).rounded()) }
     let hex = String(bits, radix: 16)
-    return "#" + String(repeating: "0", count: 6 - hex.count) + hex
+    return "#" + String(repeating: "0", count: 2 * count - hex.count) + hex
   }
 }

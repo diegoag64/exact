@@ -1182,6 +1182,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.discard_window_launches();
         }
         self.drop_kept();
+        #[cfg(all(exact_restoration_state, not(exact_core_no_std)))]
+        if !guarded {
+            self.reset_window_values();
+        }
         #[cfg(not(exact_core_no_std))]
         if let Some(app) = &self.window.app {
             self.window.seen_resets = 1 + app

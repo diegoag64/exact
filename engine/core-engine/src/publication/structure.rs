@@ -607,10 +607,23 @@ impl<const SELECT: u32> Sites<SELECT> {
         let reader = core.reader();
         let mut extras = BTreeSet::new();
         for (row, pid) in updates.iter().filter_map(|r| Some((r, r.layout?.parent?))) {
-            if !self.site(core, pid).is_some_and(|(k, _)| k == Kind::Button)
+            let kind = self.site(core, pid).map(|(kind, _)| kind);
+            let select = cfg!(any(not(exact_core_product), exact_search_tokens))
+                && kind == Some(Kind::Select);
+            if (!select && kind != Some(Kind::Button))
                 || extras.contains(&pid)
                 || helpers::is_updated(core, &updates[..changed], pid)
             {
+                continue;
+            }
+            if select {
+                // A changed option can make two IDs in the same search field ambiguous.
+                if reader
+                    .get(pid)
+                    .is_some_and(|s| s.properties.flag(PropId::Multiple as u16) == Some(true))
+                {
+                    extras.insert(pid);
+                }
                 continue;
             }
             let order = reader.child_order(pid);
@@ -1290,7 +1303,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                         .map(|&(_, id)| id)
                         .or_else(|| numbers.id(node))
                         .ok_or("a pane names no node")?;
-                    if !pane_matches(&core.reader(), slot, row, declared) {
+                    if !project::pane_matches(&core.reader(), slot, row, declared) {
                         continue;
                     }
                 }

@@ -883,60 +883,139 @@ component App:
       text `Level ${level}`
 "#,
     );
-    for host in ["web", "ios", "android"] {
+    for host in ["web", "ios", "macos", "android"] {
         contract::preflight(&app.0, Some(host)).unwrap();
     }
-    for host in ["macos", "linux", "windows", "tvos"] {
+    for host in ["linux", "windows", "tvos"] {
         let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
         assert_eq!(errors.len(), 1, "{host}: {errors:?}");
         let remedy = &errors[0].remedy;
         assert!(remedy.contains(host), "{remedy}");
         assert!(
-            remedy.contains("Use playbackLevel only in a web, iOS or Android app."),
+            remedy.contains("Use playbackLevel only in a web, iOS, macOS or Android app."),
             "{remedy}"
         );
     }
 }
 
 #[test]
-fn network_changes_need_no_grant_and_name_supported_hosts() {
+fn an_app_offers_a_widget_that_it_has_and_only_on_android() {
     let app = App::new();
-    app.write(
-        "app.contract",
-        r#"use networkChanges, NetworkState from "@exact/device"
+    let source = |call: &str, open: &str| {
+        let text = format!(
+            r#"use requestPinWidget as offer, WidgetChoice from "@exact/device"
+type Page = {{ platform: string }}
 component App:
-  resource link = networkChanges() as shape NetworkState
+  resource page = exactPage() as shape Page
+  mutation offered as shape bool
+  state id = "oslo"
+  action add:
+    {open}send offered = offer({call})
   view:
-    text `${link.connection} ${link.revision}`
-"#,
-    );
-    let mut manifest = json!({
-        "app": {"id": "example.path", "name": "Path"},
-        "packages": ["@exact/device"]
-    });
-    app.manifest(&manifest);
-    for host in ["ios", "macos", "web"] {
-        contract::preflight(&app.0, Some(host)).unwrap();
-    }
-    let errors = contract::preflight(&app.0, Some("android")).unwrap_err();
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.remedy.contains("android.permission.ACCESS_NETWORK_STATE")),
-        "{errors:?}"
-    );
-    manifest["permissions"] =
-        json!({"android.permission.ACCESS_NETWORK_STATE": "Send your edit when you reconnect."});
-    app.manifest(&manifest);
-    contract::preflight(&app.0, Some("android")).unwrap();
-    for host in ["linux", "windows", "tvos"] {
-        let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.remedy.contains("networkChanges") && e.remedy.contains("web")),
-            "{errors:?}"
+    button "Add" press=add disabled=(id == "")
+"#
         );
+        app.write("app.contract", &text);
+    };
+    app.manifest(&json!({
+        "app": {"id": "example.forecast", "name": "Forecast"},
+        "packages": ["@exact/device"],
+        "intents": {"entities": {"city": {"title": "City", "rows": "rows"}}},
+        "widgets": [
+            {"kind": "forecast", "families": ["systemSmall"], "component": "Card", "props": "Props",
+                "refresh": "cards", "preview": {}, "configuration": {"title": "Forecast", "parameters": [
+                    {"name": "city", "type": "entity", "title": "City", "entity": "city"},
+                    {"name": "unit", "type": "enum", "title": "Unit", "values": [
+                        {"value": "c", "title": "C"}, {"value": "f", "title": "F"}]}]}},
+            {"kind": "lock", "families": ["accessoryCircular"], "component": "Card", "props": "Props",
+                "refresh": "cards", "preview": {}},
+            {"kind": "plain", "families": ["systemSmall"], "component": "Card", "props": "Props",
+                "refresh": "cards", "preview": {}}]
+    }));
+    let choose = |name: &str, value: &str| {
+        format!(r#"kind="forecast", configuration=[WidgetChoice(name={name}, value={value})]"#)
+    };
+    for call in [
+        r#"kind="forecast""#.into(),
+        r#"kind="plain""#.into(),
+        choose(r#""city""#, "id"),
+        // The app's rows are known only when it runs.
+        choose(r#""city""#, r#""rome""#),
+        choose(r#""unit""#, r#""f""#),
+        choose("id", r#""f""#),
+    ] {
+        source(&call, "");
+        assert_eq!(typescript::refusal(&app, "android"), None, "{call}");
+    }
+    for (call, id, edit) in [
+        (
+            "kind=id".into(),
+            "contract-module-argument",
+            "Write `kind` as text",
+        ),
+        (
+            r#"kind="trains""#.into(),
+            "contract-module-declared",
+            "Add an entry with the kind `trains`",
+        ),
+        (
+            r#"kind="lock""#.into(),
+            "contract-module-declared",
+            "the family `systemSmall`",
+        ),
+        (
+            choose(r#""town""#, "id"),
+            "contract-module-declared",
+            "has no parameter `town`",
+        ),
+        // Computed choices are refused too, because this widget has none.
+        (
+            r#"kind="plain", configuration=[WidgetChoice(name=id, value=id)]"#.into(),
+            "contract-module-declared",
+            "The widget `plain` has no choices",
+        ),
+        (
+            r#"kind="plain", configuration=[id].map(c => WidgetChoice(name="city", value=c))"#
+                .into(),
+            "contract-module-declared",
+            "The widget `plain` has no choices",
+        ),
+        (
+            choose(r#""unit""#, r#""k""#),
+            "contract-module-declared",
+            "`unit` of the widget `forecast` in app.json has no value `k`",
+        ),
+    ] {
+        source(&call, "");
+        let error = typescript::refusal(&app, "android").expect(&call);
+        assert!(
+            error.contains(id) && error.contains(edit),
+            "{call}: {error}"
+        );
+    }
+    for (host, instead) in [
+        ("ios", "tell the person how to add it themselves"),
+        ("macos", "tell the person how to add it themselves"),
+        ("web", "An app has no widgets here"),
+        ("linux", "An app has no widgets here"),
+        ("windows", "An app has no widgets here"),
+    ] {
+        source(r#"kind="forecast""#, "");
+        let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
+        assert_eq!(errors.len(), 1, "{host}: {errors:?}");
+        let remedy = &errors[0].remedy;
+        for part in [
+            "requestPinWidget works on Android",
+            instead,
+            r#"page.platform == "android""#,
+        ] {
+            assert!(remedy.contains(part), "{host}: {remedy}");
+        }
+        source(
+            r#"kind="forecast""#,
+            "if page.platform == \"android\":\n      ",
+        );
+        contract::preflight(&app.0, Some(host)).expect(host);
     }
 }
 
@@ -1222,4 +1301,164 @@ fn an_app_can_name_two_packages_of_one_short_name_and_link_one() {
     app.build("web", ["beacon", "@acme/beacon"], placed, 0);
     let other = "use sun from \"@vendor/beacon\"\nuse glow from \"@acme/lamp\"\ncomponent App\n  resource a = sun() as shape string\n  resource b = glow() as shape string\n  view\n    text `${a}${b}`\n";
     app.build("web", ["@vendor/beacon", "@acme/lamp"], other, 0);
+}
+
+#[test]
+fn a_saved_plan_with_a_viewfinder_is_admitted_and_needs_the_camera_grant() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        "use Viewfinder as camera-view from \"@exact/media\"\ncomponent App:\n  view:\n    camera-view width=320 height=320\n",
+    );
+    let mut manifest = json!({"app":{"id":"example.finder","name":"Finder"},
+        "host":{"web":{}}, "packages":["@exact/media"], "grants":["media.camera"]});
+    app.manifest(&manifest);
+    app.run(BUILD, 0);
+    let path = app.0.join("app.plan");
+    let bytes = std::fs::read(&path).unwrap();
+    let plan = exact_plan::Plan::decode(&bytes).unwrap();
+    let replay = || contract::admit_saved_web_plan(&plan, &bytes, &path, &app.0, None, &[]);
+    replay().unwrap();
+    manifest["grants"] = json!([]);
+    app.manifest(&manifest);
+    let errors = replay().err().unwrap();
+    assert!(
+        refused(&errors, "manifest-grant-missing", "media.camera"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn language_model_checks_the_request_and_names_hosts_without_a_provider() {
+    let app = App::new();
+    let chat = include_str!("../../../../modules/packages/language-model/tests/chat/app.contract");
+    app.manifest(&json!({"app":{"id":"dev.sample.prompt","name":"Prompt"},"packages": ["@exact/language-model"]}));
+    app.write("app.contract", chat);
+    for host in ["ios", "macos", "android"] {
+        contract::compile_path_ported_for_target(&app.0.join("app.contract"), host).unwrap();
+    }
+    for host in ["web", "windows", "linux", "tvos"] {
+        let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
+        assert!(
+            diagnosed(
+                &errors,
+                "contract-module-target-unsupported",
+                "@exact/language-model"
+            ),
+            "{errors:?}"
+        );
+    }
+    app.write("app.contract", &chat.replace("prompt=", "question="));
+    assert!(contract::compile_path_ported_for_target(&app.0.join("app.contract"), "ios").is_err());
+}
+
+#[test]
+fn language_model_reads_link_only_the_requested_adapter() {
+    use exact_module_schema::{local::language_model, Target};
+    let app = App::new();
+    app.manifest(&json!({"app":{"id":"dev.sample.prompt","name":"Prompt"},"packages": [language_model::PACKAGE_ID]}));
+    for (name, source, adapter) in [
+        (
+            "status",
+            r#"use availability, LanguageModelAvailability from "@exact/language-model"
+component App:
+  resource status = availability() as shape LanguageModelAvailability
+  view:
+    text status.availability
+"#,
+            "Availability",
+        ),
+        (
+            "prompt",
+            r#"use promptStreaming, LanguageModelResponse from "@exact/language-model"
+component App:
+  state asking = false
+  resource answer = promptStreaming(instructions="Be brief", prompt="Hello") when asking as shape LanguageModelResponse else empty()
+  action ask:
+    asking = true
+  view:
+    column:
+      button "Ask" press=ask
+      text answer.text
+"#,
+            "Prompt",
+        ),
+    ] {
+        app.write("app.contract", source);
+        for host in [Target::Ios, Target::Macos, Target::Android] {
+            let contract::PortCompiled::Ordinary(plan, _) =
+                contract::compile_path_ported_for_target(
+                    &app.0.join("app.contract"),
+                    host.as_str(),
+                )
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            let schema = language_model::linked(&plan, "local/@exact/language-model").unwrap();
+            assert_eq!(schema.streams.is_empty(), name == "status");
+            let [slice] = schema.slices.as_slice() else {
+                panic!("expected only {name}")
+            };
+            assert_eq!(slice.name, name);
+            let (dir, ext) = if host == Target::Android {
+                ("android", "kt")
+            } else {
+                ("swift", "swift")
+            };
+            let files = slice.adapter_sources(host).unwrap();
+            assert_eq!(
+                files,
+                [
+                    format!("{dir}/Model.{ext}"),
+                    format!("{dir}/{adapter}.{ext}")
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn language_model_download_is_android_only() {
+    let app = App::new();
+    app.manifest(&json!({"app":{"id":"dev.sample.prompt","name":"Prompt"},"packages": ["@exact/language-model"]}));
+    app.write(
+        "app.contract",
+        r#"use availability, LanguageModelAvailability, downloadModel from "@exact/language-model"
+
+component App:
+  resource status = availability() as shape LanguageModelAvailability
+  mutation downloaded as shape bool then recheck
+    on failed(e):
+      refresh status
+  action install:
+    send downloaded = downloadModel()
+  action recheck:
+    refresh status
+  view:
+    column:
+      text status.availability
+      if pending(downloaded):
+        text "Downloading"
+      elif status.availability == "downloadable":
+        button "Download model" press=install
+"#,
+    );
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&app.0.join("app.contract"), "android").unwrap()
+    else {
+        unreachable!()
+    };
+    assert!(plan.failure_action(0).is_some());
+    for host in ["ios", "macos", "web", "windows", "linux", "tvos"] {
+        let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
+        assert!(
+            diagnosed(
+                &errors,
+                "contract-module-target-unsupported",
+                "downloadModel"
+            ),
+            "{errors:?}"
+        );
+    }
 }

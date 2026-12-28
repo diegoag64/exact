@@ -76,7 +76,7 @@ pub(super) fn record(
 
 /// What of `plan` the account archive does not carry yet: each entry the session view would
 /// call from another archive, by what the author wrote.
-fn unsupported(plan: &exact_plan::Plan, ios: bool) -> Vec<&'static str> {
+pub(super) fn unsupported(plan: &exact_plan::Plan, ios: bool) -> Vec<&'static str> {
     use crate::selection;
     use exact_plan::EventKind;
     let gestures =
@@ -213,7 +213,6 @@ pub fn selected(dir: &Path) -> std::result::Result<Option<String>, String> {
         &dir.join("app.contract"),
         origin::Target::Standalone(dir, false),
         compiled,
-        false,
     )
     .map(|(_, origin)| origin.account)
     .map_err(|error| error.to_string())

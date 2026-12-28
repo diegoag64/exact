@@ -3,7 +3,10 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::{fills_column, is_full_height, keeps_item_full, may_read_basis, own_reads_block_basis};
+use crate::{
+    fills_column, is_full_height, keeps_item_full, may_read_basis, own_reads_block_basis,
+    reads_block_basis_beside_height,
+};
 use admission::BitmapEdit;
 use alloc::rc::Rc;
 
@@ -144,15 +147,15 @@ fn is_flex_column(s: &BoxStyle) -> bool {
     matches!(s.display, Display::Flex | Display::InlineFlex) && s.flex_direction.is_column()
 }
 
-/// Whether a box as tall as its content passes that on to its items, so that one of them can
-/// have each excuse from reading its height.
-fn excuses(s: &BoxStyle) -> [bool; 2] {
+/// What keeps the boxes in a box as tall as its content from reading its height: whether one of
+/// its items can have each excuse, and whether it is a block or a row.
+fn excuses(s: &BoxStyle) -> [bool; 3] {
     let fills = is_flex_column(s)
         && s.flex_wrap == FlexWrap::Nowrap
         && (s.flex_basis.is_auto() || s.flex_basis.is_percentage())
-        && (s.size[1].is_auto() || is_full_height(s))
         && s.max_size[1].is_auto();
-    [fills, fills && keeps_item_full(s)]
+    let ends = matches!(s.display, Display::Block | Display::Flex) && !is_flex_column(s);
+    [fills, fills && keeps_item_full(s), ends]
 }
 
 /// True when `new_s` differs from `old_s` solely in interior container properties that
@@ -377,17 +380,25 @@ impl SimpleTree {
         let mut child_changed = false;
         // Whether the box itself, its child and its grandchild changed in this, from the last bit.
         let mut widths = u8::from(reads_height(&old_h) != reads_height(&new_h));
+        // The same for percentage heights.
+        let mut readers = u8::from(old.reads_basis(1, false) != new.reads_basis(1, false));
+        let mut child_has_ratio = false;
         while let Some(k) = next {
             let n = self.node_mut(k);
             let before = (mask(&n.deps, &n.hints), reads_height(&n.hints));
+            let had_reader = n.deps.reads_basis(1, false);
             n.deps.replace(old, new);
             n.hints.replace(old_h, new_h);
             let changed = mask(&n.deps, &n.hints) != before.0;
             widths = widths << 1 | u8::from(reads_height(&n.hints) != before.1);
+            readers = readers << 1 | u8::from(n.deps.reads_basis(1, false) != had_reader);
+            let told_by_ratio = child_has_ratio && readers & 0b100 != 0;
+            child_has_ratio = n.style.aspect_ratio.is_some();
             next = n.parent;
             // The parent of a changed box read its summary to choose the box's constraints. A
-            // grid also asks whether a child of its item can give the item a width by its height.
-            if changed || child_changed || widths & 0b110 != 0 {
+            // grid also asks whether a child of its item can give the item a width by its height, and
+            // a row whether one reads the height that the item has by its ratio.
+            if changed || child_changed || widths & 0b110 != 0 || told_by_ratio {
                 on_crossed(k);
             }
             child_changed = changed;
@@ -452,7 +463,7 @@ impl SimpleTree {
             Excuse::None
         } else if is_full_height(s) {
             Excuse::Full
-        } else if fills_column(s, &self.calc) && !own_reads_block_basis(s, false, &self.calc) {
+        } else if fills_column(s, &self.calc) && !reads_block_basis_beside_height(s, &self.calc) {
             Excuse::Fills
         } else {
             Excuse::None
@@ -754,7 +765,8 @@ impl SimpleTree {
         }
         let readers = self.height_readers(k);
         let excused = excuses(self.style(k));
-        let kept = local && (0..2).any(|i| excused[i] && !excuses(&style)[i]);
+        let left = excuses(&style);
+        let kept = local && core::iter::zip(excused, left).any(|(had, has)| had && !has);
         let basis_height = local && self.has_basis_height(k);
         let turned = local
             && is_flex_column(self.style(k)) != is_flex_column(&style)

@@ -1,8 +1,20 @@
 //! A state part's row as Contract carries it (LLP 1121 D8).
 
-/// The states a part may name: the runner's (`disabled`, `checked`) and the
-/// host's (`active`, `hover`, `focus-visible`).
-pub const STATES: [&str; 5] = ["active", "hover", "focus-visible", "disabled", "checked"];
+/// The states a part may name.
+pub const STATES: [&str; 7] = [
+    "active",
+    "hover",
+    "focus-visible",
+    "disabled",
+    "checked",
+    "has(:active)",
+    "destructive",
+];
+
+/// A state the compiler folds into a row from the element's own attributes.
+pub fn folded(state: &str) -> bool {
+    matches!(state, "disabled" | "checked" | "destructive")
+}
 
 /// The attribute a state part's row is carried as: `:disabled
 /// background-color` beside the node's own attributes, a name no author can

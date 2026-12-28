@@ -993,6 +993,11 @@ pub(crate) fn ask<E: crate::Carries + crate::Resolved + crate::Provenance>(
                 // A host's own module answers packages too.
                 if !carried.as_ref().is_some_and(Carried::is_module) {
                     if let Some(why) = state.lacks_host(&asked.source) {
+                        // The verifier's walk leaves the call waiting, so its replay does too.
+                        if faults.is_none() && state.mode.is_verification() {
+                            state.withhold(asked.ticket);
+                            return vec![];
+                        }
                         return vec![(capability, failed(&asked.source, &why))];
                     }
                 }

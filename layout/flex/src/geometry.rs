@@ -205,7 +205,8 @@ pub(crate) struct Container {
     /// its ratio gives its width, or else its maximum. It holds even while the column is
     /// measured for its content height, without them.
     pub break_height: Option<U>,
-    /// The inner maximum height, also while the box is measured without its bounds.
+    /// The smaller of the inner preferred and maximum heights that are no percentages, also while
+    /// the box is measured without them.
     height_limit: Option<U>,
     /// The height of the page, where vertical text in the container can read it.
     page: Option<U>,
@@ -242,6 +243,11 @@ pub(crate) fn item_block_basis(s: &BoxStyle, space: &ConstraintSpace, own: Optio
     }
 }
 
+/// Whether a height is given without the height around the box.
+fn has_length(value: LengthValue, calc: &CalcTable) -> bool {
+    !value.is_stretch() && !value.reads_basis(calc)
+}
+
 impl Container {
     pub fn on_page(mut self, tree: &dyn LayoutTree, node: NodeKey) -> Self {
         if tree.deps(node).viewport != 0 && !tree.style(node).writing.mode.is_vertical() {
@@ -249,7 +255,7 @@ impl Container {
         }
         self
     }
-    /// The room for the lines of an orthogonal item: a definite height, else a maximum. In a
+    /// The room for the lines of an orthogonal item: a definite height, else `height_limit`. In a
     /// row also the height of the page (CSS Writing Modes 4 §7.3.1).
     pub fn orthogonal_room(&self) -> Option<U> {
         let page = self.page.filter(|_| self.main == 0);
@@ -332,12 +338,12 @@ impl Container {
         }
         let main = usize::from(s.flex_direction.is_column());
         // Browsers take no percentage as a bound here.
-        let height_limit = bounded.max[1]
-            .filter(|_| !s.max_size[1].reads_basis(calc))
-            .map(|max| {
-                let min = Some(bounded.min[1]).filter(|_| !s.min_size[1].reads_basis(calc));
-                (max.max(min.unwrap_or(ZERO)) - bounded.edges[1]).max(ZERO)
-            });
+        let own = metrics.size[1].filter(|_| has_length(s.size[1], calc));
+        let max = bounded.max[1].filter(|_| !s.max_size[1].reads_basis(calc));
+        let height_limit = own.into_iter().chain(max).min().map(|height| {
+            let min = Some(bounded.min[1]).filter(|_| !s.min_size[1].reads_basis(calc));
+            (height.max(min.unwrap_or(ZERO)) - bounded.edges[1]).max(ZERO)
+        });
         let mut content_limits = space.content_block_limits(s);
         // Descendants resolve percentages against the offer even when
         // the flex container contributes the extent of its wrapped lines.

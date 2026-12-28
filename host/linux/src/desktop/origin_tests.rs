@@ -2,15 +2,22 @@ use super::*;
 use crate::desktop::wait_tests::wait;
 use futures_channel::mpsc::UnboundedReceiver;
 
+#[cfg(all(feature = "clipboard", feature = "clipboard-rich"))]
+#[path = "origin_tests/clipboard.rs"]
+pub(in crate::desktop) mod clipboard;
 #[path = "origin_tests/intersect.rs"]
 mod intersect;
 #[path = "origin_tests/menus.rs"]
 mod menus;
 #[path = "origin_tests/pickers.rs"]
 mod pickers;
+#[path = "origin_tests/pointers.rs"]
+mod pointers;
 #[cfg(feature = "script-http")]
 #[path = "origin_tests/requests.rs"]
 mod requests;
+#[path = "origin_tests/scroll.rs"]
+mod scroll;
 
 pub(in crate::desktop) type Pages = UnboundedReceiver<Result<Frame, String>>;
 
@@ -129,7 +136,7 @@ fn module(root: &std::path::Path, source: &str) -> Vec<u8> {
 }
 
 /// What the program of `app` gives to [`run`].
-#[cfg(any(feature = "script", feature = "notifications"))]
+#[cfg(any(feature = "script", feature = "providers"))]
 fn connected(_app: &mut api::App, _plan: &exact_plan::Plan) -> Option<script::Connect> {
     #[cfg(feature = "script-http")]
     if _app.provider(_plan).app_http() {
@@ -150,11 +157,31 @@ fn launch(
     Pages,
     std::thread::JoinHandle<Result<(), String>>,
 ) {
-    #[cfg_attr(
-        not(any(feature = "script", feature = "notifications")),
-        allow(unused_mut)
-    )]
+    #[cfg_attr(not(any(feature = "script", feature = "providers")), allow(unused_mut))]
     let (mut app, envelope) = compiled(root, source);
+    #[cfg(any(feature = "script", feature = "providers"))]
+    let calls = connected(&mut app, envelope.plan());
+    start(
+        root,
+        app,
+        envelope,
+        entry,
+        #[cfg(any(feature = "script", feature = "providers"))]
+        calls,
+    )
+}
+
+fn start(
+    root: &std::path::Path,
+    app: api::App,
+    envelope: exact_plan::collection::CollectionPlan,
+    entry: LaunchUrl,
+    #[cfg(any(feature = "script", feature = "providers"))] calls: Option<script::Connect>,
+) -> (
+    Sender<Action>,
+    Pages,
+    std::thread::JoinHandle<Result<(), String>>,
+) {
     entry.check(envelope.plan()).unwrap();
     #[cfg(feature = "commands")]
     let commands = app.provider(envelope.plan()) != api::Provider::Origin;
@@ -166,8 +193,10 @@ fn launch(
     let input = channels.input.clone();
     let store = root.join("data");
     let drawings = vector::decode(&app).unwrap();
-    #[cfg(any(feature = "script", feature = "notifications"))]
-    let calls = connected(&mut app, envelope.plan());
+    let moves = matches!(
+        app.provider(envelope.plan()),
+        api::Provider::MotionWindow(_)
+    );
     let handle = std::thread::spawn(move || {
         let font = text::Font {
             row: 20.,
@@ -176,6 +205,7 @@ fn launch(
             round: true,
             theme: Some(pango::FontDescription::from_string("Sans 12")),
         };
+        let run = if moves { run::<true> } else { run::<false> };
         run(
             store,
             app,
@@ -184,7 +214,7 @@ fn launch(
             font,
             channels,
             false,
-            #[cfg(any(feature = "script", feature = "notifications"))]
+            #[cfg(any(feature = "script", feature = "providers"))]
             calls,
         )
     });
@@ -519,129 +549,6 @@ fn saved_by_controls(
     );
     saved.sort();
     saved
-}
-
-#[cfg(feature = "commands")]
-#[test]
-fn seeded_collection_hover_writes_only_from_live_pointer_targets() {
-    let saved = saved_by_controls(
-        r#"  state trace = ""
-  state locked = false
-  action mark(tag: string, inside: bool):
-    trace = trace + tag + (inside ? "+" : "-")
-  action lock(inside: bool):
-    locked = true
-    trace = trace + (inside ? "L" : "!")
-  action keep(inside: bool):
-    write notes.add(Note(title=trace + (inside ? "in" : "out"), updatedAt=1))"#,
-        r#"column testId="group" hover=mark("G"):
-          button "Lock" hover=lock disabled=locked
-        column pointer-events="none":
-          button "Blocked" hover=mark("B")
-          button "Keep" pointer-events="auto" hover=keep"#,
-        |list, input| {
-            let group = list
-                .controls
-                .iter()
-                .find(|c| c.meta.test_id.as_deref() == Some("group"))
-                .unwrap();
-            assert!(group.group && !group.meta.has_press);
-            let lock = target(list, "Lock").unwrap();
-            let keep = target(list, "Keep").unwrap();
-            let stale = Target {
-                generation: keep.generation + 1,
-                ..keep
-            };
-            for (t, inside) in [
-                (stale, true),
-                (group.target, true),
-                (lock, true),
-                (lock, false),
-                (group.target, false),
-                (target(list, "Blocked").unwrap(), true),
-                (keep, true),
-                (keep, false),
-            ] {
-                input
-                    .send(Action::Hover(t, inside.then_some([0.; 4])))
-                    .unwrap();
-            }
-        },
-    );
-    assert_eq!(saved, ["G+LG-in", "G+LG-out"]);
-}
-
-#[cfg(feature = "commands")]
-#[test]
-fn seeded_collection_range_saves_each_normalized_commit_before_close() {
-    use exact_core_engine::forms::ControlEdit::{Adjust, Commit};
-    let saved = saved_by_controls(
-        r#"  state level = 0
-  state inputs = 0
-  action preview(v: number):
-    level = v
-    inputs = inputs + 1
-  action commit(v: number):
-    write notes.add(Note(title=`${level}/${v}/${inputs}`, updatedAt=1))"#,
-        r#"input type="range" value=level min=0 max=10 step=2 input=preview change=commit aria-label="Level""#,
-        |list, input| {
-            let t = target(list, "Level").unwrap();
-            let slide = |value, commit| Adjust { value, commit };
-            for edit in [
-                slide(3.8, false),
-                slide(7.8, false),
-                Commit(7.8),
-                slide(2.1, true),
-            ] {
-                input.send(Action::Control(t, edit)).unwrap();
-            }
-        },
-    );
-    assert_eq!(saved, ["2/2/3", "8/8/2"]);
-}
-
-#[cfg(feature = "commands")]
-#[test]
-fn seeded_collection_range_ends_a_press_that_disables_it() {
-    use exact_engine_api::{Contact, ContactEdge, MouseRelease, PointerType};
-    let saved = saved_by_controls(
-        r#"  state held = false
-  action begin:
-    held = true
-    write notes.add(Note(title="Begin", updatedAt=1))
-  action finish(e: PointerEvent):
-    write notes.add(Note(title=`End ${e.pointerType} ${e.buttons}`, updatedAt=1))"#,
-        r#"input type="range" value=4 disabled=held pointerdown=begin pointerup=finish aria-label="Level""#,
-        |list, input| {
-            let level = target(list, "Level").unwrap();
-            let replaced = Target {
-                generation: level.generation + 1,
-                ..level
-            };
-            // The slider hears one press: it is disabled when the second starts.
-            for (t, edge) in [
-                (level, ContactEdge::Down),
-                (level, ContactEdge::Down),
-                (replaced, ContactEdge::Cancel),
-                (level, ContactEdge::Cancel),
-            ] {
-                let at = MouseRelease {
-                    client: [8., 8.],
-                    border: Some([4., 4.]),
-                    modifiers: 0,
-                    detail: 1,
-                };
-                let contact = Contact {
-                    edge,
-                    at,
-                    pointer: PointerType::Touch,
-                    pressure: 0.,
-                };
-                input.send(Action::Contact(t, Box::new(contact))).unwrap();
-            }
-        },
-    );
-    assert_eq!(saved, ["Begin", "End touch 0"]);
 }
 
 #[cfg(feature = "commands")]

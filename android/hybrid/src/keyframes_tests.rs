@@ -60,6 +60,25 @@ fn shown(session: &mut HybridGestureSession, now: f64) -> ([f64; 6], bool) {
 const REST: [f64; 6] = [10., 0., 1., 1., 0., 0.8];
 
 #[test]
+fn a_stepped_turn_holds_before_the_jump_and_repeats() {
+    let mut session = rested();
+    let spin = WireAnim {
+        duration_ms: 900.,
+        delay_ms: 0.,
+        infinite: true,
+        easing: WireEasing::Steps {
+            count: 9,
+            position: 1,
+        },
+        ..enter()
+    };
+    play(&mut session, &[spin], 0., false);
+    for (time, angle) in [(0.099, 0.), (0.101, 40.), (0.45, 160.), (0.95, 0.)] {
+        assert_eq!(shown(&mut session, time).0[4], angle);
+    }
+}
+
+#[test]
 fn keyframes_wait_play_and_return_to_the_resting_styles() {
     let mut session = rested();
     play(&mut session, &[enter()], 0., false);

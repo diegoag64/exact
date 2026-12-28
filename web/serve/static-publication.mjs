@@ -13,8 +13,11 @@ const policyShape = head => new RegExp(
   "^script-src 'self'" + hashes + "*( blob:)?( 'wasm-unsafe-eval')?"
   + (head ? '(?:' + origin + ')*' : '')
   + "; worker-src '(?:none|self)'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
-  + (head ? "(?:; connect-src 'self'(?:" + origin + ")+)?(?:; img-src 'self' data:(?:" + origin + ")+)?" : '')
+  + (head ? "(?:; connect-src 'self'(?:" + origin + ")+)?(?:; img-src 'self' data:(?:" + origin + ")+(?: blob:)?)?" : '')
   + "(?![\\s\\S])");
+
+/** Whether scripts can have `blob:` addresses. Those of pictures end `img-src`. */
+const loadsBlobs = policy => policy.split('; img-src')[0].includes(' blob:');
 
 const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title', 'noscript', 'iframe', 'xmp', 'noembed']);
 const segments = path => path.slice(1).split('/');
@@ -225,7 +228,7 @@ export function staticPublication(dist) {
   for (const [file, policy] of policies) {
     if (!files.has(file) || !HTML.test(file) || typeof policy !== 'string' || !shape.test(policy)
         || policy.includes("; worker-src 'self';") !== (!!worker && !plain.has(file) || localWorkers || ['exact-offline.js', 'exact-oauth-worker.js', 'exact-pkg/notifications/push-worker.js'].some(file => files.has(file)))
-        || (worker && policy.includes(" blob:"))
+        || (worker && loadsBlobs(policy))
         || policy.includes(" 'wasm-unsafe-eval'") !== ((!!reader || split?.client_shell === true && gestures) && !plain.has(file))) {
       throw Error('Invalid recorded policy for ' + file);
     }
@@ -334,11 +337,11 @@ export function staticPublication(dist) {
         throw Error('Invalid recorded policy for ' + file + ': its inline hashes differ');
       }
       if (plain.has(file)) {
-        if (maps.length || sharedBoot || policy.includes(' blob:') || entries?.[file]) throw Error('Invalid page policy for ' + file);
+        if (maps.length || sharedBoot || loadsBlobs(policy) || entries?.[file]) throw Error('Invalid page policy for ' + file);
         continue;
       }
       if (reader && !splitReader) {
-        if (maps.length || sharedBoot || policy.includes(' blob:')) throw Error('Invalid standalone reader policy');
+        if (maps.length || sharedBoot || loadsBlobs(policy)) throw Error('Invalid standalone reader policy');
         continue;
       }
       if (maps.length !== 1) throw Error(source + ' must appear once');
@@ -350,7 +353,7 @@ export function staticPublication(dist) {
         throw Error(source + ' has unsupported entries');
       }
       if (url !== (sharedURL ?? undefined)
-          || policy.includes(' blob:') !== (single || !!sharedURL) || sharedBoot && !sharedURL) {
+          || loadsBlobs(policy) !== (single || !!sharedURL) || sharedBoot && !sharedURL) {
         throw Error('Invalid recorded policy for ' + file + ': blob: must match the verified shared URL module');
       }
       const entry = entries?.[file];

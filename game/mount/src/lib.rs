@@ -85,6 +85,8 @@ pub struct Mount<E, D: Device, H: FrameHost<D>> {
     occupancy: Occupancy,
     back: usize,
     serial: Submissions,
+    /// The last frame submitted, whose storage the next is written in.
+    frame: Frame,
     ledger: Ledger,
     /// Polls that built a receipt index, counted in development builds.
     #[cfg(debug_assertions)]
@@ -170,6 +172,7 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             occupancy,
             back: 0,
             serial: Submissions::default(),
+            frame: Frame::default(),
             ledger: Ledger::default(),
             #[cfg(debug_assertions)]
             indexed: 0,
@@ -384,10 +387,10 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
     ) -> Result<Turn, Failed> {
         let d = self.device.as_mut().unwrap();
         let fits = self.host.fits(d, self.pixels);
-        let mut frame = Frame {
-            commands: Vec::new(),
-            bytes: Vec::new(),
-        };
+        // The world takes the storage of the frame before.
+        let mut frame = std::mem::take(&mut self.frame);
+        frame.commands.clear();
+        frame.bytes.clear();
         let world = self.world.as_mut().unwrap();
         self.notices.take_draw();
         let answer = world.frame(update.clock, &mut frame)?;
@@ -419,6 +422,7 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         }
         let id = (!frame.commands.is_empty() || answer.picture.is_some())
             .then(|| self.serial.submit(d, &frame));
+        self.frame = frame;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(id) = id {
             self.ledger.submitted(id, self.surface);

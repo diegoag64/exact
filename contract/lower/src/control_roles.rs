@@ -12,7 +12,7 @@
 use crate::cx::LowerCx;
 use crate::LowerError;
 use contract_syntax::{Attr, Expr, Node, Span, StyleDecl};
-use exact_forma::{LABEL_CONTRAST, TEXT_CONTRAST};
+use exact_forma::{AccentContrast, LABEL_CONTRAST, TEXT_CONTRAST};
 use exact_kernel_style::generated::{Fidelity, CONTROLS, CONTROL_HOSTS};
 
 /// A field's role and the row of its own that wins over it.
@@ -31,7 +31,11 @@ const PROMINENT: [&str; 4] = [
 ];
 
 /// Note what white reads at on the `AccentColor` of the design lowered, and the accent on the page.
-pub(crate) fn note_accent(cx: &mut LowerCx, ink: Option<(f64, bool)>, text: Option<(f64, bool)>) {
+pub(crate) fn note_accent(
+    cx: &mut LowerCx,
+    ink: Option<AccentContrast>,
+    text: Option<AccentContrast>,
+) {
     (cx.accent_ink, cx.accent_text) = (ink, text);
 }
 
@@ -103,36 +107,38 @@ pub(crate) fn unreachable(
         stack.extend(children.into_iter().rev().map(|c| (c, around)));
     }
     // UIKit keeps a filled button's white label on any tint (LLP 1116.019 D3).
-    let low = cx.accent_ink.filter(|(r, _)| *r < LABEL_CONTRAST);
+    let low = (cx.accent_ink.as_ref()).filter(|low| low.ratio < LABEL_CONTRAST);
     let filled = used
         .iter()
         .find(|u| u.control.starts_with("button-prominent") && u.accent.is_none());
-    if let (Some((r, dark)), Some(u), Some(set)) = (low, filled, role("AccentColor")) {
-        let scheme = if dark { "dark" } else { "light" };
+    if let (Some(low), Some(u), Some(set)) = (low, filled, role("AccentColor")) {
+        let scheme = if low.dark { "dark" } else { "light" };
         out.push(LowerError {
             id: "forma-contrast",
             message: format!(
-                "`AccentColor` is {:.2}:1 under a prominent button's white label in {scheme}: below {LABEL_CONTRAST}:1, a control label's ratio; UIKit keeps the label white on any tint, so leave the accent unsaid (the platform's blue) or deepen its {scheme} side (the first at line {})",
-                (r * 100.0).floor() / 100.0,
+                "`AccentColor` is {:.2}:1 under a prominent button's white label in {}: below {LABEL_CONTRAST}:1, a control label's ratio; UIKit keeps the label white on any tint, so leave the accent unsaid (the platform's blue) or deepen its {scheme} side (the first at line {})",
+                low.ratio,
+                low.place(),
                 u.at.line
             ),
             span: set,
         });
     }
-    let faint = cx.accent_text.filter(|(r, _)| *r < TEXT_CONTRAST);
+    let faint = (cx.accent_text.as_ref()).filter(|low| low.ratio < TEXT_CONTRAST);
     let tinted = targets
         .iter()
         .any(|t| matches!(t.name.as_str(), "web" | "ios"));
-    if let (Some((r, dark)), Some(at), Some(set), true) =
+    if let (Some(low), Some(at), Some(set), true) =
         (faint, cx.accent_link, role("AccentColor"), tinted)
     {
-        let scheme = if dark { "dark" } else { "light" };
+        let scheme = if low.dark { "dark" } else { "light" };
         out.push(LowerError {
             id: "forma-contrast",
             message: format!(
-                "`AccentColor` is {:.2}:1 as a link's text on the page in {scheme}: below {TEXT_CONTRAST}:1, WCAG's ratio for text; the web and iOS draw a link in the accent, so {} its {scheme} side or give the link a `color` (the first at line {})",
-                (r * 100.0).floor() / 100.0,
-                if dark { "lighten" } else { "deepen" },
+                "`AccentColor` is {:.2}:1 as a link's text on the page in {}: below {TEXT_CONTRAST}:1, WCAG's ratio for text; the web and iOS draw a link in the accent, so {} its {scheme} side or give the link a `color` (the first at line {})",
+                low.ratio,
+                low.place(),
+                if low.dark { "lighten" } else { "deepen" },
                 at.line
             ),
             span: set,
@@ -195,6 +201,7 @@ pub(crate) fn unreachable(
                 None => {
                     found.push(Found {
                         parameter: row.parameter,
+                        role: role("AccentColor") == Some(set),
                         span: set,
                         line: first.line,
                         parts: Vec::new(),
@@ -248,6 +255,8 @@ pub(crate) fn unreachable(
 /// host and control that does not honour it.
 struct Found<'t> {
     parameter: &'static str,
+    /// The design's `AccentColor` sets it.
+    role: bool,
     span: Span,
     line: u32,
     parts: Vec<Part<'t>>,
@@ -294,7 +303,16 @@ impl Found<'_> {
                 )
             }
         };
-        format!("{body} (the first at line {}){}", self.line, self.stop())
+        // A token of another name reaches no control, so it promises nothing on one.
+        let instead = match self.role {
+            true => ". The other controls take it, so leave it if the platform's look is fine on these; for a colour of your own boxes and text alone, name the token otherwise, as in `brand.accent`",
+            false => "",
+        };
+        format!(
+            "{body} (the first at line {}){instead}{}",
+            self.line,
+            self.stop()
+        )
     }
 
     /// What ships each native target and how to stop. An app made by

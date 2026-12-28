@@ -5,7 +5,7 @@ use exact_core_plan::{native_tables::NativeTables, StyleColumn};
 use exact_engine_api::{ScrollMeasurement, ScrollMotion};
 use exact_scene::Snapshot;
 
-fn open(source: &str) -> Host {
+pub(crate) fn open(source: &str) -> Host {
     let viewport = Viewport {
         width: 320.,
         height: 640.,
@@ -132,6 +132,22 @@ fn scroll_metrics_count_like_a_browser() {
     let mut host = metrics("s", &row("scroll", "overflow=\"auto\""));
     scroll_within(&mut host, 20., 120.);
     assert_eq!(read(&mut host), "20,0 320x50 200x50");
+    // Android sends the offset alone.
+    scroll(&mut host, 50.);
+    assert_eq!(read(&mut host), "50,0 320x50 200x50");
+    let mut host = metrics("s", &row("scroll", "overflow=\"auto\" direction=\"rtl\""));
+    assert_eq!(read(&mut host), "0,0 320x50 200x50");
+    scroll(&mut host, 100.);
+    assert_eq!(read(&mut host), "-20,0 320x50 200x50");
+    scroll(&mut host, 0.);
+    assert_eq!(read(&mut host), "-120,0 320x50 200x50");
+    let mut host = metrics(
+        "s",
+        &row("scroll", "overflow=\"auto\" flex-direction=\"row\"")
+            .replace("width=320 height=50", "width=100 height=320"),
+    );
+    scroll(&mut host, 30.);
+    assert_eq!(read(&mut host), "0,30 200x320 200x50");
     let rtl = "overflow-x=\"auto\" overflow-y=\"hidden\" direction=\"rtl\"";
     let mut host = metrics("s", &row("scroll", rtl));
     assert_eq!(read(&mut host), "0,0 320x50 200x50");
@@ -150,6 +166,43 @@ fn scroll_metrics_count_like_a_browser() {
     assert_eq!(read(&mut host), "none");
     let mut host = metrics("absent", tall);
     assert_eq!(read(&mut host), "none");
+}
+
+/// A `scroll` or `scrollend` action does not change what a scroller answers, and it hears the
+/// same numbers. AppKit sends the axis that `ScrollExtent::report_axis` names instead.
+#[cfg(not(exact_host_appkit))]
+#[test]
+fn an_observed_scroller_reports_the_way_its_content_overflows() {
+    let open = |style: &str| {
+        open(&format!(
+            r#"component App:
+  state seen = ""
+  state heard = ""
+  action moved(x: number, y: number, e: ScrollEvent):
+    heard = `${{x}},${{y}} ${{e.scrollWidth}}x${{e.scrollHeight}} ${{e.clientWidth}}x${{e.clientHeight}}`
+  action look:
+    seen = (match scrollMetrics("s") {{ case some(m) => `${{m.scrollLeft}},${{m.scrollTop}} ${{m.scrollWidth}}x${{m.scrollHeight}} ${{m.clientWidth}}x${{m.clientHeight}}`, case none => "none" }})
+  view:
+    column width=200:
+      button "Look" testId="look" press=look
+      scroll id="s" testId="s" height=50 overflow="auto" {style}:
+        column width=320 height=50 flex-shrink=0
+"#
+        ))
+    };
+    for (direction, start, moved) in [("ltr", 0., "50,0"), ("rtl", 120., "-70,0")] {
+        let mut host = open(&format!("direction=\"{direction}\" scroll=moved"));
+        let node = host.node("s");
+        assert!(host.engine.reports_scroll_x(node));
+        assert_eq!(read(&mut host), "0,0 320x50 200x50");
+        scroll_within(&mut host, 50., 120.);
+        let moved = format!("{moved} 320x50 200x50");
+        let heard = host.engine.slot_by_name("heard").and_then(Value::as_str);
+        assert_eq!(heard, Some(&*moved));
+        assert_eq!(read(&mut host), moved);
+        scroll_within(&mut host, start, 120.);
+        assert_eq!(read(&mut host), "0,0 320x50 200x50");
+    }
 }
 
 #[test]

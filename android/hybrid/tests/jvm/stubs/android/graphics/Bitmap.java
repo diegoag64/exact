@@ -51,6 +51,10 @@ public class Bitmap {
         return to;
     }
 
+    public boolean isRecycled() {
+        return false;
+    }
+
     public Bitmap copy(Config config, boolean mutable) {
         var to = new Bitmap(width, height);
         to.copyPixelsFromBuffer(ByteBuffer.wrap(bytes()));

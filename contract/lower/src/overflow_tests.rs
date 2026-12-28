@@ -98,11 +98,13 @@ fn a_choice_is_one_case_an_arm() {
 
 #[test]
 fn only_plain_boxes_that_always_scroll_request_a_scroll_view() {
-    let requests = |name, attrs: &[Attr]| requests_scroll(&crate::tags::tag(name).unwrap(), attrs);
+    let requests =
+        |name, attrs: &[Attr]| requests_scroll((name, &crate::tags::tag(name).unwrap()), attrs);
     let always = row("overflow-x", choice("auto", "scroll"));
     let sometimes = row("overflow-x", choice("auto", "hidden"));
     assert!(!requests("row", &[sometimes]));
-    assert!(requests("row", &[always]));
+    assert!(requests("row", &[always.clone()]));
+    assert!(requests("main", &[always]));
     assert!(!requests("dialog", &[row("overflow", lit("auto"))]));
 }
 

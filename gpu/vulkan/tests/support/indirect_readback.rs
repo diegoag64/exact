@@ -2,8 +2,12 @@
 use super::*;
 use exact_gpu_device::Command::*;
 
-fn draw(work: &Frame, native_draw: bool, shaders: &[(&str, BakedVulkanShader)]) -> Vec<u8> {
-    let caps = Capabilities::INDIRECT_FIRST_INSTANCE;
+fn draw(
+    work: &Frame,
+    native_draw: bool,
+    shaders: &[(&str, BakedVulkanShader)],
+    caps: Capabilities,
+) -> Vec<u8> {
     let frame = rewrite(work, shaders);
     let key = frame
         .commands
@@ -20,7 +24,14 @@ fn draw(work: &Frame, native_draw: bool, shaders: &[(&str, BakedVulkanShader)]) 
     let replies = if native_draw {
         let mut d = native(caps);
         d.register(vec![shader.clone()]).unwrap();
-        replay(&mut d, SubmissionId(1), &frame)
+        let replies = replay(&mut d, SubmissionId(1), &frame);
+        let mut messages = validation_messages(d);
+        // Vulkan 1.2 promoted the extension that counted draws enable.
+        messages.retain(|m| {
+            !(m.contains("deprecated-extension") && m.contains("VK_KHR_draw_indirect_count"))
+        });
+        assert!(messages.is_empty(), "{}", messages.join("\n"));
+        replies
     } else {
         let mut d = oracle(caps);
         d.register_shaders(vec![source(text, shader)]).unwrap();
@@ -76,13 +87,23 @@ fn indirect_arguments_match_the_equivalent_direct_draw() {
     let mut compare = |name: &str, indirect: &Frame, direct: &Frame| {
         let mut baseline = None;
         for (label, native) in [("Vulkan", true), ("wgpu", false)] {
-            let expected = draw(direct, native, &shaders);
+            let expected = draw(
+                direct,
+                native,
+                &shaders,
+                Capabilities::INDIRECT_FIRST_INSTANCE,
+            );
             if let Some(ref other) = baseline {
                 assert_eq!(&expected, other, "direct {name}");
             } else {
                 baseline = Some(expected.clone());
             }
-            let actual = draw(indirect, native, &shaders);
+            let actual = draw(
+                indirect,
+                native,
+                &shaders,
+                Capabilities::INDIRECT_FIRST_INSTANCE,
+            );
             assert_eq!(actual.len(), expected.len());
             let count = std::iter::zip(actual.as_chunks::<4>().0, expected.as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
@@ -165,4 +186,77 @@ fn indirect_arguments_match_the_equivalent_direct_draw() {
         compare(&g.name, &g.frame, &inline(&g.frame));
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The named fixture with its indirect draw replaced by a counted one. The buffer holds
+/// `records`, then the count.
+fn counted(name: &str, records: &[&[u32]], count: u32, max: u32) -> Frame {
+    let mut frame = fixtures::cases()
+        .into_iter()
+        .find(|c| c.name == name)
+        .unwrap()
+        .frames
+        .remove(0);
+    let data: Vec<u8> = records
+        .concat()
+        .into_iter()
+        .chain([count])
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let range = ByteRange {
+        offset: frame.bytes.len() as u32,
+        length: data.len() as u32,
+    };
+    let size = data.len() as u64;
+    frame.bytes.extend(data);
+    let mut args = None;
+    for c in &mut frame.commands {
+        *c = match c {
+            DrawIndirect(h, 0) => MultiDrawIndirectCount(*h, 0, *h, size - 4, max),
+            DrawIndexedIndirect(h, 0) => MultiDrawIndexedIndirectCount(*h, 0, *h, size - 4, max),
+            _ => continue,
+        };
+        if let MultiDrawIndirectCount(h, ..) | MultiDrawIndexedIndirectCount(h, ..) = c {
+            args = Some(*h);
+        }
+    }
+    let args = args.expect("the fixture draws with indirect arguments");
+    for c in &mut frame.commands {
+        match c {
+            CreateBuffer(h, desc) if *h == args => desc.size = size,
+            WriteBuffer { buffer, bytes, .. } if *buffer == args => *bytes = range,
+            _ => {}
+        }
+    }
+    frame
+}
+
+#[test]
+#[ignore = "requires counted indirect draws"]
+fn counted_draws_stop_at_the_count_and_at_the_maximum() {
+    let caps = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+    VulkanDevice::new(caps)
+        .unwrap_or_else(|reason| panic!("NOT RUN: counted draws unavailable: {reason}"));
+    let shaders = baked();
+    let quads: [&[u32]; 3] = [&[6, 25, 0, 50], &[6, 25, 0, 75], &[6, 50, 0, 0]];
+    let strip: [&[u32]; 2] = [&[0; 5], &[4, 1, 1, u32::MAX, 0]];
+    for (name, records, drawn) in [
+        ("indirect first instance", &quads[..], 2),
+        ("indexed indirect strip", &strip[..], 2),
+    ] {
+        let case = fixtures::cases()
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap();
+        let all = records.len() as u32;
+        for native in [true, false] {
+            let picture = |frame: &Frame| draw(frame, native, &shaders, caps);
+            let expected = picture(&case.frames[0]);
+            let run = |count, max| picture(&counted(name, records, count, max));
+            assert!(run(drawn, all) == expected, "{name}: the count");
+            assert!(run(u32::MAX, drawn) == expected, "{name}: the maximum");
+            assert!(run(drawn - 1, all) != expected, "{name}: a lower count");
+            assert!(run(drawn, drawn - 1) != expected, "{name}: a lower maximum");
+        }
+    }
 }

@@ -282,6 +282,8 @@ internal class PressFeedback(
     /** True for a pressed control and each box around it, which cannot replay a recorded display list. */
     fun repaints(node: SceneNode) = node in branches
 
+    fun forEachPressed(visit: (Int) -> Unit) = tracks.forEach { if (it.level > 0f) visit(it.id) }
+
     /** [base] with the press applied, for painting and for the views placed over the canvas. */
     fun visual(id: Int, base: GestureController.TransformState?): GestureController.TransformState? {
         if (tracks.isEmpty()) return base

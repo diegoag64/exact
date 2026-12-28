@@ -22,8 +22,10 @@ if os.getenv("JAVA_HOME") and (Path(os.environ["JAVA_HOME"]) / "bin/java").resol
     sys.exit(1)
 
 recipe = root / "android/hybrid"
-inputs = [recipe / "build.sh", recipe / "host-products.sh", recipe / "plan-features.sh", recipe / "sounds.sh",
-          recipe / "compile/compile-only.txt", java, jdk / "lib/modules", Path(stdlib), Path(android)]
+inputs = [recipe / "build.sh", recipe / "host-sources.sh", recipe / "host-products.sh", recipe / "plan-features.sh",
+          recipe / "provider-flags.sh", recipe / "abis.sh", recipe / "rust-queries.sh", recipe / "sounds.sh",
+          recipe / "widgets.sh", recipe / "icons.sh", recipe / "offline.sh", recipe / "compile/compile-only.txt",
+          java, jdk / "lib/modules", Path(stdlib), Path(android)]
 inputs.extend(sorted((jdk / "lib/server").glob("libjvm.*")))
 if compiler_cp:
     inputs.extend(map(Path, compiler_cp.split(os.pathsep)))
@@ -38,7 +40,8 @@ else:
     inputs.extend([kotlin, home / "bin" / kotlin.name, *sorted((home / "lib").glob("*.jar"))])
 if kind == "dex":
     inputs.extend([Path(r8), recipe / "app/proguard-rules.pro", recipe / "app/proguard-ibex.pro",
-                   recipe / "app/proguard-hrefs.pro", recipe / "app/proguard-delivery.pro"])
+                   recipe / "app/proguard-hrefs.pro", recipe / "app/proguard-delivery.pro",
+                   recipe / "app/proguard-widgets.pro"])
     outputs = [stage / "dex/classes.dex"]
 else:
     outputs = [stage / "app-classes.jar", modules / "exact-native-api.jar"]
@@ -108,9 +111,10 @@ except OSError:
 PYEOF
 }
 
-# A whole DEX can only stand in for an app with no native providers.
+# A launcher can carry app-specific aliases even after the last provider is gone.
 host_dex() {
-    [ "$profile" = host-dev ] && [ "$has_native_views$has_local_calls$has_frame_tabs" = "000" ] && [ -z "$drawn$kotlin_compiler_jar" ] && [ -f "$r8_jar" ] || return 1
+    [ ! -f "$nv_stage/src/LauncherIcons.kt" ] || return 1
+    [ "$profile" = host-dev ] && [ "$has_native_views$has_local_calls$has_frame_tabs$has_share_pictures$has_show_file" = "00000" ] && [ -z "$drawn$kotlin_compiler_jar" ] && [ -f "$r8_jar" ] || return 1
     host_product dex "$1"
 }
 
@@ -190,7 +194,7 @@ compile_host() {
         mkdir -p "$nv_stage/api/exact/android" "$nv_stage/api/META-INF"
         for cls in \
             ExactActivityResult ExactCallFailure ExactPermissionDenied ExactOperationEntry ExactPromptSlot ExactModule ExactModuleEntry ExactModuleContext ExactTicket ExactFrameTick \
-            ExactNativeEvents ExactNativeInstance ExactNativeFactory ExactNativeApiKt ExactPlaybackLevels; do
+            ExactNativeEvents ExactNativeInstance ExactNativeFactory ExactNativeApiKt ExactPlaybackLevels QuietPush; do
             for cf in "$stage/classes/exact/android/${cls}.class" "$stage/classes/exact/android/${cls}"'$'*.class; do
                 if [ -f "$cf" ]; then
                     cp "$cf" "$nv_stage/api/exact/android/"

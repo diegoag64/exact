@@ -138,6 +138,32 @@ impl Surface for Probe {
     }
 }
 
+/// Fills its canvas with a color, and tells the app of each one that it gets.
+pub struct Paint([f32; 4]);
+
+impl Surface for Paint {
+    const ARGS: &'static [Arg] = &[Arg::color("ground"), Arg::boolean("on"), Arg::color("dot")];
+    const PIPELINES: &'static [Pipeline] = &[];
+
+    fn new(_cx: &mut Cx) -> Result<Self, Refusal> {
+        Ok(Self([0.0; 4]))
+    }
+    fn device(&mut self, _gpu: &mut Gpu<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn args(&mut self, args: &Args, cx: &mut Cx) -> Result<(), Refusal> {
+        let (ground, dot) = (args.color("ground")?, args.color("dot")?);
+        cx.send(format!("{ground:?} {dot:?}"))?;
+        let shown = if args.boolean("on")? { dot } else { ground };
+        self.0 = shown.map(|channel| f32::from(channel) / 255.0);
+        Ok(())
+    }
+    fn draw(&mut self, _view: &View, gpu: &mut Gpu<'_>) -> Result<Next, Refusal> {
+        gpu.pass(self.0, |_| {})?;
+        Ok(Next::Rest)
+    }
+}
+
 /// A surface that never starts.
 pub struct Broken;
 

@@ -6,6 +6,7 @@ const LIMIT: usize = 32;
 #[derive(Default)]
 pub(in crate::desktop) struct Mounts {
     pub(in crate::desktop) focus: std::cell::OnceCell<gtk4::CssProvider>,
+    pub(super) clear: std::cell::OnceCell<Rc<fields::PendingClear>>,
     rows: RefCell<Vec<(Target, Widget)>>,
     #[cfg(feature = "reader")]
     pub(in crate::desktop) pages: std::rc::Rc<super::reader::App>,

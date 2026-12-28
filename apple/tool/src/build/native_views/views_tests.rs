@@ -285,3 +285,42 @@ final class Editor: LocalEditor_TextEditor {
         }
     }
 }
+
+#[test]
+fn answer_field_follows_appkit_geometry() -> crate::Result<()> {
+    let app = crate::root().join("apple/tool/tests/native_views");
+    let fixture = app.join("widgets");
+    let schema = exact_module_schema::local::interface(&fixture, "local/answer-field").unwrap();
+    let mut source =
+        exact_module_schema::codegen::generate_swift6_package(&schema, &["core"], "Foundation")
+            .unwrap()[0]
+            .content
+            .clone();
+    let module = "LocalAnswerField";
+    super::super::calls::adapter(&schema, module, "AnswerFieldModule", &mut source);
+    super::emit(&schema, module, "AnswerFieldModule", &mut source);
+    let provider = fixture.join("modules/answer-field");
+    for file in ["apple/Edits.swift", "macos/AnswerField.swift"] {
+        source.push_str(
+            &fs::read_to_string(provider.join(file))?.replace("import ExactAppModules", ""),
+        );
+    }
+    source.push_str(&fs::read_to_string(app.join("MacAnswer.swift"))?);
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("Answer.swift");
+    let bin = temp.path().join("check");
+    fs::write(&file, source)?;
+    crate::run(
+        "xcrun",
+        &crate::strings(&[
+            "swiftc",
+            "-parse-as-library",
+            "modules/apple-runtime/ExactAppModules.swift",
+            file.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ]),
+    )?;
+    crate::run(bin.to_str().unwrap(), &[])?;
+    Ok(())
+}

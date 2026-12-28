@@ -606,3 +606,70 @@ published('a component follows a press on a page that a server renders', 'opened
     await page.getByTestId('row').filter({hasText: '1'}).first().waitFor();
     expect(await rows(page)).toEqual(['1', '1', 'still']);
   });
+
+// This static server sends `/read` to its folder `/read/`, and serves `index.html` for an address
+// that it does not know.
+const folders = `routes nav:
+  home "/"
+  read "/read"
+component App:
+  state name = ""
+  action type(value: string):
+    name = value
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=\`\${top(nav).id}\` navigate=follow:
+      text top(nav).url testId="at"
+      input aria-label="Name" value=name input=type
+      text name testId="name"
+      link "Home" href=path("home")
+      link "Read" href=path("read")
+      image "https://pictures.example/slow.png" alt="Slow"
+`;
+const inFolders = (slug, run, flags = []) => async () => {
+  const {site} = publish(slug, folders, ...flags);
+  const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
+    const {pathname, search} = new URL(request.url);
+    const file = path => Bun.file(join(site, path));
+    if (/\\.\\w+$/.test(pathname)) return new Response(file(pathname));
+    const page = file(join(pathname, 'index.html'));
+    if (!await page.exists()) return new Response(file('index.html'));
+    return pathname.endsWith('/') ? new Response(page) : new Response(null, {status: 301, headers: {location: pathname + '/' + search}});
+  }});
+  const browser = await suiteBrowser('chromium'), page = await browser.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  // The page starts before its \`load\` and \`pageshow\` events.
+  await page.route('https://pictures.example/**', async route => {
+    await page.waitForFunction(() => document.body.innerText.includes('/')).catch(() => {});
+    await route.abort();
+  });
+  try {
+    await run(page, path => new URL(path, server.url).href);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    server.stop(true);
+  }
+};
+for (const flags of [[], ['--dev']]) {
+  test(`a page opens where a server adds a slash to its address ${flags}`, inFolders('address-folder', async (page, at) => {
+    for (const [asked, shown] of [['/read', '/read'], ['/read/?from=/mail/#top', '/read'], ['/', '/']]) {
+      await page.goto(at(asked));
+      expect(await page.getByTestId('at').textContent()).toBe(shown);
+      await page.getByRole('textbox').fill('Ash');
+      expect(await page.getByTestId('name').textContent()).toBe('Ash');
+      expect(await page.evaluate(() => location.pathname)).toBe(shown);
+    }
+    await page.getByRole('link', {name: 'Read'}).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid=at]').textContent === '/read');
+    await page.reload();
+    expect(await page.getByTestId('at').textContent()).toBe('/read');
+    await page.goBack();
+    await page.waitForFunction(() => document.querySelector('[data-testid=at]').textContent === '/');
+  }, flags), 120000);
+  test(`a page that refuses its address reports nothing else ${flags}`, inFolders('address-refused', async (page, at) => {
+    await page.goto(at('/missing'));
+    expect(await page.locator('body').textContent()).toContain('"detail":"/missing"');
+  }, flags), 120000);
+}

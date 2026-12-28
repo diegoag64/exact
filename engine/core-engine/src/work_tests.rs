@@ -710,9 +710,9 @@ fn publication_visits_only_the_compositions_held() {
 }
 
 /// The receiver's refused revisions are bounded by their construction: one entry per
-/// refused publication of a submit plan, and a remount, which is a new construction,
-/// starts with none and refuses a Return carrying the earlier construction's identity
-/// before its list is read. No tighter bound holds: a target may name any revision at
+/// refused publication of a submit plan or a capturing host. A remount, which is a new
+/// construction, starts with none and refuses a Return carrying the earlier construction's
+/// identity before its list is read. No tighter bound holds: a target may name any revision at
 /// or below the held one (`styles::a_refused_revision_is_dropped_after_later_acknowledgements_and_a_remount`).
 #[cfg(exact_native)]
 #[test]
@@ -1069,5 +1069,116 @@ fn a_clean_scroll_reuses_coverage_of_the_published_scene() {
             assert_ne!(run(tab, away, visits, Seed::RepeatedCoverage), 0);
         }
         run("tab ", true, visits, Seed::FlatTabs);
+    }
+}
+
+#[test]
+fn picture_lifetime_follows_each_resource_through_a_scroll() {
+    use crate::failure_tests::{Host, Op};
+    use std::sync::Arc;
+
+    let plan = contract::compile(
+        r#"source thumb(id: number) -> Image
+  url "https://photos.example/{id}"
+  header "Accept" "image/png"
+
+component App
+  state top = 0
+  derive shown = range(top < 200 ? 10 : 0).map(i => top + i)
+  resource pictures = thumb(m) for m in shown key=m
+  resource cover = thumb(201) when top < 200
+  action next
+    top = top + 10
+  view
+    column
+      button "Next" testId="next" press=next
+      text (pictures.at(0)?.src ?? "")
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.apply(&Op::Open("/"));
+    let live = Arc::new(());
+    for page in 0..20 {
+        let work = host.engine.take_work();
+        assert_eq!(work.len(), if page == 0 { 11 } else { 10 });
+        for w in &work {
+            assert!(!w.cacheable, "a retired address must never be served again");
+            let held = live.clone();
+            w.capability
+                .picture
+                .as_ref()
+                .unwrap()
+                .on_release(move || drop(held));
+
+            let reply = Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: format!(
+                    r#"{{"src":"picture:{}","width":2,"height":3}}"#,
+                    w.capability.ticket()
+                )
+                .into_bytes(),
+            };
+            assert_eq!(host.engine.deliver(&w.capability, reply), Verdict::Accepted);
+        }
+        assert_eq!(Arc::strong_count(&live) - 1, 11);
+        host.apply(&Op::Present);
+        host.apply(&Op::Press("next"));
+        assert_eq!(Arc::strong_count(&live) - 1, usize::from(page < 19));
+    }
+}
+
+#[test]
+fn picture_refresh_keeps_the_old_answer_until_commit_and_releases_a_late_one() {
+    use crate::failure_tests::{Host, Op};
+    use std::sync::Arc;
+
+    let plan = contract::compile(
+        r#"source thumb(id: number) -> Image
+  url "https://photos.example/{id}"
+
+component App
+  state id = 0
+  resource cover = thumb(id) when id < 3
+  action next
+    id = id + 1
+  view
+    column
+      button "Next" testId="next" press=next
+      text cover.src
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.apply(&Op::Open("/"));
+    let mut live = Vec::new();
+    for id in 0..3 {
+        let cap = host.engine.take_work().pop().unwrap().capability;
+        if id == 2 {
+            host.apply(&Op::Present);
+            host.apply(&Op::Press("next"));
+        }
+        let entry = Arc::new(());
+        live.push(Arc::downgrade(&entry));
+        cap.picture
+            .as_ref()
+            .unwrap()
+            .on_release(move || drop(entry));
+        if id == 2 {
+            assert!(live.iter().all(|key| key.upgrade().is_none()));
+            return;
+        }
+        assert!(live.iter().all(|key| key.upgrade().is_some()));
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: format!(r#"{{"src":"picture:{id}","width":2,"height":3}}"#).into_bytes(),
+        };
+        assert_eq!(host.engine.deliver(&cap, reply), Verdict::Accepted);
+        assert!(live[..id].iter().all(|key| key.upgrade().is_none()));
+        assert!(live[id].upgrade().is_some());
+        host.apply(&Op::Present);
+        host.apply(&Op::Press("next"));
     }
 }

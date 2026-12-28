@@ -796,6 +796,7 @@ component App
                 &mut host,
                 || (Default::default(), None, false),
                 |_, _| [0.; 2],
+                |_, _| None,
             )
             .unwrap();
     };

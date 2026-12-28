@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+[features]
+edits = []
+
 [dependencies]
 exact-gpu-device = { path = "../device" }
 

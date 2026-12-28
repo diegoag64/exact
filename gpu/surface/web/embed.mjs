@@ -13,9 +13,34 @@ const LINE=16,NOTCHES=[100,120];
 export function mount(canvas,{row,args,fonts,keyTarget,onRecord,onError}) {
   const listeners=new AbortController(),{signal}=listeners;
   const on=(target,type,heard,options)=>target.addEventListener(type,heard,{...options,signal});
-  let worker,records=0,box,visible=false,given;
+  let worker,records=0,box,visible=false,given='[]',passed;
   const posts=[];
   const send=(name,text,...numbers)=>worker?.postMessage([name,text,...numbers]);
+
+  // The canvas's style holds each colour among the arguments. The browser resolves it for the
+  // canvas's place, and a transition tells of a new value.
+  const property=i=>`--exact-surface-${i}`;
+  const colors=args.flatMap(([,kind],i)=>kind==='color'?[i]:[]);
+  for(const i of colors)
+    try{CSS.registerProperty({name:property(i),syntax:'<color>',inherits:false,initialValue:'transparent'});}
+    catch{} // Another canvas registered it.
+  const known=args.map(()=>[0,0,0,0]);
+  const rgba=(color,i)=>{
+    const [,space,numbers]=/^(color\(srgb|rgba?\() *([-+.\de,/ ]+)\)$/.exec(color)??[];
+    if(!numbers)return known[i];
+    const [r,g,b,a=1]=numbers.split(/[,/ ]+/).map(Number),unit=space==='color(srgb'?1:255;
+    return known[i]=[r/unit,g/unit,b/unit,a].map(n=>Math.round(Math.min(1,Math.max(0,n))*255));
+  };
+  const pass=()=>{
+    const live=JSON.parse(given);
+    if(!worker||!args.length||live.length+colors.length<args.length)return;
+    const style=colors.length&&getComputedStyle(canvas);
+    const text=JSON.stringify(args.map((_,i)=>colors.includes(i)?rgba(style.getPropertyValue(property(i)),i):live.shift()));
+    if(text===passed)return;
+    passed=text;
+    send('args',text);
+  };
+  if(colors.length)on(canvas,'transitionrun',pass);
 
   // A ResizeObserver answers a canvas's size in the pixels of the display where the browser knows it.
   const sized=new ResizeObserver(([{devicePixelContentBoxSize:[pixels]=[],contentRect}])=>{
@@ -29,8 +54,10 @@ export function mount(canvas,{row,args,fonts,keyTarget,onRecord,onError}) {
   const visibility=()=>send('hide',null,Number(document.hidden||!visible));
   const seen=new IntersectionObserver(entries=>{
     visible=entries.at(-1).isIntersecting;
-    if(!visible||worker)visibility();
-    else open();
+    if(visible&&!worker)return open();
+    // A canvas in a hidden box has no transitions.
+    if(visible&&colors.length)pass();
+    visibility();
   });
   seen.observe(canvas);
 
@@ -51,7 +78,7 @@ export function mount(canvas,{row,args,fonts,keyTarget,onRecord,onError}) {
     const offscreen=canvas.transferControlToOffscreen();
     worker.postMessage({canvas:offscreen,row,args,fonts},[offscreen]);
     if(box)send('resize',null,...box,devicePixelRatio);
-    if(given)send('args',given);
+    pass();
     if(document.hidden)send('hide',null,1);
     if(!focused)send('focus',null,0);
     for(const text of posts.splice(0))send('message',text);
@@ -201,7 +228,7 @@ export function mount(canvas,{row,args,fonts,keyTarget,onRecord,onError}) {
     ready:Promise.resolve(true),
     values(text){
       given=text;
-      send('args',text);
+      pass();
     },
     post(text){
       if(worker)send('message',text);

@@ -123,7 +123,7 @@ impl Account {
                 "Linux sign-in requires an account partition with its own application ID".into(),
             );
         }
-        origin::presentation(&envelope)?;
+        origin::presentation(&envelope, "an account")?;
         let auth = &self.auth;
         auth.validate().map_err(|error| match error {
             AuthError::InvalidConfig(help) => help,

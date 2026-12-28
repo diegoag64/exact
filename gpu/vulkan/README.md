@@ -47,7 +47,11 @@ On Linux, `attach_window` borrows the Xlib or Wayland handles and retains their 
 
 ## Surface qualification
 
-Open `VulkanDevice::with_surfaces` for the selected window system. Attach an owned native window with `attach_native_surface`, or attach a headless surface with `attach_headless_surface`. The texture passed to `PresentTarget::Surface` has the attached extent and RGBA8 or BGRA8 format. `resize_surface` takes the new pixel extent. After an out-of-date result, the next frame queries and replaces the chain at the last extent. A changed extent waits for the host size event. Every refusal ends with a fix the host can make in the state it is in.
+Open `VulkanDevice::with_surfaces` for the selected window system. Attach a desktop window with `attach_window`, create a native surface with `attach_native_surface`, or attach a headless surface with `attach_headless_surface`. The texture passed to `PresentTarget::Surface` has the attached extent and RGBA8 or BGRA8 format. `resize_surface` takes the new pixel extent. After an out-of-date result, the next frame queries and replaces the chain at the last extent. A changed extent waits for the host size event. Every refusal ends with a fix the host can make in the state it is in.
+
+On Windows, select `SurfacePlatform::Win32` and pass `attach_window` an `Arc` whose raw window handle supplies both `HWND` and `HINSTANCE`. Present sRGB bytes in an `Rgba8Unorm` texture. The queue converts to BGRA8 if necessary. On resize, pass the client size in pixels to `resize_window`. Skip the window while minimized or at zero extent. Keep dispatching messages while a worker presents or detaches, and destroy the window on its owning thread after `detach_surface` succeeds.
+
+Run `cargo run --manifest-path gpu/Cargo.toml -p exact-gpu-vulkan --example win32` in a Windows session with the Vulkan validation layer. The [sample](examples/win32.rs) uses a private desktop. It reads three swapchain images to check channel order and a separate one-pixel target to check offscreen progress. Presentation itself needs neither read.
 
 `SurfacePlatform::Android` opens a device whose instance enables `VK_KHR_surface` and `VK_KHR_android_surface`; the host's callback to `attach_native_surface` makes the surface on its `ANativeWindow`, and the target is RGBA8, the format such a window lists (LLP 1187.001 B1). The member exists on every host. Where the loader lists no extension a platform requires, the device does not open, and the reason names that extension and the platform: `Vulkan loader lists no VK_KHR_android_surface, which SurfacePlatform::Android requires`.
 
@@ -82,7 +86,7 @@ The surface sweep runs seven WSI profiles for each API profile. The tests of the
 for profile in full vulkan11; do
   # The Vulkan 1.1 profile cannot draw the indirect fixture, which says so by failing.
   skip=
-  [ "$profile" = vulkan11 ] && skip='--skip indirect_arguments_match_the_equivalent_direct_draw'
+  [ "$profile" = vulkan11 ] && skip='--skip indirect_arguments_match_the_equivalent_direct_draw --skip counted_draws_stop_at_the_count_and_at_the_maximum'
   EXACT_VULKAN_PROFILE=$profile EXACT_VULKAN_VALIDATION=1 cargo test --offline --release --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib -- --include-ignored $skip --nocapture --test-threads=1 || exit 1
   for wsi in immediate persistent held-front suboptimal unchanged-extent fenced android; do
     LP_NUM_THREADS=2 EXACT_VULKAN_WSI=$wsi EXACT_VULKAN_PROFILE=$profile cargo test --offline --release --manifest-path gpu/vulkan/Cargo.toml --features corpus,surface-tests --lib -- --include-ignored surfaces:: surface_boundary:: --skip whole_presentation_walk --skip presentation_subtree --skip continuing_native_results_in_one_host_call --nocapture --test-threads=1 || exit 1

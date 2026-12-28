@@ -584,3 +584,53 @@ fn compute_dispatch_indirect_refusal_order() {
     ])
     .expect("valid indirect compute dispatch");
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn counted_draw_checks_both_ranges_and_grants() {
+    let caps = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+    let table = scene(caps);
+    type Counted = fn(Handle<Buffer>, u64, Handle<Buffer>, u64, u32) -> Command;
+    for (draw, stride) in [
+        (MultiDrawIndexedIndirectCount as Counted, 20),
+        (MultiDrawIndirectCount as Counted, 16),
+    ] {
+        let run = |offset, co, max| after_a_run(&[draw(at(0), offset, at(0), co, max)]);
+        let outside = 64 - 3 * stride + 4;
+        accepted(&table, &run(0, 60, 3));
+        for partial in [
+            Capabilities::INDIRECT_FIRST_INSTANCE,
+            Capabilities::MULTI_DRAW_INDIRECT_COUNT,
+        ] {
+            refused(
+                &scene(partial),
+                &run(0, 60, 3),
+                1,
+                "counted draws require MultiDrawIndirectCount and IndirectFirstInstance; fix: issue individual draws",
+            );
+        }
+        for commands in [run(2, 60, 1), run(0, 2, 1), run(0, 0, 0)] {
+            refused(
+                &table,
+                &commands,
+                1,
+                "invalid counted draw; fix: use positive capacity and four-byte aligned offsets",
+            );
+        }
+        refused(
+            &table,
+            &run(outside, 60, 3),
+            1,
+            &bounds(BufferUsage::INDIRECT, outside, 3 * stride),
+        );
+        refused(
+            &table,
+            &run(0, 64, 3),
+            1,
+            &bounds(BufferUsage::INDIRECT, 64, 4),
+        );
+    }
+    let mut no_indices = at_a_first_draw(&[MultiDrawIndirectCount(at(0), 16, at(0), 0, 3)]);
+    no_indices.retain(|cmd| !matches!(cmd, SetIndexBuffer(..)));
+    accepted(&table, &no_indices);
+}

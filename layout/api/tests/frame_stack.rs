@@ -62,7 +62,7 @@ impl SolverFrame for Parent {
         match self.stage {
             1 => ask(QuestionKind::Intrinsic(IntrinsicInput {
                 epoch: c.tree.epoch(leaf),
-                ..Default::default()
+                ..IntrinsicInput::new(HeightKnown::First)
             })),
             2 => {
                 assert!(matches!(c.child, Some(Ok(FrameAnswer::Intrinsic(_)))));
@@ -202,7 +202,7 @@ fn cache_hits_require_the_solver_that_answered_each_question() {
     for kind in [
         QuestionKind::Layout(Default::default()),
         QuestionKind::Measure(Default::default()),
-        QuestionKind::Intrinsic(Default::default()),
+        QuestionKind::Intrinsic(IntrinsicInput::new(HeightKnown::First)),
     ] {
         let mut tree = SimpleTree::default();
         let root = tree.insert(None, Default::default());

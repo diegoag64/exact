@@ -197,7 +197,7 @@ impl<V> Context<V> {
     }
 }
 
-/// Only frames with locals and sites with a handler or a surface need an index. Each index is
+/// Only frames with locals and sites that an expression reads later need an index. Each index is
 /// persistent: a clone shares it, and installing a render into a clone copies only the
 /// paths that render writes. A turn stages the next instances beside those that stand and
 /// commits them by a move, which allocates nothing.
@@ -445,11 +445,11 @@ impl<V: Clone> Instances<V> {
         let local = local_slot(&self.frames.get(address)?.locals, slot)?;
         Some(local.value.borrow())
     }
-    /// Enumerate the mounted frames that own a slot, with their enclosing row.
-    pub fn row_owners(&self, slot: u32) -> impl Iterator<Item = (&V, Context<V>)> {
+    /// Enumerate the mounted frames that own a slot.
+    pub fn owners(&self, slot: u32) -> impl Iterator<Item = Context<V>> + '_ {
         self.frames.iter().filter_map(move |(_, frame)| {
             local_slot(&frame.locals, slot)?;
-            Some((frame.outer.item(0)?.0, Context(Some(frame.clone()))))
+            Some(Context(Some(frame.clone())))
         })
     }
 

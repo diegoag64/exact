@@ -111,6 +111,12 @@ fn only_a_button_that_names_a_controller_links_its_reader() {
         let mut source = String::new();
         hooks.emit(&mut source);
         let linked = source.contains("class PadKeys");
+        assert!(!source.contains("sendPadKey"));
+        assert!(!source.contains("ExactPadChanged"));
+        hooks.field_keys = true;
+        source.clear();
+        hooks.emit(&mut source);
+        assert_eq!(source.contains("sendPadKey"), linked);
         // A fullscreen route covers the first page.
         let above = source.contains("soleSession?.modals.presentedWindow");
         assert!(above || !linked, "{keys}");
@@ -563,6 +569,11 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
     .unwrap();
     assert_eq!(readers(&selectable, false, false, false), files[..1]);
     assert_eq!(readers(&linked, false, false, false), files[..2]);
+    let article = contract::compile(
+        "component App:\n  view:\n    article user-select=\"text\":\n      text \"One\"\n      text \"Two\"\n",
+    )
+    .unwrap();
+    assert_eq!(readers(&article, false, false, false), files[..1]);
     assert_eq!(readers(&grouped, false, false, false), files[2..4]);
     assert!(readers(&grouped, true, false, false).is_empty());
     assert_eq!(readers(&painted, false, false, false), files[4..10]);
@@ -965,6 +976,65 @@ fn loaded_insets_follow_style_bindings_without_a_native_chain() {
 }
 
 #[test]
+fn a_box_beside_the_pages_keeps_the_document_below_the_bar() {
+    let source = r#"routes nav:
+  home "/" Home
+  notfound render=build
+component App:
+  state news = true
+  view:
+    main width="100%" height="100%":
+      BESIDE
+component Banner:
+  view:
+    text "News" padding=10
+component Home:
+  view:
+    column:
+      header:
+        text "Home"
+      FIRST
+"#;
+    let inset = r#"padding-top="var(--exact-safe-area-inset-top)""#;
+    let padded = format!("text \"First\" {inset}");
+    let grouped = r#"list listStyle="inset-grouped":
+        section:
+          row:
+            text "First""#;
+    for (beside, below) in [
+        ("outlet", false),
+        ("Banner()\n      outlet", true),
+        ("if news:\n        Banner()\n      outlet", true),
+        ("outlet\n      Banner()", true),
+        (
+            "row role=\"tablist\":\n        Banner()\n      outlet",
+            false,
+        ),
+        ("text \"News\" position=\"absolute\"\n      outlet", false),
+        ("box INSET:\n        Banner()\n      outlet", false),
+    ] {
+        for first in [&padded, grouped] {
+            let text = source.replace("BESIDE", beside).replace("FIRST", first);
+            let plan = contract::compile(&text.replace("INSET", inset)).unwrap();
+            let loaded = exact_apple_session::inset_readers::inset_readers(&plan);
+            assert!(loaded.routed && loaded.controller, "{text}");
+            assert_eq!(loaded.below_bar, below, "{text}");
+            let hooks = super::super::SwiftHooks {
+                owner: owner_policy(&plan),
+                viewport: true,
+                window_host: true,
+                ..Default::default()
+            };
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            let whole = "func usesOwnerViewport(_ view: SessionView) -> Bool { true }";
+            assert_eq!(out.contains(whole), !below, "{text}");
+            assert_eq!(out.contains("{ route != 0 }"), !below, "{text}");
+        }
+    }
+}
+
+#[test]
 fn a_routed_account_does_not_export_navigation_or_read_an_ordinary_session() {
     use super::super::SwiftHooks;
 
@@ -1055,6 +1125,92 @@ fn an_instant_element_reveal_links_resize_with_or_without_viewport_features() {
             );
             let class = if follows { "ResizeScroll" } else { base };
             assert!(links.contains(&format!("typealias PlatformScroll = {class}")));
+            if follows {
+                for phase in [false, true] {
+                    for reveal in [false, true] {
+                        let mut hooks = SwiftHooks {
+                            owner: owner_policy(&plan),
+                            scroll: true,
+                            viewport,
+                            ..Default::default()
+                        };
+                        hooks.owner.scroll_geometry = true;
+                        hooks.owner.scroll_phase = phase;
+                        hooks.owner.smooth_end = reveal;
+                        links.clear();
+                        hooks.emit(&mut links);
+                        assert_eq!(
+                            links.matches("func endRevealActive(").count(),
+                            1,
+                            "phase={phase} reveal={reveal}"
+                        );
+                    }
+                }
+            }
         }
     }
+}
+
+#[test]
+fn shared_labels_need_both_a_name_and_a_layout_transition() {
+    for name in ["", r#"sharedElement="label""#] {
+        for timing in ["", r#"-exact-layout-transition="300ms ease""#] {
+            let plan = contract::compile(&format!(
+                "component Search:\n  view:\n    text \"Find\" {name} {timing}\n"
+            ))
+            .unwrap();
+            let mut hooks = super::super::SwiftHooks {
+                uses_transform: crate::selection::uses_box_transforms(&plan),
+                ..Default::default()
+            };
+            let mut sources = Vec::new();
+            attach_effect_hosts(&mut hooks, &plan, false, false, &mut sources);
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with("SharedLabels.swift")),
+                !name.is_empty() && !timing.is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn only_an_accent_that_follows_a_dial_links_the_windows_accent() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app.contract");
+    let links = |accent: &str, reloadable| {
+        let design = format!("forma t\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime\n\ntheme\n  AccentColor = {accent}\n  page = oklch(0.5 0.1 hue)  scheme=fixed\n");
+        std::fs::write(dir.path().join("app.forma"), design).unwrap();
+        let source = "component App:\n  view:\n    column background-color=\"page\"\n";
+        let plan = contract::compile_path_source(&app, source).unwrap();
+        let mut sources = Vec::new();
+        attach_effect_hosts(
+            &mut Default::default(),
+            &plan,
+            false,
+            reloadable,
+            &mut sources,
+        );
+        sources.iter().any(|p| p.ends_with("WindowAccent.swift"))
+    };
+    let follows = "light-dark(oklch(0.54 0.15 hue), oklch(0.8 0.15 hue))";
+    assert!(links(follows, false));
+    assert!(!links("light-dark(#0088ff, #0091ff)", false));
+    assert!(links("light-dark(#0088ff, #0091ff)", true));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn edit_reply_waits_for_its_frame_and_belongs_to_its_client() {
+    let source = include_str!("../../../development/Listener.swift");
+    let method = &source
+        [source.find("  func receive()").unwrap()..source.find("  func disconnect()").unwrap()];
+    let probe = include_str!("../../tests/EditReply.swift").replace("// receiveEdit", method);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("main.swift");
+    std::fs::write(&file, probe).unwrap();
+    assert!(std::process::Command::new("swift")
+        .arg(file)
+        .status()
+        .unwrap()
+        .success());
 }

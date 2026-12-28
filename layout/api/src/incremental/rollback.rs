@@ -376,7 +376,11 @@ impl LayoutJob {
                     self.restore_root(key, rm.accepted_root);
                 }
             }
-            TxnUndo::Observed { key, old } => self.restore_observation(key, old),
+            TxnUndo::Observed { key, old } => {
+                #[cfg(debug_assertions)]
+                self.state.forgotten.clear();
+                self.restore_observation(key, old);
+            }
             TxnUndo::ObservedHeader {
                 key,
                 parent_epoch,

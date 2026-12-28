@@ -898,6 +898,8 @@ impl World<DeviceEvent> for HostedWorld {
         let session = &mut self.session;
         let wants = overlay_wants || session.wants_frame(VIEW).map_err(frame_refusal)?;
         if self.owed || wants {
+            #[cfg(not(target_arch = "wasm32"))]
+            session.reuse(std::mem::take(out));
             let (mut frame, _) = session.frame(VIEW, phase).map_err(frame_refusal)?;
             #[cfg(all(debug_assertions, feature = "dev-observer"))]
             self.dev.encoded();

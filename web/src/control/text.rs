@@ -286,7 +286,7 @@ impl Hooks {
             || "r.querySelectorAll('input')".into(),
             |node| format!("n{node}"),
         );
-        format!("addEventListener('pageshow',e=>{{if(hidden||e.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;textSync({nodes});}});")
+        format!("addEventListener('pageshow',e=>{{if(e.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward'||hidden)return;textSync({nodes});}});")
     }
 
     pub(super) fn text_rows(&self, hooks: &mut RowHooks) {

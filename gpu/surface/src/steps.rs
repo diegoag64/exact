@@ -1,18 +1,34 @@
 use crate::{Input, Phase, Pinch, Pointer, Wheel};
 
-/// The hover, wheel and pinch steps that the frame thread has yet to take. A step joins the one
-/// before it of the same phase, so a surface that was busy finds a few and never a queue.
+/// A frame takes contacts in order. Wheel and pinch steps of the same phase combine.
 #[derive(Default)]
 pub(crate) struct Steps {
+    contacts: Vec<Pointer>,
+    held: u16,
     hover: Option<Pointer>,
     wheel: Vec<Wheel>,
     pinch: Vec<Pinch>,
 }
 impl Steps {
-    /// Any other input keeps its place in the mount's queue, and this ignores it.
+    /// Keys and messages travel through the mount.
     pub(crate) fn add(&mut self, step: Input<'_>) {
         match step {
-            Input::Pointer(pointer) => self.hover = Some(pointer),
+            Input::Pointer(p) if matches!(p.phase, Phase::Hover | Phase::Leave) => {
+                self.hover = Some(p)
+            }
+            Input::Pointer(p) if p.contact < 16 => {
+                // A busy frame can miss a move or a new press, never the end of an admitted press.
+                let bit = 1 << p.contact;
+                match p.phase {
+                    Phase::Down if self.held & bit == 0 && self.contacts.len() < 240 => {
+                        self.held |= bit
+                    }
+                    Phase::Move if self.held & bit != 0 && self.contacts.len() < 240 => {}
+                    Phase::Up | Phase::Cancel if self.held & bit != 0 => self.held &= !bit,
+                    _ => return,
+                }
+                self.contacts.push(p);
+            }
             Input::Wheel(wheel) => add(&mut self.wheel, wheel),
             Input::Pinch(pinch) => add(&mut self.pinch, pinch),
             _ => {}
@@ -22,7 +38,13 @@ impl Steps {
         let hover = self.hover.take().map(Input::Pointer);
         let wheel = self.wheel.drain(..).map(Input::Wheel);
         let pinch = self.pinch.drain(..).map(Input::Pinch);
-        hover.into_iter().chain(wheel).chain(pinch).collect()
+        self.contacts
+            .drain(..)
+            .map(Input::Pointer)
+            .chain(hover)
+            .chain(wheel)
+            .chain(pinch)
+            .collect()
     }
 }
 

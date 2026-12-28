@@ -70,6 +70,9 @@ component Cards:
     wide = true
   action toggle:
     step = (step + 1) % 4
+  action restore:
+    motion(transition="none")
+    step = 1
   action reverse:
     step = 0
   action stop:
@@ -90,6 +93,7 @@ component Cards:
         markup="markdown" data-markdown-links=(swapped ? "false" : "true")
         width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
       text "A long line followed by several more words" width=80 height=64 user-select="text" line-clamp=1 text-overflow="ellipsis" pointer-events="none" testId="clamped-reader"
+      button "Restore" press=restore testId="restore"
       button "Stop" press=stop testId="stop"
       button "Resize" press=resize testId="resize"
       button "Reorder" press=reorder testId="reorder"

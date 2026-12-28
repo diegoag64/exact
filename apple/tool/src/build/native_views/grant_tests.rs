@@ -583,3 +583,68 @@ fn passkeys_link_only_the_requested_operations() {
         }
     }
 }
+
+#[test]
+fn spotlight_links_one_swift_mapper_only_in_the_app_that_requests_it() {
+    let dir = root().join("apple/tool/tests/fixtures/spotlight");
+    let mut plan = contract::compile_path(&dir.join("app.contract")).unwrap();
+    for (target, sdk, delegate) in [
+        (Target::Ios, "iphonesimulator", "SceneSpotlight.swift"),
+        (Target::Macos, "macosx", "MacSpotlight.swift"),
+    ] {
+        let packages = resolve(&plan, &dir, target).unwrap();
+        assert!(!packages.can_reuse_host());
+        assert!(packages.url_schemes().is_empty());
+        assert!(packages.opens_window_routes());
+        let mut sources = vec![];
+        packages.add_host_sources(sdk, &mut sources);
+        for file in ["Spotlight.swift", delegate] {
+            assert!(sources.iter().any(|p| p.ends_with(file)));
+        }
+        let mut plain = vec![];
+        Packages::default().add_host_sources(sdk, &mut plain);
+        assert!(!plain
+            .iter()
+            .any(|p| p.starts_with(root().join("apple/spotlight"))));
+    }
+    let errors = crate::admit::check_ios_plan(&plan, &dir, true, false).unwrap_err();
+    assert!(errors.iter().any(|e| e
+        .message
+        .contains("app.spotlight needs a standalone iOS app")));
+    plan.router = None;
+    let error = ios(&plan, &dir).unwrap_err();
+    assert!(error.contains("Declare routes"), "{error}");
+}
+
+#[test]
+fn two_providers_cannot_both_receive_a_spotlight_selection() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let mut plan = contract::compile(
+        "routes nav:\n  home \"/\"\ncomponent App:\n  view:\n    text top(nav).name\n",
+    )
+    .unwrap();
+    for slug in ["books", "articles"] {
+        let package = format!("local/{slug}");
+        let tag = local::view_tag(&package, "library-shelf");
+        plan.add_view(&tag, (&package, &package), false, &[], "");
+        let folder = root.join("modules").join(slug);
+        fs::create_dir_all(folder.join("apple")).unwrap();
+        fs::write(folder.join("apple/Provider.swift"), "").unwrap();
+        fs::write(
+            folder.join("module.contract"),
+            "module:\n  requires app.spotlight\n  view library-shelf:\n    prop label: string\n",
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("app.json"),
+        r#"{"packages":["local/books","local/articles"],"grants":["app.spotlight"]}"#,
+    )
+    .unwrap();
+    let error = macos(&plan, root).unwrap_err();
+    assert!(
+        error.contains("Only one module can require app.spotlight"),
+        "{error}"
+    );
+}

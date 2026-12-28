@@ -196,6 +196,18 @@ pub(super) fn inline_use(
     subst: &mut Subst<'_, Expr>,
     ctx: &mut Ctx<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
+    let (node, group) = match node {
+        Node::Use { name, children, .. } if name == routes::ROUTE_GROUP => {
+            let mut parent = &children[0];
+            let mut conditions = Vec::new();
+            while let Node::When { cond, then, .. } = parent {
+                conditions.push((ctx.tag(), subst_expr(cond, subst)));
+                parent = &then[0];
+            }
+            (parent, Some((conditions, &children[1..])))
+        }
+        _ => (node, None),
+    };
     let Node::Use { name, .. } = node else {
         unreachable!("inline_use only receives uses")
     };
@@ -219,16 +231,25 @@ pub(super) fn inline_use(
     ctx.in_element = in_element;
     ctx.path.pop();
     ctx.depth -= 1;
-    ctx.provides.truncate(outer_provides);
     ctx.fill = outer_fill;
     ctx.instance = outer_instance;
-    Ok(finish_use(
-        name,
-        node.span(),
-        &prepared.resources,
-        body?,
-        ctx,
-    ))
+    let mut body = finish_use(name, node.span(), &prepared.resources, body?, ctx);
+    // A detached child owns fresh bindings in this arm. Only an actual
+    // parent visit draws the provider's view and starts its visit requests.
+    if let Some((conditions, destinations)) = group {
+        for (tag, cond) in conditions.into_iter().rev() {
+            body = vec![Node::When {
+                tag,
+                cond,
+                then: body,
+                otherwise: Vec::new(),
+                span: node.span(),
+            }];
+        }
+        body.extend(inline_nodes(destinations, subst, ctx)?);
+    }
+    ctx.provides.truncate(outer_provides);
+    Ok(body)
 }
 
 #[inline(never)]

@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("cargo::rustc-check-cfg=cfg(exact_core_product, exact_text_root)");
+    println!("cargo::rustc-check-cfg=cfg(exact_core_product, exact_text_root, exact_text_root_admission)");
     println!("cargo::rerun-if-env-changed=EXACT_ANDROID_PLAN");
     let file = env::var_os("EXACT_ANDROID_PLAN");
     // Only the test of the fixed text's session supplies a plan on another system.

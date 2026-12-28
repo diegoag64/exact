@@ -24,6 +24,7 @@ use std::{
 mod routing;
 mod tree;
 pub(crate) use routing::{RouteArms, RouterCache};
+pub(crate) use tree::Place;
 
 /// Hash a declared type independently of its plan table indices.
 pub(crate) fn type_key<T: serde::Serialize>(
@@ -192,6 +193,7 @@ pub(crate) struct Plan<'p> {
     pub(crate) places: Option<(&'p contract::SourceMap, &'p std::path::Path)>,
     pub(crate) event_fields: Option<&'p contract_lower::EventFields>,
     pub(crate) expansions: Option<&'p contract_lower::Expansions>,
+    pub(crate) moved: Option<&'p crate::known_values::Moved>,
     pub(crate) router_cache: Option<&'p RouterCache>,
     pub(crate) timers: Timers<'p>,
     pub(crate) locations: Option<&'p dyn crate::routes::LocationLookup>,
@@ -396,6 +398,8 @@ pub(crate) struct Facts {
     pub(crate) excluded_def_arms: OnceCell<BTreeSet<ArmsId>>,
     /// A route-name-only guard's selected arm; URL parameters stay live.
     pub(crate) route_arms: RouteArms,
+    /// This page's markup holds no popover that hears `toggle`, though it can show one later.
+    pub(crate) late_popovers: bool,
     /// The routes whose views this page leaves out. A link to one loads its document.
     pub(crate) undrawn_routes: BTreeSet<String>,
     /// The route-name arms that each route selects, for a live page beside documents.
@@ -590,6 +594,7 @@ impl Facts {
         target.mounted_turn = self.mounted_turn;
         target.viewport_bake = self.viewport_bake.clone();
         target.route_arms = (*self.route_arms).clone().into();
+        target.late_popovers = self.late_popovers;
         target.undrawn_routes = self.undrawn_routes.clone();
         target.tab_keys = self.tab_keys.clone();
         target.cold_region = self.cold_region.clone();
@@ -619,6 +624,8 @@ pub(crate) struct ColdRegion {
     pub(crate) slots: Vec<u32>,
 }
 
+pub(crate) use exact_plan_analysis::arguments::stack_effect;
+
 impl<'p> Plan<'p> {
     pub(crate) fn route_entry_type(&self) -> Option<TypesId> {
         self.types
@@ -633,48 +640,17 @@ impl<'p> Plan<'p> {
         row.fields.iter().nth(position).map(|id| self.field(id).ty)
     }
 
-    /// Operands consumed and whether a value replaces them on the fallthrough path.
-    /// Map and filter account for their callback as one operation. A return ends
-    /// the path, leaving the result for the analysis to inspect.
     pub(crate) fn stack_effect(
         &self,
         ins: &exact_plan::bytecode::Instruction,
     ) -> Option<(usize, bool)> {
-        use exact_plan::Opcode as O;
-        let id = ins.args[0] as usize;
-        Some(match ins.op {
-            O::Jump
-            | O::JumpIfNone
-            | O::DropLocal
-            | O::Refresh
-            | O::MoreResource
-            | O::RetryResource
-            | O::Return => (0, false),
-            O::JumpIfFalse | O::Pop | O::BindLocal | O::StoreSlot | O::SendKey => (1, false),
-            O::Command | O::CallActionProp => (ins.args[1] as usize, false),
-            O::Send => (ins.args[2] as usize, false),
-            O::Call => (exact_plan::Stdlib::from_wire(id as u8)?.arity(), true),
-            O::Number
-            | O::Bool
-            | O::Str
-            | O::None
-            | O::Unit
-            | O::LoadSlot
-            | O::LoadDerive
-            | O::LoadParam
-            | O::LoadItem
-            | O::LoadIndex
-            | O::LoadBound
-            | O::LoadLocal => (0, true),
-            O::PendingKey => (1, true),
-            op if crate::active::reads_request_state(op) => (0, true),
-            O::Field | O::Some | O::Unwrap | O::Map | O::Filter => (1, true),
-            O::List => (id, true),
-            O::CallFn => (usize::from(self.functions.get(id)?.arity), true),
-            O::NativeProps => (id * 2, true),
-            O::Record => (self.types[id].fields.len as usize, true),
-            op => (crate::expr::primitive_arity(op)?, true),
-        })
+        stack_effect(self, ins)
+    }
+
+    /// The place that the source map knows for a statement of an action.
+    pub(crate) fn authored_place(&self, action: exact_plan::ActionsId, pc: usize) -> usize {
+        let moved = self.moved.and_then(|moved| moved.get(&(action, pc)));
+        moved.copied().unwrap_or(pc)
     }
 
     pub(crate) fn new(plan: &'p exact_plan::Plan) -> Self {
@@ -688,6 +664,7 @@ impl<'p> Plan<'p> {
             places: None,
             event_fields: None,
             expansions: None,
+            moved: None,
             router_cache: None,
             timers: Timers {
                 rows: &plan.timers,
@@ -734,6 +711,7 @@ impl<'p> Plan<'p> {
         plan.router_cache = self.router_cache;
         plan.event_fields = self.event_fields;
         plan.expansions = self.expansions;
+        plan.moved = self.moved;
         plan.places = self.places;
         plan.timers = self.timers;
         plan.locations = self.locations;
@@ -769,6 +747,7 @@ impl<'p> Plan<'p> {
             .tx_constant_derives
             .clone_from(&source.facts.tx_constant_derives);
         out.expansions = source.expansions;
+        out.moved = source.moved;
         out.places = source.places;
         out.locations = source.locations;
         out
@@ -1121,6 +1100,17 @@ impl<'p> Plan<'p> {
             }
         }
         targets
+    }
+
+    /// Whether the page's markup can hold a popover that hears `toggle`, which a reader can open
+    /// before the script runs. One that the script creates starts closed.
+    pub(crate) fn popover_toggles(&self) -> bool {
+        !self.facts.late_popovers
+            && self.view_nodes().any(|(site, node)| {
+                crate::events::handles(self, &node, exact_plan::EventKind::Toggle)
+                    && crate::projection::props::has_prop(self, site, PropId::Popover)
+                    && crate::regions::emitted_node(self, &node)
+            })
     }
 
     pub(crate) fn view_handlers(

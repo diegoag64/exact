@@ -221,45 +221,19 @@ pub(super) fn build(
     })
 }
 
-pub(super) fn publish_ts(
-    output: &Path,
-    plan: &[u8],
-    sidecars: &[(&Path, &[u8])],
-    built: &BuiltTs,
-    declaration: Option<(&Path, &[u8])>,
-) -> Result<(), CompileError> {
-    let dir = parent(output);
-    let bytecode = dir.join(BYTECODE);
-    crate::publish_plan(
-        output,
-        plan,
-        [
+impl BuiltTs {
+    pub(super) fn outputs(&self, dir: &Path) -> Vec<(std::path::PathBuf, Option<&[u8]>)> {
+        let mut files = vec![
+            (dir.join(BUNDLE), self.bundle.as_deref().map(str::as_bytes)),
+            (dir.join(MANIFEST), Some(self.manifest.as_bytes())),
             (
-                dir.join(BUNDLE).as_path(),
-                built.bundle.as_deref().map(str::as_bytes),
+                dir.join(SOURCE_MAP),
+                self.source_map.as_deref().map(str::as_bytes),
             ),
-            (
-                dir.join(MANIFEST).as_path(),
-                Some(built.manifest.as_bytes()),
-            ),
-            (
-                dir.join(SOURCE_MAP).as_path(),
-                built.source_map.as_deref().map(str::as_bytes),
-            ),
-        ]
-        .into_iter()
-        .chain(
-            built
-                .bytecode
-                .as_deref()
-                .map(|bytes| (bytecode.as_path(), Some(bytes))),
-        )
-        .chain(
-            sidecars
-                .iter()
-                .copied()
-                .map(|(path, bytes)| (path, Some(bytes))),
-        )
-        .chain(declaration.map(|(path, bytes)| (path, Some(bytes)))),
-    )
+        ];
+        if let Some(bytes) = self.bytecode.as_deref() {
+            files.push((dir.join(BYTECODE), Some(bytes)));
+        }
+        files
+    }
 }

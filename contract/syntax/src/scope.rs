@@ -1221,7 +1221,10 @@ impl<'a> Rewriter<'a> {
                     self.style_list(&mut a.value)?;
                     continue;
                 }
-                "animation" | "-exact-exit-animation" => self.animation(&mut a.value, true)?,
+                "animation"
+                | "-exact-exit-animation"
+                | "::view-transition-new animation"
+                | "::view-transition-old animation" => self.animation(&mut a.value, true)?,
                 "animation-name" | "animationName" => self.animation(&mut a.value, false)?,
                 "animation-timeline" | "animationTimeline" => self.timeline(&mut a.value)?,
                 // `surface=name(args)`: the name is the drawing module's, not

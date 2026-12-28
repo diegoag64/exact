@@ -51,18 +51,11 @@ pads.contract: `exact check` refuses its sounds on Linux, Windows. To ship there
 
 ## Check Siri and Shortcuts metadata on iOS
 
-Exact 3 has no manifest equivalent for a custom Siri question when a value is missing or an offer to open the app on failure. For a tool named `addItem`, the migration checklist identifies both fields.
+Keep the parameter’s `prompt` for Siri’s missing-value question. Keep `apple.systemImage` with at least one `apple.phrases` entry containing `${applicationName}`. To offer to open the app after a failed save, set `apple.openOnFailure` to `true` and declare `fails when` on the Contract tool.
 
-```text
-app.json#/intents/tools/addItem/apple/openOnFailure: Remove unknown key `openOnFailure`.
-app.json#/intents/tools/addItem/parameters/name/prompt: Remove unknown key `prompt`.
-```
+Remove `apple.tool`. Use `"doors": ["apple"]` in the [tool descriptor](../../@main/contract/reference/APP-JSON.md#system-integration). Give the entry a `title` and use the same tool name in Contract and `intents.tools`.
 
-Remove the parameter's `prompt` and the tool's `apple.openOnFailure`, along with `apple.systemImage` and `apple.tool` if present. For these keys, `exact check` reports `[app-manifest]` and `exact build ios --plan` stops with `build.stamp-refused`.
-
-If you keep a [tool descriptor](../../@main/contract/reference/APP-JSON.md#system-integration), each entry in `intents.tools` needs a `title`. Explain inputs with parameter `title` and `description`. String parameters can name an `entity` and numbers can specify `"type": "integer"`. The only Apple settings are `apple.phrases` (each phrase includes `${applicationName}`) and `apple.authentication` (`required`, `local` or `always`).
-
-The prebuilt iOS host cannot run these tools through Siri or Shortcuts. Run `exact build ios --plan --json` in the app directory. Even with a valid descriptor, the plan reports `stampable: false` with `/intents` and `table.tools` in `native_reasons`. Removing `intents` alone leaves `table.tools`.
+For a local action with one string argument and a numeric result, [build a standalone iOS app](agents.md#declare-tools-in-your-app) to offer the action in Shortcuts. The prebuilt iOS host cannot run these tools through Siri or Shortcuts. Run `exact build ios --plan --json` in the app directory. Even with a valid descriptor, the plan reports `stampable: false` with `/intents` and `table.tools` in `native_reasons`. Removing `intents` alone leaves `table.tools`.
 
 To use that host, remove both `intents` and the Contract `tool` declarations. Keep the actions and call them from the app's controls. Ask for missing values and let the user correct an error and retry in the app.
 
@@ -101,21 +94,24 @@ A property set to `var(--exact-safe-area-inset-top)` takes the inset of the elem
 
 If migration stops, the file stays unchanged. Fix each reported problem and run the command again. With `--json`, each finding has a `range` in the original file. If an error appears only after conversion, the message gives the converted line and column and `range` is `null`.
 
-Then check the app for each platform you ship. A check without a host can pass even when every target refuses the app. For example, check the iOS build with this command.
+Then check the app for each platform you ship. A check without a host covers only the hosts that `app.json` names under `host`, so it can pass when another platform refuses the app. For example, check the iOS build with this command.
 
 ```sh
 cargo run --locked -p exact-cli --bin exact -- check ios ../my-app/app.contract
 ```
 
-Exact 3 has 23 `@exact/*` packages: `auth-session`, `background`, `barcode-scanner`, `clipboard`, `contacts`, `device`, `dictionary`, `in-app-browser`, `keyboard`, `local-auth`, `local-network`, `local-server`, `location`, `maps`, `media`, `notifications`, `oauth`, `passkeys`, `photos`, `shader`, `sign-in`, `translation` and `webview`.
+Exact 3 has 29 `@exact/*` packages: `app-icon`, `auth-session`, `background`, `barcode-scanner`, `bluetooth`, `calls`, `clipboard`, `contacts`, `device`, `dictionary`, `in-app-browser`, `keyboard`, `language-model`, `local-auth`, `local-network`, `local-server`, `location`, `maps`, `media`, `notifications`, `oauth`, `passkeys`, `pencil`, `photos`, `sensors`, `shader`, `sign-in`, `translation` and `webview`.
 
-Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement. iOS refuses it with `surfaces`, `worlds` or Canvas drawers in `data/`, and macOS refuses it with collections. Linux refuses it in the same apps as [`copyText`](../../@main/modules/BUILTINS.md#copy-text), such as apps with collections or `app.ts`. Adding a grant cannot enable a missing operation.
+Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. Adding a grant cannot enable a missing operation.
 
-Standalone iOS, macOS and Android apps without collections, and Linux apps without collections or `app.ts`, support `readText` from a button press. The same apps and the web support `writeHtml`. The same iOS, macOS and Linux apps support `writeUrl` and `clipboardKinds`, and the web supports `writeUrl`. On Android and the web, `app.ts` can call `writePng`.
+- **Copy text.** The web, iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement. Check the [clipboard limits by host](../../@main/modules/PACKAGES.md#clipboard-limits-by-host), especially for web pages with account sign-in.
+- **Read copied text.** Call `readText` from a button press on the web or in standalone iOS, macOS and Android apps without collections. Linux supports it in apps without an account collection.
+- **Copy other content.** The web and the same iOS, macOS, Android and Linux apps support `writeHtml`. The web and the same iOS, macOS and Linux apps support `writeUrl`. Those iOS, macOS and Linux apps can also read `clipboardKinds`. On Android and the web, `app.ts` can call `writePng`.
+- **Reminders.** Standalone iOS, macOS and Android apps without collections support `scheduleLocal` and `cancelLocal`. Linux supports both with or without a [device-local collection](data.md#check-which-hosts-run-it), subject to the [Linux notification requirements](../../@main/modules/PACKAGES.md#exactnotifications). Only iOS, macOS and Android can [set a time](../../@main/modules/PACKAGES.md#remind-at-a-set-time). The web supports `scheduleLocal` for immediate reminders and refuses `cancelLocal`.
+- **App badges.** The iOS and macOS apps that can call `scheduleLocal` can also [show a number on the app's icon](../../@main/modules/PACKAGES.md#show-a-number-on-the-apps-icon) with `setAppBadge` and `clearAppBadge`. Linux apps can too, as can installed web apps where the browser has the Badging API. `exact check` refuses both calls on Android and Windows.
+- **Record audio.** Use `@exact/media` on the web or in standalone iOS, macOS and Android apps without collections.
 
-Standalone iOS, macOS and Android apps without collections also support `scheduleLocal` and `cancelLocal`, and Linux supports both [with a device-local collection](data.md#check-which-hosts-run-it) or without a collection. For `readText`, `writeHtml`, `writeUrl`, `clipboardKinds`, `scheduleLocal` and `cancelLocal` on iOS, omit Canvas drawers in `data/`. For iOS and macOS, build an app with `surfaces` or `worlds` [from an Exact checkout](platforms/ios.md#link-the-whole-app-from-a-checkout).
-
-On the web, record audio with `@exact/media`. Standalone iOS, macOS and Android apps without collections can use the same calls. On iOS the app must also omit Canvas drawers in `data/`. For iOS and macOS, build a recording app with `surfaces` or `worlds` [from an Exact checkout](platforms/ios.md#link-the-whole-app-from-a-checkout).
+To read the clipboard, copy HTML or links, use `clipboardKinds`, schedule or cancel reminders, or record audio on iOS, leave out Canvas drawers in `data/`. To do any of these with `surfaces` or `worlds` on iOS or macOS, build the app [from an Exact checkout](platforms/ios.md#link-the-whole-app-from-a-checkout).
 
 For a [live voice meter](../../@main/modules/PACKAGES.md#show-a-live-recording-level), import `audioLevel` from `@exact/media` and declare `resource level = audioLevel() as shape number`. The active recorder supplies a peak from 0 to 1 every 60 ms. The level returns to 0 on stop. Keep the history in the view and clear it when starting a new recording.
 
@@ -236,15 +232,16 @@ action follow(url: string):
 
 ## Move app logic and data
 
-On the web, iOS, Android, macOS and Linux, replace the `answer` dispatcher with [one named export per app source](typescript.md#export-a-function) in `app.ts`. Declare HTTP reads and writes in Contract `source` blocks. A standalone iOS account app can run TypeScript and display images. Keep private records in its account collection. The macOS collection host still refuses `app.ts`.
+On every host, replace the `answer` dispatcher with [one named export per app source](typescript.md#export-a-function) in `app.ts`. Declare HTTP reads and writes in Contract `source` blocks. A standalone iOS account app can run TypeScript and display images. Keep private records in its account collection. The macOS collection host still refuses `app.ts`.
 
 | Exact 2 feature | What to use in Exact 3 |
 | --- | --- |
-| Authenticated requests | A static site can use a [public OAuth client](sign-in.md#sign-in-from-a-static-site). For a cookie session, set [`auth.web.origin`](sign-in.md#sign-in-on-the-web) to a separate account server. The iOS and single-window macOS account builds can fill a `{secret:name}` header from the data protection Keychain. macOS sign-in is unverified for distribution. Linux account requests are limited to the issuer's `GET /api/me`. [Android](sign-in.md#sign-in-on-android) can read the signed-in identity for this activity. It discards the token after UserInfo. For two APIs, see [paired Apple clients](sign-in.md#sign-in-to-two-apis-on-apple-hosts) or [browser PKCE](sign-in.md#sign-in-from-a-static-site). |
+| Authenticated requests | A static site can use a [public OAuth client](sign-in.md#sign-in-from-a-static-site). For a cookie session, set [`auth.web.origin`](sign-in.md#sign-in-on-the-web) to a separate account server. The iOS and macOS account builds can fill a `{secret:name}` header from the data protection Keychain. On an iPad and on macOS, the windows of an account app [share the sign-in](windows.md#share-an-account-between-windows). macOS sign-in is unverified for distribution. Besides streams, a Linux account app can only `GET` one address at the issuer. [Android](sign-in.md#sign-in-on-android) can read the signed-in identity for this activity. It discards the token after UserInfo. For two APIs, see [paired Apple clients](sign-in.md#sign-in-to-two-apis-on-apple-hosts) or [browser PKCE](sign-in.md#sign-in-from-a-static-site). |
 | A live feed | The web, iOS, macOS, Android, Linux and Windows support [declared server-sent events](../../@main/web/DATA.md#follow-a-declared-stream), [NDJSON](../../@main/web/DATA.md#read-a-json-value-from-each-line) and [declared WebSocket streams](../../@main/contract/reference/docs/recipes/socket-ticket.md), which can send JSON messages. The old `fetch` option `exactStream` cannot open a WebSocket in an Exact 3 app source. WebSocket support for data actors is planned for web, iOS and Android. |
 | Files for a named source | On iOS, macOS and Android, [install the storage module](../../@main/modules/AUTHORING.md#keep-files-between-launches). On iOS, an account app keeps its [files separate by account](../../@main/modules/AUTHORING.md#files-for-a-signed-in-account-on-ios). On the web, enable `app-sources` and use `import.meta.storage.fs`. |
 | A setting or draft | Declare [root state with `persist`](data.md#save-a-small-value). Web, iOS, Android, macOS, Linux and Windows can save it. On the web, `web_settings.slots` can [import an older key](../../@main/web/DATA.md#offline-data-on-the-web) on the same origin. |
-| Durable rows | macOS and Linux support local collections. iOS, Linux and macOS apps support account collections. [macOS sign-in](sign-in.md#try-sign-in-on-macos) is unverified for distribution. Local iOS collections are limited to a qualification build. Web and Android refuse both forms. See [offline web storage](../../@main/web/DATA.md#offline-data-on-the-web) for alternatives. |
+| `persist window`, or a choice kept for one tab | Declare [root state with `restore`](data.md#keep-a-value-with-its-window). |
+| Durable rows | Android, standalone iOS, macOS and Linux support local collections. iOS, Linux and macOS apps support account collections. [macOS sign-in](sign-in.md#try-sign-in-on-macos) is unverified for distribution. The web and Windows refuse both forms, and Android refuses account collections. See [offline web storage](../../@main/web/DATA.md#offline-data-on-the-web) for alternatives. |
 | `pinch` and `pinchrelease` on a container | Keep both handlers and add `gesture="pinch(min-delta=0.05)"` to the element. The actions get the scale and the midpoint, as before. They run on the web and Android. See [Pinch a grid or a map](motion.md#pinch-a-grid-or-a-map). |
 
 For an app that scans labels, [port the image source](../../@main/modules/AUTHORING.md#port-a-label-scanner) with `exact module install scanner` on iOS and macOS.

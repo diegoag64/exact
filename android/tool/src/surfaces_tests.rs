@@ -1,6 +1,9 @@
 //! An app's own surfaces on Android (LLP 1009): what `app.json` may say, the crate of their
 //! library, and what the package holds.
-use crate::hybrid_verify::{jni, resolve_expectations, HybridExpectation, HybridVerifyOptions};
+use crate::hybrid_verify::{
+    jni, resolve_expectations, verify_hybrid_with, HybridExpectation, HybridVerifyOptions,
+};
+use crate::hybrid_verify_tests::{build_zip, minimal_dex, minimal_plan_bytes, MockTools};
 use crate::verify::Entry;
 use crate::world_table::surfaces;
 use crate::{check_manifests, stage_hybrid, workspace};
@@ -48,10 +51,23 @@ fn an_app_has_surfaces_or_a_world_and_both_need_the_same_minimum() {
     assert!(!world.surfaces && world.world.is_some());
 }
 
+fn empty_plan(dir: &Path) -> std::path::PathBuf {
+    let plan = contract::compile("component App:\n  view:\n    text \"\"\n").unwrap();
+    let path = dir.join("app.plan");
+    fs::write(&path, plan.encode()).unwrap();
+    path
+}
+
 /// The manifest and the source of the library that a build of `dir` writes.
 fn library(dir: &Path) -> Result<(toml::Value, String), String> {
     let out = tempfile::tempdir().unwrap();
-    assert!(surfaces::generate(&workspace().unwrap(), dir, out.path())?);
+    let plan = empty_plan(out.path());
+    assert!(surfaces::generate(
+        &workspace().unwrap(),
+        dir,
+        &plan,
+        out.path()
+    )?);
     assert!(out.path().join("Cargo.lock").is_file());
     let manifest = fs::read_to_string(out.path().join("Cargo.toml")).unwrap();
     let source = fs::read_to_string(out.path().join("src/lib.rs")).unwrap();
@@ -82,7 +98,12 @@ fn the_library_holds_the_types_of_app_json_and_no_game() {
     let plain = app(json!({}));
     let out = plain.path().join("table");
     assert_eq!(
-        surfaces::generate(&workspace().unwrap(), plain.path(), &out),
+        surfaces::generate(
+            &workspace().unwrap(),
+            plain.path(),
+            &empty_plan(plain.path()),
+            &out
+        ),
         Ok(false)
     );
     assert!(!out.exists());
@@ -95,7 +116,7 @@ fn the_library_and_the_bake_take_a_changed_app_lock_and_keep_an_unchanged_one() 
     let surfaces = app(json!({"surfaces": {"meter": METER}}));
     let dir = surfaces.path();
     fs::write(dir.join("Cargo.toml"), "[package]\nname = 'meter-view'\n").unwrap();
-    let plan = dir.join("app.plan");
+    let plan = empty_plan(dir);
     let saved = json!({"digest": "", "role": "app", "importer": "", "packages": {}});
     fs::write(contract::package_admission_path(&plan), saved.to_string()).unwrap();
     let game = app(json!({"worlds": {"world": "exact-game-plant-life"}}));
@@ -109,7 +130,7 @@ fn the_library_and_the_bake_take_a_changed_app_lock_and_keep_an_unchanged_one() 
         for app in [dir, game.path()] {
             fs::write(app.join("Cargo.lock"), &lock).unwrap();
         }
-        assert!(surfaces::generate(&root, dir, &table).unwrap());
+        assert!(surfaces::generate(&root, dir, &plan, &table).unwrap());
         let why = surfaces::bake(&root, dir, &plan, &table, &dir.join("built")).unwrap_err();
         assert!(why.contains("meter_view must also build"), "{why}");
         crate::generate_world_table(&root, game.path(), &world)
@@ -145,10 +166,12 @@ fn a_canvas_needs_its_type_in_app_json_and_only_a_surface_raises_errors() {
     let undrawn =
         "surface \"log\" has no drawer. Name its Rust type under \"surfaces\" in app.json.";
     let silent = "surface \"world\" raises no error. Remove error= from its canvas.";
+    let game = "surface \"world\" is a game, which takes no arguments. Write surface=world(), and send each value with postMessage(text, \"world\").";
     let world = json!({"worlds": {"world": "exact-game-plant-life"}});
     for (rest, canvas, why) in [
         (json!({"surfaces": {"meter": METER}}), "log()", undrawn),
-        (world, "world() error=failed", silent),
+        (world.clone(), "world() error=failed", silent),
+        (world, "world(seed=7)", game),
         (json!({}), "world() error=failed", silent),
     ] {
         let (dir, plan) = (app(rest), compile(canvas));
@@ -166,6 +189,136 @@ fn a_canvas_needs_its_type_in_app_json_and_only_a_surface_raises_errors() {
     );
     let sample = workspace().unwrap().join("apps/surface-meter");
     check_manifests(&compile("meter(level=1) error=failed"), &sample, 33).unwrap();
+}
+
+const FOG: &str = "struct Uniforms { time: f32, level: f32, tint: vec3f }
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@fragment fn fog() -> @location(0) vec4f { return vec4f(u.tint * u.level, u.time); }
+";
+
+/// Compiles an app whose view is `view`, with `fog.wgsl` in its assets.
+fn shaded(rest: serde_json::Value, view: &str) -> (tempfile::TempDir, exact_plan::Plan) {
+    let dir = app(rest);
+    let path = dir.path().join("app.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["packages"] = json!(["@exact/shader"]);
+    fs::write(path, manifest.to_string()).unwrap();
+    fs::create_dir(dir.path().join("assets")).unwrap();
+    fs::write(dir.path().join("assets/fog.wgsl"), FOG).unwrap();
+    let source = format!("use shader, ShaderState from \"@exact/shader\"\ncomponent App:\n  resource fx = exactSurface(\"fog\") as shape ShaderState\n  state level = 1\n  state wide = false\n  view:\n    column:\n{view}      text fx.error\n");
+    let file = dir.path().join("app.contract");
+    fs::write(&file, source).unwrap();
+    let (plan, map) = contract::compile_path_all(&file, false).unwrap();
+    let plan_file = dir.path().join("app.plan");
+    fs::write(&plan_file, plan.encode()).unwrap();
+    drop(map);
+    (dir, plan)
+}
+
+const TINTED: &str = "      canvas id=\"fog\" surface=shader(src=\"assets/fog.wgsl\", level=level, tint=[1, 0, 0]) height=80\n";
+
+#[test]
+fn a_shader_canvas_has_a_type_of_its_own_in_the_library() {
+    let view = format!("{TINTED}      canvas surface=shader(src=\"assets/fog.wgsl\", level=1, tint=[1, 1, 1], maxFps=30) height=80\n");
+    let (dir, plan) = shaded(json!({"surfaces": {"meter": METER}}), &view);
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = 'meter-view'\n",
+    )
+    .unwrap();
+    assert_eq!(check_manifests(&plan, dir.path(), 33), Ok(()));
+    let table = dir.path().join("table");
+    let file = dir.path().join("app.plan");
+    assert!(surfaces::generate(&workspace().unwrap(), dir.path(), &file, &table).unwrap());
+    assert!(!surfaces::only_shaders(dir.path()).unwrap());
+    let library = fs::read_to_string(table.join("src/lib.rs")).unwrap();
+    for row in [
+        "name: \"@exact/shader:fog\",\n            make: |name, wake, link| make::<exact_app_shaders::Shader0>(name, include_bytes!(\"../surface-0.shaders\")",
+        "make::<exact_app_shaders::Shader1>(name, include_bytes!(\"../surface-1.shaders\")",
+        "make::<meter_view::Meter>(name, include_bytes!(\"../surface-2.shaders\")",
+    ] {
+        assert!(library.contains(row), "{row}\n{library}");
+    }
+    let types = fs::read_to_string(table.join("exact_app_shaders/src/lib.rs")).unwrap();
+    for part in [
+        "&[Arg::string(\"src\").loose(), Arg::number(\"level\").loose(), Arg::list(\"tint\").loose(), Arg::number(\"maxFps\").loose(), ];",
+        "&[pipeline(wgsl!(\"1/assets/fog.wgsl\"), \"fog\", true)];",
+        "const SIZE: usize = 32;",
+        "&[(\"time\", \"f32\", 0), (\"level\", \"f32\", 4), (\"tint\", \"vec3f\", 16)];",
+    ] {
+        assert!(types.contains(part), "{part}\n{types}");
+    }
+}
+
+#[test]
+fn a_shader_canvas_that_android_cannot_draw_is_refused() {
+    let refusal = |rest, view: &str| {
+        let (dir, plan) = shaded(rest, view);
+        let refusals = surfaces::shader_refusals(&plan, dir.path());
+        let nodes: Vec<_> = refusals
+            .iter()
+            .map(|(id, _)| plan.node(*id).surface)
+            .collect();
+        assert!(nodes.iter().all(Option::is_some));
+        let first = refusals.into_iter().next().map(|(_, why)| why);
+        first
+            .or(check_manifests(&plan, dir.path(), 29).err())
+            .unwrap_or_default()
+    };
+    assert_eq!(refusal(json!({}), TINTED), "");
+    assert!(surfaces::only_shaders(shaded(json!({}), TINTED).0.path()).unwrap());
+    let world = json!({"worlds": {"world": "exact-game-plant-life"}});
+    let why = surfaces::world_and_shader("@exact/shader:fog");
+    assert_eq!(refusal(world.clone(), TINTED), why);
+    let (dir, plan) = shaded(world, TINTED);
+    let table = dir.path().join("table");
+    let file = dir.path().join("app.plan");
+    let built = surfaces::generate(&workspace().unwrap(), dir.path(), &file, &table);
+    assert_eq!(built, Err(why.clone()));
+    let plan = plan.encode();
+    let names = ["AndroidManifest.xml", "resources.arsc", "classes.dex"];
+    let mut entries = names.map(|name| (name, &b""[..], 0)).to_vec();
+    entries.push(("assets/app.plan", &plan, 0));
+    let packed = build_zip(&entries, true);
+    let options = HybridVerifyOptions {
+        app_dir: Some(dir.path().into()),
+        ..Default::default()
+    };
+    let expected = resolve_expectations(&options).unwrap();
+    let tools = MockTools::world(&expected.package, false);
+    let verified = verify_hybrid_with(&packed, &options, &expected, &tools);
+    assert_eq!(verified.unwrap_err(), why);
+    let short = TINTED.replace("[1, 0, 0]", "[1, 0]");
+    let why = "shader: `tint: vec3f` takes a list of 3 numbers";
+    assert_eq!(refusal(json!({}), &short), why);
+    let listed = format!(
+        "      for n in [1, 2] key=n:\n  {}",
+        TINTED.trim_end_matches('\n')
+    ) + "\n";
+    let why = refusal(json!({}), &listed);
+    assert!(why.contains("outside a repeated region"), "{why}");
+
+    // Both uses of a component give their canvases one name.
+    let twice = "      Dial(scale=1)\n      Dial(scale=2)\n";
+    let (dir, _) = shaded(json!({}), TINTED);
+    let file = dir.path().join("app.contract");
+    let source = fs::read_to_string(&file).unwrap().replace(TINTED, twice);
+    let dial = TINTED
+        .replace("  canvas id=\"fog\"", "canvas")
+        .replace("level=level", "level=1, renderScale=scale");
+    let source = format!("{source}component Dial(scale: number):\n  view:\n{dial}");
+    fs::write(&file, source).unwrap();
+    let (plan, _) = contract::compile_path_all(&file, false).unwrap();
+    let refusals = surfaces::shader_refusals(&plan, dir.path());
+    let why = "shader: renderScale: expected a number above 0 and at most 1";
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0].1, why);
+    let plan_file = dir.path().join("twice.plan");
+    fs::write(&plan_file, plan.encode()).unwrap();
+    let table = dir.path().join("table");
+    let built = surfaces::generate(&workspace().unwrap(), dir.path(), &plan_file, &table);
+    assert_eq!(built.unwrap_err(), why);
 }
 
 /// Checks a package whose `assets/event-streams` holds `rows`, compressed as `aapt2` leaves it.
@@ -268,12 +421,16 @@ fn a_package_holds_the_view_and_the_calls_of_surfaces_or_none_of_them() {
         "exact.android.SurfaceNative",
     ];
     let calls = ["takeShown", "report"].map(|n| format!("Java_exact_android_SurfaceNative_{n}"));
+    let plan = contract::compile(
+        "component App:\n  view:\n    canvas surface=meter() aria-label=\"Meter\"\n",
+    )
+    .unwrap();
     let check = |required: bool, classes: &[&str], calls: &[String]| {
         let dex: HashSet<_> = classes.iter().map(|name| name.to_string()).collect();
         let symbols = calls
             .iter()
             .map(|name| format!("0000000000001000 T {name}\n"));
-        jni::surfaces(required, &dex, &symbols.collect::<String>())
+        jni::surfaces(required, &plan, &dex, &symbols.collect::<String>())
     };
     check(true, &classes, &calls).unwrap();
     check(false, &[], &[]).unwrap();
@@ -293,6 +450,34 @@ fn a_package_holds_the_view_and_the_calls_of_surfaces_or_none_of_them() {
         );
         let why = check(false, &[], &calls[kept..=kept]).unwrap_err();
         assert!(why.contains(&calls[kept]), "{why}");
+    }
+}
+
+#[test]
+fn only_an_app_surface_that_takes_text_has_both_editor_classes() {
+    let plan = contract::compile("component App:\n  view:\n    canvas surface=meter() inputmode=\"text\" aria-label=\"Meter\"\n").unwrap();
+    let symbols = "0000000000001000 T Java_exact_android_SurfaceNative_takeShown\n0000000000001000 T Java_exact_android_SurfaceNative_report\n";
+    let mut dex = [
+        "dev.exact.shell.ExactAppSurface",
+        "exact.android.SurfaceNative",
+        "dev.exact.shell.ExactSurfaceText",
+        "exact.android.SurfaceKeyboard",
+    ]
+    .map(String::from)
+    .into_iter()
+    .collect::<HashSet<_>>();
+    jni::surfaces(true, &plan, &dex, symbols).unwrap();
+    jni::surfaces(false, &plan, &HashSet::new(), "").unwrap();
+    for class in [
+        "dev.exact.shell.ExactSurfaceText",
+        "exact.android.SurfaceKeyboard",
+    ] {
+        dex.remove(class);
+        let why = jni::surfaces(true, &plan, &dex, symbols).unwrap_err();
+        assert!(why.contains(class) && why.starts_with("add"), "{why}");
+        dex.insert(class.to_owned());
+        let why = jni::surfaces(false, &plan, &HashSet::from([class.to_owned()]), "").unwrap_err();
+        assert!(why.contains(class) && why.starts_with("remove"), "{why}");
     }
 }
 
@@ -321,8 +506,6 @@ fn signed_updates_cannot_replace_a_surface_library() {
 
 #[test]
 fn a_surface_library_needs_the_base_view_in_the_dex() {
-    use crate::hybrid_verify::verify_hybrid_with;
-    use crate::hybrid_verify_tests::{build_zip, minimal_dex, minimal_plan_bytes, MockTools};
     let so = crate::tests::elf(crate::PAGE);
     let apk = build_zip(
         &[
@@ -359,7 +542,7 @@ fn a_surface_library_needs_the_base_view_in_the_dex() {
 #[test]
 fn a_surface_needs_the_main_page() {
     let plan = contract::compile(
-        "component App:\n  view:\n    dialog id=\"sheet\":\n      column:\n        canvas surface=meter(level=1) width=9 height=9\n",
+        "component App:\n  view:\n    dialog id=\"sheet\" aria-label=\"Level\":\n      column:\n        canvas surface=meter(level=1) width=9 height=9\n",
     )
     .unwrap();
     let sample = workspace().unwrap().join("apps/surface-meter");

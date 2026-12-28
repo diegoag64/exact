@@ -29,6 +29,7 @@ fn command_capability(name: &str) -> Option<&'static str> {
         "playSound" | "playSounds" | "stopSounds" | "setSounds" => Some("audio"),
         "copyImage" | "copyText" => Some("clipboard"),
         "saveFile"
+        | "showFile"
         | "showOpenFilePicker"
         | "showDirectoryPicker"
         | "showSaveFilePicker"
@@ -214,7 +215,7 @@ pub(crate) fn check_capabilities(
             }
         }
         for p in &comp.persist {
-            if !has_storage {
+            if !p.restore && !has_storage {
                 push_once(
                     "storage",
                     p.span,

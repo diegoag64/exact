@@ -1,6 +1,25 @@
 use crate::admit::*;
 
 #[test]
+fn appkit_admits_escape_and_refuses_magic_tap() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"component App:
+  state on = true
+  action stop:
+    on = false
+  view:
+    button "Stop" press=stop -exact-accessibility-action="escape"
+"#;
+    let check = |s: &str| admit_plan(&contract::compile(s).unwrap(), dir.path(), false);
+    check(source).unwrap();
+    let errors = check(&source.replace("escape", "magic-tap")).unwrap_err();
+    assert!(errors.iter().any(|e| e.message.contains("Magic Tap")
+        && e.guidance
+            .as_ref()
+            .is_some_and(|s| s.contains("-exact-accessibility-action"))));
+}
+
+#[test]
 fn macos_refuses_a_dblclick_position_after_bound_arguments() {
     let src = r#"component App:
   state x = 0
@@ -101,15 +120,26 @@ fn macos_accepts_a_pan_event_after_bound_arguments() {
 }
 
 #[test]
-fn only_a_mac_scroll_drag_listener_links_the_start_event() {
-    let cfg = crate::MacosAppConfig::defaults_for("scroll");
-    for (event, hears) in [("scrolldragstart=grab", true), ("", false)] {
-        let source = format!("component App\n  state n = 0\n  action grab\n    n = n + 1\n  view\n    scroll height=120 {event}\n      text `{{n}}`\n");
-        let plan = contract::compile(&source).unwrap();
-        let selected = crate::build::select_for_plan(&plan, &cfg, true);
-        assert_eq!(selected.native_events, hears);
+fn macos_links_scroll_drags_for_either_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::MacosAppConfig::defaults_for("drag");
+    for binding in ["", "scrolldragstart=tick", "scrolldragend=tick"] {
+        let plan = contract::compile(&format!(
+            "component App\n  state n = 0\n  action tick\n    n = n + 1\n  view\n    scroll height=120 {binding}\n      text `${{n}}` height=300\n"
+        )).unwrap();
+        admit_plan(&plan, dir.path(), false).unwrap();
+        let (selected, args) = crate::build::preview_recipe_args(&plan, &config, true).unwrap();
         let (_, links) = crate::build::emit_links(&selected);
+        let hears = !binding.is_empty();
+        assert_eq!(selected.native_events, hears);
+        assert_eq!(args.join(" ").contains("exact_scroll_drags"), hears);
         assert_eq!(links.contains("SceneNativeEvent.scrolldragstart"), hears);
+        assert_eq!(links.contains("SceneNativeEvent.scrolldragend"), hears);
+        let mask = links
+            .lines()
+            .find(|line| line.starts_with("let macInputEvents:"))
+            .unwrap();
+        assert_eq!(mask.contains(".scrollWheel"), hears);
     }
 }
 
@@ -332,4 +362,78 @@ component App:
         refusals.iter().any(|r| r.message.contains(named)),
         "{refusals:?}"
     );
+}
+
+#[test]
+fn macos_links_the_snap_receiver_only_for_a_listener() {
+    let config = crate::MacosAppConfig::defaults_for("shelf");
+    let source = include_str!("../../../apple/tool/tests/list/shelf.contract");
+    for binding in ["", "scrollsnapchange=settled"] {
+        let plan = contract::compile(&source.replace("scrollsnapchange=settled", binding)).unwrap();
+        let (selected, args) = crate::build::preview_recipe_args(&plan, &config, true).unwrap();
+        let (_, links) = crate::build::emit_links(&selected);
+        let hears = !binding.is_empty();
+        assert_eq!(args.join(" ").contains("exact_snap_changes"), hears);
+        assert_eq!(links.contains("SceneNativeEvent.scrollsnapchange"), hears);
+    }
+}
+
+#[test]
+fn only_native_menus_require_checkable_actions_to_dismiss() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |s: &str| admit_plan(&contract::compile(s).unwrap(), dir.path(), false);
+    let source = r#"component App:
+  state unseen = false
+  action toggle:
+    unseen = !unseen
+  view:
+    column:
+      button "Filters" popovertarget="filters"
+      column id="filters" popover="auto" role="menu":
+        button "Unseen" role="menuitemcheckbox" aria-checked=unseen press=toggle
+"#;
+    check(source).unwrap();
+    let status = source.replace("popovertarget=", r#"-exact-menu="status" popovertarget="#);
+    let context = source.replace("popovertarget=", "contextmenu=toggle contextPopover=");
+    let computed = context.replace(r#""filters""#, "`menu-${unseen}`");
+    let nested = context
+        .replace(
+            "      column id=",
+            r#"      column id="outer" popover="auto" role="menu":
+        button "More" popovertarget="filters"
+      column id="#,
+        )
+        .replace(r#"contextPopover="filters""#, r#"contextPopover="outer""#);
+    let mut accepted = vec![];
+    for (name, case) in [
+        ("context", context),
+        ("computed", computed),
+        ("nested", nested),
+    ] {
+        if check(&case).is_ok() {
+            accepted.push(name);
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
+    let errors = check(&status).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|error| error.message.contains("menuitemcheckbox")
+            && error.guidance.as_ref().is_some_and(|s| s.contains("hide"))));
+    check(&status.replace(
+        "press=toggle",
+        r#"press=toggle popovertarget="filters" popovertargetaction="hide""#,
+    ))
+    .unwrap();
+}
+
+#[test]
+fn spotlight_needs_a_standalone_mac_app() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apple/tool/tests/fixtures/spotlight");
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    let errors = check_macos_plan(&plan, &app, None, true, false).unwrap_err();
+    assert!(errors.iter().any(|e| e
+        .message
+        .contains("app.spotlight needs a standalone Mac app")));
 }

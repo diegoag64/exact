@@ -443,6 +443,85 @@ component App
     }
 
     #[test]
+    fn windows_report_only_their_own_visibility_changes_without_wake_requests() {
+        let source = TABS.replace(r#" wakelock="screen""#, "");
+        let mut first = App::new(&source);
+        let other = App::new(&source);
+        let changes = |app: &App, foreground, previous: &std::collections::BTreeMap<u64, bool>| {
+            let mut changes = std::collections::BTreeMap::new();
+            app.engine.visit_visibility(
+                foreground,
+                |id| previous.get(&id).copied(),
+                |id, shown| {
+                    changes.insert(id, shown);
+                },
+            );
+            changes
+        };
+        let before = changes(&first, true, &Default::default());
+        let visible: Vec<_> = before.iter().filter(|(_, shown)| **shown).collect();
+        assert_eq!(visible.len(), 1);
+        let reader = *visible[0].0;
+        assert_eq!(changes(&first, false, &before), [(reader, false)].into());
+        first.press("open");
+        let switched = changes(&first, true, &before);
+        assert!(!switched[&reader]);
+        assert_eq!(switched.values().filter(|shown| **shown).count(), 1);
+        assert!(changes(&other, true, &before).is_empty());
+    }
+
+    #[test]
+    fn retained_reader_follows_the_projected_panes() {
+        use exact_engine_api::Viewport;
+        let mut app = App::new(
+            r#"routes nav:
+  home "/" split width=240 minWidth=600:
+    detail "/detail"
+component App:
+  action open:
+    nav = push(nav, "/detail")
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      text (paneHidden(nav, "home") ? "Show" : "Hide")
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0:
+          if e.name == "home":
+            button "Read" testId="open" press=open wakelock="screen"
+          else:
+            text "Detail"
+"#,
+        );
+        let resize = |app: &mut App, width| {
+            app.engine.resize(Viewport {
+                width,
+                height: 700.,
+                font: 16.,
+            });
+            app.present();
+        };
+        resize(&mut app, 900.);
+        app.press("open");
+        let reader = app.node("open");
+        assert_eq!(app.held(), (true, 1));
+        resize(&mut app, 500.);
+        assert_eq!(app.held(), (false, 2));
+        app.engine.set_fold_geometry(true, 240, 20);
+        app.present();
+        assert_eq!(app.held(), (true, 3));
+        app.engine.set_dual_screen(false);
+        app.present();
+        assert_eq!(app.held(), (false, 4));
+        resize(&mut app, 900.);
+        assert_eq!(app.held(), (true, 5));
+        for (width, expected) in [(0, (false, 6)), (u32::MAX, (true, 7))] {
+            assert_eq!(app.engine.set_split_width(1, width), Verdict::Accepted);
+            app.present();
+            assert_eq!(app.held(), expected);
+            assert_eq!(app.node("open"), reader);
+        }
+    }
+
+    #[test]
     fn a_push_in_another_outlet_keeps_the_visible_player_awake() {
         let mut app = App::new(
             r#"routes nav
@@ -516,13 +595,11 @@ component App
         assert_eq!(app.held(), (true, 3));
     }
 
-    /// A sheet leaves the route under it shown, so its player keeps holding.
     #[test]
-    fn a_sheet_over_the_route_keeps_its_player_holding() {
-        let mut app = App::new(
-            r#"routes nav
+    fn a_sheet_leaves_the_presenter_visible_and_fullscreen_covers_it() {
+        let source = r#"routes nav
   home "/"
-    edit "/edit" modal detents="medium"
+    edit "/edit" $presentation
 component App
   action present
     nav = push(nav, "/edit")
@@ -538,13 +615,18 @@ component App
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
             button "Close" press=dismiss testId="close"
-"#,
-        );
-        assert_eq!(app.held(), (true, 1));
-        app.press("open");
-        assert_eq!(app.held(), (true, 1), "the sheet leaves the player shown");
-        app.press("close");
-        assert_eq!(app.held(), (true, 1));
+"#;
+        for (presentation, opened, closed) in [
+            (r#"modal detents="medium""#, (true, 1), (true, 1)),
+            ("fullscreen", (false, 2), (true, 3)),
+        ] {
+            let mut app = App::new(&source.replace("$presentation", presentation));
+            assert_eq!(app.held(), (true, 1));
+            app.press("open");
+            assert_eq!(app.held(), opened, "{presentation}");
+            app.press("close");
+            assert_eq!(app.held(), closed, "{presentation}");
+        }
     }
 
     /// A dialog that is not open is not displayed: its player holds only while it is open.

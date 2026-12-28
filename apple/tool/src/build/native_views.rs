@@ -3,6 +3,7 @@
 //! native-view symbols into apps that declare no `NativeView` nodes (`P9`, `P12`).
 pub mod calls;
 mod frameworks;
+pub(super) use frameworks::link_with_runtime;
 pub use frameworks::sign_frameworks;
 mod library;
 pub mod local;

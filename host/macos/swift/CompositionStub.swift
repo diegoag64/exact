@@ -13,3 +13,9 @@ extension NSTextField {
     if isEditable != editable { isEditable = editable }
   }
 }
+
+extension SessionView {
+  @inline(__always) func deliverMarked(_: any MacTextDraft, _: UInt32, _: String) -> Bool {
+    false
+  }
+}

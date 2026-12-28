@@ -19,7 +19,7 @@ extension SceneScrollView: MacResizeReader {
     var best: (id: UInt32, text: MacReadingText, rank: (CGFloat, CGFloat))?
     func visit(_ parent: UInt32) {
       for id in snapshot.children(parent) {
-        guard let view = host.views[id] else {
+        guard let view = host.views[id] ?? mountedMacText(host, id, in: clip, port) else {
           visit(id)
           continue
         }

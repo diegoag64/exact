@@ -71,7 +71,9 @@ final class Snapshot {
     var height: Float = 0
   }
   var wrappers = [UInt32: Node]()
+  var parents = [UInt32: UInt32]()
   func children(_ id: UInt32) -> [UInt32] {
+    if !parents.isEmpty { return parents.keys.filter { parents[$0] == id }.sorted() }
     if id == 7 { return wrappers.keys.sorted { wrappers[$0]!.y < wrappers[$1]!.y } }
     return wrappers[id] == nil ? [] : [id + 1]
   }
@@ -80,7 +82,7 @@ final class Snapshot {
   var row: ExactSceneScrollPlacement?
   var size = CGSize(width: 200, height: 600)
   func node(_ id: UInt32) -> Node? { id == 7 ? mounted : wrappers[id] }
-  func parent(_ id: UInt32) -> Int64 { wrappers[id] == nil ? -1 : 7 }
+  func parent(_ id: UInt32) -> Int64 { wrappers[id] == nil ? -1 : Int64(parents[id] ?? 7) }
   func row(_ id: UInt32, _ table: Table) -> ExactSceneScrollPlacement? { row }
 }
 @MainActor final class SessionView {
@@ -433,6 +435,33 @@ exercise()
 shrink(duringDrag: true)
 shrink(duringDrag: false)
 shrink(duringDrag: true, recycle: true)
+
+@MainActor func insertInCard() {
+  let view = SessionView()
+  let scroll = view.views[7] as! UIScrollView
+  let snapshot = view.snapshot!
+  let slot = UIView(8)
+  scroll.subviews = [slot]
+  view.views[8] = slot
+  scroll.bounds.size.height = 200
+  scroll.contentSize.height = 1000
+  snapshot.parents = [8: 7, 9: 8, 10: 9, 11: 10, 12: 11]
+  for id: UInt32 in [8, 9, 10] { snapshot.wrappers[id] = .init(height: 1000) }
+  snapshot.wrappers[11] = .init(y: 80, height: 40)
+  beginListGestureHook(view, scroll)
+  scroll.contentOffset.y = 100
+  let next = ExactSceneScrollPlacement(sequence: 1, kind: 2, input_epoch: 1, run: 1, total: 0)
+  captureListPlacementsHook(view, Revision(scroll_placements: [next]))
+  snapshot.row = next
+  snapshot.wrappers[10]!.y += 8
+  snapshot.wrappers[11]!.y += 80
+  noteListPlacementsHook(view, Revision())
+  stageListPlacementsHook(view)
+  applyListPlacementsHook(view)
+  check(
+    scroll.contentOffset.y - slot.layer.position.y == 188, "the row in the card lost its offset")
+}
+insertInCard()
 
 // A delivery can arrive between two samples or while a reveal is animating.
 @MainActor func delivery() {

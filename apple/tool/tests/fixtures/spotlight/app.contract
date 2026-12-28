@@ -1,0 +1,26 @@
+use indexArticle from "local/library"
+
+routes nav:
+  library "/" Library:
+    article "/article/:id" Article
+
+component App:
+  view:
+    main width="100%" height="100%":
+      outlet
+
+component Library:
+  mutation indexed as shape string
+  action save:
+    send indexed = indexArticle()
+  view:
+    column padding=80:
+      text "Saved articles"
+      button "Index article" press=save
+      text (failed(indexed) ? "Indexing failed" : indexed ?? "")
+
+component Article(id: string):
+  view:
+    column padding=80:
+      text `Article ${id}`
+      a "Library" href="/"

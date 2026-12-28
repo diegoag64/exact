@@ -130,7 +130,7 @@ fn a_row_that_a_later_reveal_took_away_was_superseded() {
         let mut s = session(source);
         let ticket = press(&mut s, "look").unwrap() as u32;
         let key = Value::str("c");
-        let row = s.reveal_row("rows", &key, "start", None, None, true);
+        let row = s.reveal_row("rows", &key, ["start"; 2], None, None, true);
         let (row, _) = row.unwrap().unwrap();
         s.aim_reveal(ticket, Some(row));
         if began {

@@ -267,12 +267,23 @@ impl<V: ViewStorage> Session<V> {
             {
                 slots.dirty(at);
             }
+            if s.pending.is_empty() {
+                return Ok((drawn, 0));
+            }
             let mut commands = std::mem::take(&mut s.pending);
             let made = commands.len();
             commands.extend(drawn.commands);
             let bytes = drawn.bytes;
             Ok((Frame { commands, bytes }, made))
         })
+    }
+
+    /// Takes back a submitted frame's storage for the next one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reuse(&mut self, frame: Frame) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.reuse(frame);
+        }
     }
 
     /// What view `id` would draw at `phase`, as numbers; draws nothing.

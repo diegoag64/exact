@@ -103,6 +103,8 @@ internal open class PillEditText(context: Context) : EditText(context) {
     /** Takes all of each pill that an edit would cut. Text put inside a pill goes after it. */
     private inner class PillText(source: CharSequence) : SpannableStringBuilder(source) {
         override fun replace(start: Int, end: Int, tb: CharSequence, tbstart: Int, tbend: Int): SpannableStringBuilder {
+            // The pills go with the text, also when the same text comes back.
+            if (start == 0 && end == length) pillsFor = null
             val last = if (restoring) null else pillAround(end)
             val first = if (restoring || start == end) last else pillAround(start)
             val from = if (start == end) last?.let { it.last + 1 } else first?.first

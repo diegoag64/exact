@@ -220,6 +220,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
     let short = ty.to_string();
     let Shell {
         encode,
+        place,
         decode,
         shape,
         skip,
@@ -281,6 +282,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
                 fn encode(&self, w: &mut __d::Writer) {
                     #encode
                 }
+                #place
                 fn decode(r: &mut __d::Reader) -> ::core::result::Result<Self, __d::DecodeError> {
                     #decode
                 }
@@ -317,6 +319,8 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
 /// What the derive writes for one type: its typed shell and its static table.
 struct Shell {
     encode: TokenStream,
+    /// A struct's size and its placed form; nothing for an enum, whose variants differ.
+    place: TokenStream,
     decode: TokenStream,
     shape: TokenStream,
     skip: TokenStream,
@@ -331,6 +335,7 @@ struct Shell {
 /// records other fields for this id is planned by the driver (`Cursor`).
 fn record(fields: &[Field], slots: &[TokenStream], retired: &[u32]) -> Shell {
     let members: Vec<_> = fields.iter().map(|f| &f.member).collect();
+    let types = fields.iter().map(|f| &f.ty);
     let reads = fields.iter().map(|f| {
         if f.default {
             quote!(c.or_default(r)?)
@@ -348,6 +353,14 @@ fn record(fields: &[Field], slots: &[TokenStream], retired: &[u32]) -> Shell {
     let name_of = quote!(__d::shown(<Self as __d::Named>::NAME));
     Shell {
         encode: quote!(#(__d::Data::encode(&self.#members, w);)*),
+        place: quote! {
+            const SIZE: ::core::option::Option<usize> =
+                __d::sizes(&[#(<#types as __d::Data>::SIZE),*]);
+            #[inline(always)]
+            fn place(&self, out: &mut [u8]) {
+                #(let out = __d::place(&self.#members, out);)*
+            }
+        },
         decode,
         shape: quote! {
             __d::Shape::Record(__d::Record {
@@ -436,6 +449,7 @@ fn choice(
     };
     Shell {
         encode: quote!(match self { #(#encodes)* }),
+        place: TokenStream::new(),
         decode,
         shape,
         skip: quote!(__d::step_variant(r, __DATA_ID, __DATA_ALTS)),

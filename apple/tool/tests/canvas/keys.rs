@@ -7,7 +7,7 @@ use exact_apple_tool::{
 use std::path::Path;
 
 #[path = "../navigation_forms/observer.rs"]
-mod observer;
+pub(super) mod observer;
 
 fn app(out: &Path, name: &str, source: &str) -> Result<std::path::PathBuf> {
     let staged = stage(out, name, serde_json::json!({}))?;

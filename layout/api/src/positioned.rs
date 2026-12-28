@@ -40,7 +40,7 @@ pub fn abspos_self_alignment(style: &BoxStyle, axis: usize) -> GridAlignment {
     } else if style.grid_item.align_self != GridAlignment::default() {
         style.grid_item.align_self
     } else {
-        GridAlignment::Standard(style.align_self)
+        style.align_self.into()
     }
 }
 
@@ -307,7 +307,7 @@ impl PositionedFit {
                 definite_block: inline.block,
                 ignore_preferred_inline_size: inline.bounds.is_some(),
                 ignore_inline_bounds: inline.bounds.is_some() || space.stretch_fit[0].is_some(),
-                ..space.intrinsic_input(epoch)
+                ..space.intrinsic_input(epoch, HeightKnown::First)
             });
         }
         if measure {

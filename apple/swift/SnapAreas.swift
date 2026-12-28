@@ -4,6 +4,72 @@ struct SnapAreas {
   private(set) var owner: [UInt32: UInt32] = [:]
   private var groups: [UInt32: [UInt32: ExactSceneSnapArea]] = [:]
 
+  /// Equal consecutive heights share a run. Only the neighbours of the
+  /// projection and the drag origin can win within a run.
+  private struct Run {
+    let first: Int
+    let count: Int
+    let stride: CGFloat
+    let area: ExactSceneSnapArea
+
+    func row(_ index: Int) -> ExactSceneSnapArea {
+      var copy = area
+      copy.y = Float(CGFloat(area.y) + CGFloat(index - first) * stride)
+      return copy
+    }
+
+    func candidates(
+      _ edge: CGFloat, _ length: CGFloat, _ near: CGFloat,
+      _ visit: (Int, ExactSceneSnapArea) -> Void
+    ) {
+      let middle = near + edge - CGFloat(area.y)
+      let excess = CGFloat(area.height) - length
+      func around(_ shift: CGFloat) {
+        let at = Int(max(0, min(CGFloat(count - 1), (middle - shift) / stride)))
+        for i in max(0, at - 1)...min(count - 1, at + 2) { visit(first + i, row(first + i)) }
+      }
+      if excess > 0 {
+        around(0)
+        around(excess)
+      } else {
+        around(area.y_align == 1 ? 0 : area.y_align == 2 ? excess : excess / 2)
+      }
+    }
+  }
+
+  private var lists: [UInt32: [Run]] = [:]
+
+  func hasRows(_ id: UInt32) -> Bool { lists[id] != nil }
+
+  mutating func list(_ id: UInt32, _ text: String) {
+    lists[id] = nil
+    if text.isEmpty { return }
+    var fields = text.split(separator: " ").makeIterator()
+    guard let align = fields.next().flatMap({ UInt32($0) }),
+      let stop = fields.next().flatMap({ UInt32($0) }),
+      var y = fields.next().flatMap({ Double($0) }),
+      let extra = fields.next().flatMap({ Double($0) })
+    else { return }
+    var first = 0
+    while let count = fields.next().flatMap({ Int($0) }),
+      let height = fields.next().flatMap({ Double($0) }), count > 0
+    {
+      if height > 0 {
+        var area = ExactSceneSnapArea()
+        area.owner = id
+        area.x_align = 0
+        area.y_align = align
+        area.stop_always = stop
+        area.y = Float(y)
+        area.height = Float(max(0, height + extra))
+        lists[id, default: []].append(
+          Run(first: first, count: count, stride: CGFloat(height), area: area))
+      }
+      first += count
+      y += Double(count) * height
+    }
+  }
+
   private mutating func remove(_ node: UInt32) {
     guard let id = owner.removeValue(forKey: node) else { return }
     groups[id]?.removeValue(forKey: node)
@@ -20,6 +86,14 @@ struct SnapAreas {
       {
         remove(UInt32(truncatingIfNeeded: removal.key))
       }
+    }
+    for removal in revision.removals
+    where removal.table == SceneTable.snapport.rawValue || removal.table == SceneTable.node.rawValue
+    {
+      lists.removeValue(forKey: UInt32(truncatingIfNeeded: removal.key))
+    }
+    for port in revision.snapports {
+      list(port.node, sceneString(revision.utf8, port.row_runs_offset, port.row_runs_count))
     }
     for area in revision.snapareas {
       if owner[area.node] != area.owner {
@@ -91,17 +165,24 @@ struct SnapAreas {
   func resting(
     _ id: UInt32, _ port: ExactSceneSnapPort, _ vertical: Bool, at offset: CGPoint,
     range: CGRect, visible: CGRect
-  ) -> UInt32? {
+  ) -> Int? {
     guard let (edge, length) = Self.edges(vertical, port, visible) else { return nil }
     let at = vertical ? offset.y : offset.x
     let (low, high) = vertical ? (range.minY, range.maxY) : (range.minX, range.maxX)
-    var best: (distance: CGFloat, node: UInt32)?
-    for area in (groups[id] ?? [:]).values {
+    var best: (distance: CGFloat, node: Int)?
+    func consider(_ key: Int, _ area: ExactSceneSnapArea) {
       guard let stop = Self.stop(area, vertical, edge: edge, length: length, near: at),
         abs(max(low, min(high, stop)) - at) <= 0.5
-      else { continue }
-      let one = (abs(stop - at), area.node)
+      else { return }
+      let one = (abs(stop - at), key)
       if best.map({ one < $0 }) ?? true { best = one }
+    }
+    if vertical, let runs = lists[id] {
+      for run in runs {
+        run.candidates(edge, length, at) { index, area in consider(-1 - index, area) }
+      }
+    } else {
+      for area in (groups[id] ?? [:]).values { consider(Int(area.node), area) }
     }
     return best?.node
   }
@@ -109,12 +190,17 @@ struct SnapAreas {
   /// Where the view rests at that area now. A `mandatory` view whose area is gone takes the
   /// nearest one.
   func offset(
-    _ id: UInt32, _ port: ExactSceneSnapPort, _ vertical: Bool, resting node: UInt32,
+    _ id: UInt32, _ port: ExactSceneSnapPort, _ vertical: Bool, resting node: Int,
     near offset: CGPoint, range: CGRect, visible: CGRect
   ) -> CGFloat {
     let at = vertical ? offset.y : offset.x
     guard let (edge, length) = Self.edges(vertical, port, visible) else { return at }
-    guard let area = groups[id]?[node],
+    func held() -> ExactSceneSnapArea? {
+      if node >= 0 { return groups[id]?[UInt32(node)] }
+      let index = -1 - node
+      return lists[id]?.first { index >= $0.first && index < $0.first + $0.count }?.row(index)
+    }
+    guard let area = held(),
       let stop = Self.stop(area, vertical, edge: edge, length: length, near: at)
     else {
       guard port.mandatory != 0 else { return at }
@@ -152,7 +238,7 @@ struct SnapAreas {
     _ id: UInt32, _ port: ExactSceneSnapPort, _ proposed: CGPoint,
     range: CGRect, visible: CGRect, dragOrigin: CGPoint? = nil, flick: CGPoint = .zero
   ) -> CGPoint {
-    guard let areas = groups[id] else { return proposed }
+    let areas = groups[id]
     func axis(_ vertical: Bool, _ projected: CGFloat) -> CGFloat {
       guard let (edge, length) = Self.edges(vertical, port, visible) else { return projected }
       let low = vertical ? range.minY : range.minX
@@ -163,9 +249,9 @@ struct SnapAreas {
       var barrier: CGFloat?
       var nearest = projected
       var distance = CGFloat.infinity
-      for area in areas.values {
+      func consider(_ area: ExactSceneSnapArea) {
         guard let stop = Self.stop(area, vertical, edge: edge, length: length, near: projected)
-        else { continue }
+        else { return }
         let candidate = max(low, min(high, stop))
         // Momentum cannot pass the first mandatory stop from the touch-down page. Quick flicks can
         // project behind that page, but a flick only stops on its own side.
@@ -187,6 +273,14 @@ struct SnapAreas {
           nearest = candidate
           distance = delta
         }
+      }
+      if vertical, let runs = lists[id] {
+        for run in runs {
+          run.candidates(edge, length, projected) { _, area in consider(area) }
+          if let origin { run.candidates(edge, length, origin) { _, area in consider(area) } }
+        }
+      } else if let areas {
+        for area in areas.values { consider(area) }
       }
       if let barrier { return barrier }
       // A flick turns to the next stop even if its projection falls short of halfway.

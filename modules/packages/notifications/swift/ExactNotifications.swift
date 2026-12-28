@@ -11,6 +11,8 @@ import UserNotifications
 
 #if os(iOS)
   import UIKit
+#elseif os(macOS)
+  import AppKit
 #endif
 
 /// The start of the identifier of every request that this package adds.
@@ -310,6 +312,8 @@ public final class ExactNotificationsCenterRouter: NSObject, UNUserNotificationC
     self.prior = prior
     #if os(iOS)
       reminderDelegate = UIApplication.shared.delegate as? UNUserNotificationCenterDelegate
+    #elseif os(macOS)
+      reminderDelegate = NSApp?.delegate as? UNUserNotificationCenterDelegate
     #endif
     super.init()
   }
@@ -663,6 +667,17 @@ public final class ExactNotificationsSession: ExactNotificationsLocalSlice, @unc
       return (center, claim(ids))
     }
     defer { release(ids, call) }
+    #if os(macOS)
+      // The prompt cannot show in such a run, and macOS would keep the missing answer as a refusal.
+      if ProcessInfo.processInfo.arguments.contains("--exact-background"),
+        let system = target as? UNUserNotificationCenter,
+        await system.notificationSettings().authorizationStatus == .notDetermined
+      {
+        let why = "a run with --exact-background cannot ask. Allow notifications in a normal run."
+        NSLog("Exact refused scheduleLocal: %@", why)
+        throw ModuleCallError.permissionDenied(detail: why)
+      }
+    #endif
     guard try await target.requestAuthorization(options: [.alert, .sound, .badge]) else {
       throw ModuleCallError.permissionDenied(detail: "Notifications are off.")
     }

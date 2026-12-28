@@ -21,9 +21,18 @@ Paragraphs of several runs are measured and drawn without the library. Each
 line must have the height and the baseline that CSS gives its fonts, also when
 the paragraph’s own font has another size, when a clamp hides the largest word
 and when `text-box-trim` ends the box at the last baseline. Editors are laid
-out by the app’s field host. Their lines must stand where a label’s do, also
-with a glyph of a taller font, and must fill the box without scrolling. Their
-caret must keep the height that Android gives it.
+out by the app’s field host. Their lines must stand where a label’s do and must
+fill the box without scrolling. Their caret must keep the height that Android
+gives it. A glyph of a taller font, also a typed one, must make its line in a
+content-sized editor as high as in a label, but not with an authored
+`line-height`. The same holds when the app replaces the text of a focused
+editor. On Android 15 or later, a fixed editor must scroll for such a glyph.
+A content-sized editor in a shorter frame must scroll to the bottom of the
+glyph's line, also when the glyph is on the last one.
+
+A large word that wraps behind the ellipsis of a clamped text must not change
+its height or its baseline until the box is wide enough to show the word. A
+`nowrap` line counts the word, as Chromium does.
 
 To run the frames through the paragraph measurer too, add
 `--features inline-text` to the library build.

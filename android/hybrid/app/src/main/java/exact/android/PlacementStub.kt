@@ -13,7 +13,7 @@ internal object PlacementStub {
     fun read(scene: SceneState, buf: ByteBuffer, renewed: IntArray) {}
     fun resetOnDecodeFailure() {}
     fun owns(node: SceneNode) = false
-    fun remember(node: SceneNode, y: Float, height: Float, retiring: Boolean = false) {}
+    fun remember(scene: SceneState, node: SceneNode, y: Float, height: Float, retiring: Boolean = false) {}
     fun shownScrollY(scene: SceneState, node: SceneNode, offset: Float) = offset
     fun gestureMinY(node: SceneNode) = 0f
     fun gestureMaxY(node: SceneNode) = node.maxScrollY

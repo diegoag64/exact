@@ -8,28 +8,19 @@ import WebKit
   private(set) var retry: Task<Void, Never>?
   private var sent: UInt64 = 0
 
-  override func webView(
-    _ webView: WKWebView, decidePolicyFor action: WKNavigationAction
-  ) async -> WKNavigationActionPolicy {
-    await decision(
-      action.request.url, action.navigationType, fromMain: action.sourceFrame.isMainFrame,
-      toMain: action.targetFrame?.isMainFrame, current: webView.url)
-  }
-
-  func decision(
+  override func decision(
     _ url: URL?, _ type: WKNavigationType, fromMain: Bool, toMain: Bool?, current: URL?
   ) async -> WKNavigationActionPolicy {
-    guard let url, !detached else { return .cancel }
-    guard type == .linkActivated else {
-      return await super.decision(url, type, mainFrame: toMain == true)
-    }
-    if fromMain, toMain == true, current?.absoluteString == "about:blank",
-      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+    let policy = await super.decision(
+      url, type, fromMain: fromMain, toMain: toMain, current: current)
+    if policy == .cancel, !detached, type == .linkActivated, fromMain, toMain == true,
+      Self.fragment(current) != nil, let url, let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https",
       let host = url.host, !host.isEmpty, waiting.count < 64
     {
       enqueue(url.absoluteString)
     }
-    return .cancel
+    return policy
   }
 
   override func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

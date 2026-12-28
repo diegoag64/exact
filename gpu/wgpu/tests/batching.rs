@@ -526,9 +526,9 @@ fn run_write_buffer_barrier_frame(dev: &mut WgpuDevice) {
 }
 
 #[test]
-fn intervening_write_buffer_flushes_open_pass_encoder() {
+fn a_write_between_two_passes_is_seen_by_the_second_alone() {
     let Ok(mut dev) = pollster::block_on(WgpuDevice::new(Capabilities::default())) else {
-        eprintln!("NOT RUN: intervening_write_buffer_flushes_open_pass_encoder: no adapter");
+        eprintln!("NOT RUN: a_write_between_two_passes_is_seen_by_the_second_alone: no adapter");
         return;
     };
     run_write_buffer_barrier_frame(&mut dev);
@@ -569,8 +569,8 @@ fn consecutive_passes_and_pipelines_meet_batching_law() {
     run_write_buffer_barrier_frame(&mut barrier_dev);
     assert_eq!(
         barrier_dev.pass_submits(),
-        2,
-        "WriteBuffer between two passes must flush the first encoder before the write"
+        1,
+        "a write between two passes is recorded in their encoder"
     );
 }
 

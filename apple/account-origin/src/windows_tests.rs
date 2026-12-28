@@ -509,6 +509,13 @@ fn a_window_that_the_app_asks_for_is_the_hosts_to_open() {
     let mut app = App::launch(&world);
     app.carrier.pick("acct-a");
     app.press(A, "sign-in");
+    post(app.engine(A), "note-link", None);
+    assert!(matches!(
+        app.engine(A).pop_window_intent(),
+        Some(exact_engine_api::WindowIntent::Open { url, reuse: false, target_id: None, .. }) if url == "/notes/42"
+    ));
+    assert!(app.engine(A).pop_window_intent().is_none());
+    assert_eq!(app.engine(A).url(), "/");
     post(app.engine(A), "another", None);
     let intent = app.engine(A).pop_window_intent();
     let Some(exact_engine_api::WindowIntent::Open { url, .. }) = intent else {

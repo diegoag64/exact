@@ -75,6 +75,29 @@ fn only_a_decorated_field_selects_its_paint() {
 }
 
 #[test]
+fn only_a_markdown_field_selects_its_styles_and_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (field, selected) in [
+        ("", false),
+        (r#" markup="none""#, false),
+        (r#" markup="markdown""#, true),
+    ] {
+        let source = format!("component App:\n  state note = \"\"\n  view:\n    column:\n      text \"**a**\" markup=\"markdown\"\n      textarea bind=note aria-label=\"Note\"{field}\n");
+        let features = Features::for_plan(&contract::compile(&source).unwrap());
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("fields/MarkdownField.kt"), selected, "{field}");
+        assert_eq!(has("MarkdownFieldStub.kt"), !selected, "{field}");
+        assert_eq!(
+            features.jni_map().contains("MarkdownNative"),
+            selected,
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn only_a_drag_listener_selects_the_drag_reports() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
@@ -377,7 +400,10 @@ fn seeded_source_selects_link_flags_independently() {
 fn a_status_bar_style_and_a_shadow_select_the_parts_that_build_sh_selects() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
-    let script = include_str!("../../../../../hybrid/build.sh");
+    let script = concat!(
+        include_str!("../../../../../hybrid/build.sh"),
+        include_str!("../../../../../hybrid/host-sources.sh")
+    );
     let status = r#" status-bar-style="light-content""#;
     let shadow = r##" box-shadow="0 2px 4px #000000""##;
     for (styles, bar, shade) in [
@@ -512,6 +538,26 @@ fn a_scroll_clip_margin_selects_its_scene_row_and_the_canvas_that_reads_it() {
         assert_eq!(has("ScrollClipStub.kt"), !selected, "{body}");
     }
     assert!(!compile_only_classes(&root).any(|name| name == "ScrollClipKt"));
+}
+
+#[test]
+fn a_line_colour_selects_its_scene_row_and_its_painter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (line, selected) in [("underline #245c46", true), ("underline", false)] {
+        let body = format!("text \"Read\" text-decoration=\"{line}\"");
+        let features = Features::for_plan(&hello_plan(dir.path(), &body));
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(
+            features.link_flags.contains(&"--cfg=exact_text_line_ink"),
+            selected
+        );
+        assert_eq!(has("TextLineInk.kt"), selected);
+        assert_eq!(has("TextLineInkStub.kt"), !selected);
+        assert!(has("TextDecoration.kt"));
+    }
+    assert!(!compile_only_classes(&root).any(|name| name == "TextLineInkKt"));
 }
 
 #[test]
@@ -720,10 +766,8 @@ fn a_link_selects_inline_geometry_only_inside_the_paragraph() {
         assert!(has("Paragraph.kt"));
         assert!(has("links/LinkRole.kt"));
         assert!(!has("LinkRoleStub.kt"));
-        for name in ["InlineControls", "VirtualHitTest"] {
-            assert_eq!(has(&format!("{name}.kt")), inline, "{body}");
-            assert_eq!(has(&format!("{name}Stub.kt")), !inline, "{body}");
-        }
+        assert_eq!(has("InlineControls.kt"), inline, "{body}");
+        assert_eq!(has("InlineControlsStub.kt"), !inline, "{body}");
     }
 }
 
@@ -742,7 +786,8 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
       text "Row" height=144 scroll-snap-align="start""#;
     let rounded = r#"column border-radius=12 overflow="hidden":
       text "Row""#;
-    let mixed = format!("{PARAGRAPH}\n      image \"assets/sample.png\" width=96 height=48");
+    let mixed =
+        format!("{PARAGRAPH}\n      image \"assets/sample.png\" width=96 height=48 alt=\"\"");
     for body in [
         r#"text "Card""#,
         r#"input aria-label="Name""#,
@@ -785,7 +830,7 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
             ("WheelScroll", scrollable),
             ("SceneOverflow", scrollable),
             ("RoundedClips", body == rounded),
-            ("VirtualHitTest", body == rounded),
+            ("VirtualHitTest", true),
         ] {
             assert_eq!(has(&format!("{name}.kt")), selected, "{name} for {body}");
             assert_eq!(
@@ -854,7 +899,7 @@ fn each_box_feature_ships_only_its_own_reader() {
             Some(3),
         ),
         (
-            "\n      image \"assets/a.png\" filter=\"blur(4px)\"",
+            "\n      image \"assets/a.png\" filter=\"blur(4px)\" alt=\"\"",
             Some(4),
         ),
         (r#" animation="none""#, None),
@@ -885,12 +930,6 @@ fn each_box_feature_ships_only_its_own_reader() {
             assert_eq!(has(source), selected == Some(i), "{source}{style}");
             assert_eq!(has(stub), selected != Some(i), "{stub}{style}");
         }
-        // TalkBack finds a box where its keyframes draw it.
-        assert_eq!(
-            has("geometry/VirtualHitTest.kt"),
-            selected == Some(5),
-            "{style}"
-        );
     }
 }
 
@@ -1198,6 +1237,26 @@ fn only_a_zooming_scroll_ships_its_zoom() {
 }
 
 #[test]
+fn only_an_image_with_a_stand_in_or_a_fade_ships_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (attributes, ships) in [
+        ("", false),
+        (" fadeDuration=250", true),
+        (" placeholder=\"https://example.com/b.png\"", true),
+    ] {
+        let body =
+            format!(r#"image "https://example.com/a.png" alt="" width=40 height=40{attributes}"#);
+        let sources = Features::for_plan(&hello_plan(dir.path(), &body))
+            .kotlin_sources(&root, dir.path())
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("ImageFadeStub.kt"), !ships);
+        assert_eq!(has("paint/ImageFade.kt"), ships);
+    }
+}
+
+#[test]
 fn only_a_field_selects_keyboard_motion() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
@@ -1262,6 +1321,15 @@ fn source_catalog_selects_the_clock_and_language_list() {
         assert_eq!(has("clock/ExactWallClock.kt"), localized);
         assert_eq!(has("ExactWallClockStub.kt"), !localized);
         assert_eq!(has("clock/PreferredLanguages.kt"), localized);
+        assert_eq!(has("clock/ChosenHoursStub.kt"), localized);
+    }
+    for body in [
+        "  resource clock = exactTime()\n  view:\n    text clock.formatLocale\n",
+        "  view:\n    text formatTime(0, 0, \"short\")\n",
+        "  state time = formatTime(0, 0, \"short\")\n  view:\n    text time\n",
+    ] {
+        let plan = contract::compile_path_source(&file, &format!("component App:\n{body}"));
+        assert!(check_resource_plan(None, &plan.unwrap()).is_err(), "{body}");
     }
     assert!(compile_only_classes(&src).any(|name| name == "PreferredLanguagesStubKt"));
 }
@@ -1278,7 +1346,7 @@ fn a_growing_field_has_the_sources_and_flags_of_the_shell_build() {
     let probe = [
         part("if [ \"$has_field_sizing\" = \"1\" ]", "\nfi\n"),
         part("if [ \"$has_vertical_input\" = \"1\" ]", "\nfi\n"),
-        part("for f in \"$host_dir\"/*.kt; do", "\ndone\n"),
+        include_str!("../../../../../hybrid/host-sources.sh"),
         "printf '%s\\n' $rustflags \"$@\"",
     ]
     .concat();

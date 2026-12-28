@@ -5,6 +5,9 @@ use crate::host::Aimed;
 use exact_core_engine::EditorCommand;
 use native::aim::{bind, mount, run};
 
+#[path = "formats.rs"]
+mod formats;
+
 /// `kind` is the element of the field. The app counts and shows the answers.
 fn draft(kind: &str) -> Host {
     let source = format!(

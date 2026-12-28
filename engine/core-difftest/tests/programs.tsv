@@ -24,7 +24,7 @@ corpus/routes	23	0	2	2	5
 corpus/rows	17	0	1	0	0
 corpus/shell	2	0	2	0	0
 corpus/text	36	0	0	0	0
-corpus/timers	31	0	0	1	8
+corpus/timers	32	0	0	0	8
 corpus/trace	4	0	0	0	0
 corpus/typescript	192	0	14	0	0
 corpus/views	11	0	0	0	6
@@ -467,7 +467,7 @@ case	corpus/timers	"corpus/timers/gated-every.contract: three ticks, then idle"	
 case	corpus/timers	"corpus/timers/gated-frame.contract: re-armed where the gate turns true"	equal
 case	corpus/timers	"corpus/timers/input-budget.contract: a press shares one firing budget across a change task and its replies"	equal
 case	corpus/timers	"corpus/timers/now.contract: marks"	equal
-case	corpus/timers	"corpus/timers/reconnect.contract: invalid retries leave the pending deadline alone"	unverified	refusal-reason: core `TaskInterval`, reference `refused: a delay must be finite and at most 4294967295 milliseconds`
+case	corpus/timers	"corpus/timers/reconnect.contract: invalid retries leave the pending deadline alone"	equal
 case	corpus/timers	"corpus/timers/reconnect.contract: a fraction rounds up and never fires early"	equal
 case	corpus/timers	"corpus/timers/reconnect.contract: a delay that has passed runs at the soonest"	equal
 case	corpus/timers	"corpus/timers/reconnect.contract: reopening the gate resets the deadline"	equal

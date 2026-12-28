@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 
 mod keys;
 
-pub use keys::{language_keys, languages, write_info_keys};
+pub use keys::{ios_info_keys, language_keys, languages, write_info_keys};
 
 const PLIST_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -141,6 +141,7 @@ const RESERVED_BUNDLE_ENTRIES: &[&str] = &[
     "vectors.bin",
     "font-stacks.json",
     "ExactDragReads.json",
+    "ExactShareReads.json",
     "default.metallib",
     "launch.exls",
     "fixtures.json",
@@ -231,6 +232,7 @@ const RESERVED_SWIFT_MODULES: &[&str] = &[
     "CoreHaptics",
     "CoreImage",
     "CoreMedia",
+    "CoreSpotlight",
     "CoreText",
     "CryptoKit",
     "Darwin",
@@ -411,6 +413,7 @@ pub struct PlistOptions {
     pub user_interface_style: Option<String>,
     pub launch_colour: bool,
     pub app_accent: Option<[u32; 2]>,
+    pub accent_follows_dial: bool,
     pub category: Option<String>,
     pub query_schemes: Vec<String>,
     pub url_schemes: Vec<String>,
@@ -488,7 +491,7 @@ impl PlistOptions {
                 })
                 .collect::<Result<_, _>>()?,
         };
-        self.info_keys = info_keys(&manifest.json, Target::Ios).map_err(invalid_manifest)?;
+        self.info_keys = ios_info_keys(&manifest.json).map_err(invalid_manifest)?;
         let start = manifest.json["start_url"].as_str().unwrap_or("/");
         validate_plist_xml_string("start_url", start).map_err(invalid_manifest)?;
         self.start_location = (!matches!(start, "" | "/")).then(|| start.to_owned());
@@ -711,6 +714,9 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     w.str_array("ExactAuthenticationSchemes", &opts.authentication_schemes);
     if let Some([light, dark]) = opts.app_accent {
         let _ = writeln!(w.0, "<key>ExactAccentColor</key><array><integer>{light}</integer><integer>{dark}</integer></array>");
+    }
+    if opts.accent_follows_dial {
+        w.bool_entry("ExactAccentFollowsDial", true);
     }
     if !opts.url_schemes.is_empty() {
         w.0.push_str(

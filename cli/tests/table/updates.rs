@@ -616,3 +616,35 @@ fn linux_names_the_served_collection_before_decoding_its_pages() {
     let range = issue.range.as_ref().unwrap();
     assert!(source[range.start..].starts_with(b"collection items"));
 }
+
+#[test]
+fn the_reason_of_a_refused_update_is_admitted_only_where_the_host_gives_it() {
+    let source = br#"type Release = { refusedReason: string, refusedSeq: number }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `${release.refusedSeq} ${release.refusedReason}`
+"#;
+    let manifest = json!({"app":{"id":"test.app","name":"Example"}}).to_string();
+    let files: &[(&str, &[u8])] = &[("app.contract", source), ("app.json", manifest.as_bytes())];
+    for host in ["android", "linux"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(out.exit_code, 0, "{host} {:?}", out.findings);
+    }
+    for (host, instead) in [("ios", "checkStatus"), ("macos", "buildNumber")] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_ne!(out.exit_code, 0, "{host}");
+        let named = |message: &str| {
+            ["refusedReason", "refusedSeq", instead]
+                .iter()
+                .all(|name| message.contains(name))
+        };
+        assert!(
+            out.findings.iter().any(|finding| named(&finding.message)),
+            "{host} {:?}",
+            out.findings
+        );
+    }
+    let (out, _) = run("exact check web", files);
+    assert_ne!(out.exit_code, 0);
+}

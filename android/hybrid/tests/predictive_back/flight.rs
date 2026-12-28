@@ -123,6 +123,34 @@ component App:
         text "Shift"
 "##;
 
+/// Photos of 130 by 130 in a list 400 high. One opens over the list, 390 by 306 and half as opaque. A
+/// third of the strip is below the box around it, and its picture has no transition of its own.
+const PHOTOS: &str = r##"
+style Move:
+  -exact-layout-transition="300ms ease"
+
+component App:
+  state shown = -1
+  action show(id: number):
+    shown = id
+  action close:
+    shown = -1
+  view:
+    column width="100%" height="100%":
+      if shown < 0:
+        scroll height=400 testId="grid":
+          for n in range(6) key=n:
+            button press=show(n) testId=`cell-${n}` width=130 height=130:
+              image "https://example.com/photo.jpg" aria-label="Photo" testId=`thumb-${n}` sharedElement=`photo-${n}` class=Move width=130 height=130 object-fit="cover" border-radius=20
+        box height=60 overflow="hidden":
+          image "https://example.com/strip.jpg" aria-label="Strip" sharedElement="strip" width=90 height=90 object-fit="cover"
+      else:
+        column opacity=0.5:
+          button press=close testId="close" width="100%" height=306:
+            image "https://example.com/photo.jpg" aria-label="Photo" testId="large" sharedElement=`photo-${shown}` class=Move width="100%" height=306 object-fit="contain"
+        image "https://example.com/strip.jpg" aria-label="Strip" sharedElement="strip" width=90 height=180 object-fit="none"
+"##;
+
 type Step = (&'static str, Mirror, Vec<u8>);
 
 /// What a person does on the screen with the cards, and the change that it makes.
@@ -186,7 +214,14 @@ pub(super) fn fixture() -> Vec<u8> {
         LABELS,
         &["start", "edit", "edit", "edit", "shift", "edit", "leave"],
     );
-    for (step, _, delta) in cards().into_iter().chain(labels) {
+    let photos = steps(
+        PHOTOS,
+        &[
+            "start", "cell-2", "close", "cell-2", "close", "cell-2", "close", "cell-2", "close",
+            "cell-3", "close", "cell-0", "close", "cell-0",
+        ],
+    );
+    for (step, _, delta) in cards().into_iter().chain(labels).chain(photos) {
         for bytes in [step.as_bytes(), &delta] {
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             out.extend_from_slice(bytes);

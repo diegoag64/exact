@@ -15,13 +15,35 @@ const LIST: &str = r#"list id="list" listStyle="STYLE" virtualized=true height=H
     section testId=`s${g.id}`
       header
         text `Group ${g.id}` height=(18 + g.id * 4) testId=`h${g.id}`
-      for r in g.rows key=(r % 10000)
+ROWS      footer
+        text "End" height=13 testId=`f${g.id}`
+"#;
+const ROWS: &str = r#"      for r in g.rows key=(r % 10000)
         row min-height=((dense ? 20 : 30) + (r >= 10000 ? 13 : r % 7 * 6) + (g.id % 2 == 1 && grown == g.id ? 11 : 0) + (g.tall ? 9 : 0)) flex-wrap="wrap" testId=`r${r % 10000}`
           for k in range(r % 5) key=k
             view height=22 width=60
-      footer
-        text "End" height=13 testId=`f${g.id}`
 "#;
+
+/// The rows in three loops, the second under a condition, between other content of their card.
+fn joined() -> String {
+    let part = |rows: &str, by: &str| {
+        let rows = ROWS.replace("g.rows", &format!("g.rows.filter(r => {rows})"));
+        rows.lines()
+            .map(|line| format!("{by}{line}\n"))
+            .collect::<String>()
+    };
+    [
+        "      if noted\n        text \"Note\" height=17 testId=`a${g.id}`\n",
+        &part("r % 10 < 4", ""),
+        "      if open\n",
+        &part("r % 10 >= 4 && r % 10 < 8", "  "),
+        "      else\n        text \"Closed\" height=21 testId=`b${g.id}`\n",
+        &part("r % 10 >= 8", ""),
+        "      view height=15 testId=`c${g.id}`\n",
+    ]
+    .concat()
+}
+
 const TABS: &str = r#"main navigationKey="none" navigationBack="back"
   row role="tablist"
     button height=24 role="tab" aria-controls="panel" aria-selected=(tab == "a") aria-label="A"
@@ -30,11 +52,11 @@ const TABS: &str = r#"main navigationKey="none" navigationBack="back"
 
 /// A list in a port of this height. A port taller than the content builds every row.
 fn boot(height: f64) -> (Session, SlotId) {
-    boot_in("inset-grouped", false, height)
+    boot_in(ROWS, "inset-grouped", false, height)
 }
 
-fn boot_in(style: &str, tabs: bool, height: f64) -> (Session, SlotId) {
-    let list = LIST.replace("STYLE", style);
+fn boot_in(rows: &str, style: &str, tabs: bool, height: f64) -> (Session, SlotId) {
+    let list = LIST.replace("ROWS", rows).replace("STYLE", style);
     let list = list.replace("HEIGHT", &height.to_string());
     let indented = |text: &str, by: &str| -> String {
         text.lines().map(|line| format!("{by}{line}\n")).collect()
@@ -51,6 +73,8 @@ component App
   state dense = false
   state narrow = false
   state grown = 0
+  state open = true
+  state noted = false
   action show(next: Group[])
     groups = next
   action pack
@@ -59,6 +83,10 @@ component App
     narrow = !narrow
   action grow(section: number)
     grown = section
+  action turn
+    open = !open
+  action note
+    noted = !noted
   view
 {view}"#
     );
@@ -273,146 +301,176 @@ fn groups(sizes: &[u32]) -> Groups {
 
 #[test]
 fn random_moves_and_edits_show_the_same_rows_as_the_whole_list() {
-    for seed in 0..12 {
-        let mut dice = Dice(seed);
-        let mut data = groups(&[3, 120, 17, 40, 0, 16]);
-        let mut fresh = 1_000;
-        let style = ["inset-grouped", "plain", "grouped"][seed as usize % 3];
-        let tabs = seed % 4 > 1;
-        let (mut window, id) = boot_in(style, tabs, PORT);
-        let (mut whole, all) = boot_in(style, tabs, WHOLE);
-        show(&mut window, &data);
-        show(&mut whole, &data);
-        settle(&mut window, id, 0.);
-        settle(&mut whole, all, 0.);
-        if seed % 2 == 1 {
-            let (at, end) = window.window_position(id).unwrap();
-            window.report_list(id, at, end, false, PLACEMENT_PIXEL);
-        }
-        for _ in 0..60 {
-            let (at, end) = window.window_position(id).unwrap();
-            let before = reading(&window, id);
-            let old = boxes(&whole, all);
-            // Half of the edits are near the reader's row.
-            let near = before.first().and_then(|(row, _)| {
-                let mut groups = data
-                    .iter()
-                    .map(|(_, rows, _)| rows.iter().position(|r| r == row));
-                let group = groups.position(|at| at.is_some())?;
-                Some((group, data[group].1.iter().position(|r| r == row)?))
+    random_moves(12, ROWS, 14);
+}
+
+#[test]
+fn random_moves_and_edits_show_the_same_rows_when_a_card_has_several_loops() {
+    random_moves(24, &joined(), 16);
+}
+
+/// A key that reads the section too is worked out again in every render.
+#[test]
+fn random_moves_and_edits_show_the_same_rows_when_every_render_reads_the_keys_again() {
+    let again = |card: &str| card.replace("key=(r % 10000)", "key=(r % 10000 + g.id * 0)");
+    random_moves(12, &again(ROWS), 14);
+    random_moves(12, &again(&joined()), 16);
+}
+
+/// The last two of sixteen edits turn the conditions of a card with several loops.
+fn random_moves(seeds: u64, card: &str, edits: usize) {
+    const THREADS: u64 = 6;
+    std::thread::scope(|scope| {
+        for first in 0..THREADS {
+            scope.spawn(move || {
+                for seed in (first..seeds).step_by(THREADS as usize) {
+                    random_moves_from(seed, card, edits);
+                }
             });
-            let reader = near.map(|(group, _)| data[group].0);
-            let near = near.filter(|_| dice.below(2) == 0);
-            let group = near.map_or_else(|| dice.below(data.len()), |(group, _)| group);
-            let section = data[group].0;
-            let rows = &mut data[group].1;
-            let row = |dice: &mut Dice, rows: &[u32]| match near {
-                Some((_, at)) => at.saturating_sub(dice.below(4)),
-                None => dice.below(rows.len()),
-            };
-            // An empty section has no row to remove or to move; the reader scrolls instead.
-            let edit = match dice.below(14) {
-                2 | 4 if rows.is_empty() => 9,
-                edit => edit,
-            };
-            match edit {
-                0 => settle(&mut window, id, end * dice.below(100) as f64 / 99.),
-                1 => {
-                    let place = dice.below(rows.len() + 1);
-                    let count = 1 + dice.below(25) as u32;
-                    rows.splice(place..place, fresh..fresh + count);
-                    fresh += count;
-                }
-                2 => {
-                    let place = row(&mut dice, rows);
-                    let count = (1 + dice.below(12)).min(rows.len() - place);
-                    rows.drain(place..place + count);
-                }
-                3 => {
-                    let other = dice.below(data.len());
-                    data.swap(group, other);
-                }
-                4 => {
-                    let (from, by) = (row(&mut dice, rows), dice.below(rows.len()));
-                    rows[from.min(by)..].rotate_left(1);
-                }
-                5..=7 => {
-                    let grown = Value::Number(f64::from(section));
-                    let (action, args) = match edit {
-                        5 => (3, &[grown][..]),
-                        _ => (edit as u32 - 5, &[][..]),
-                    };
-                    for s in [&mut window, &mut whole] {
-                        s.action(ActionsId(action), args).unwrap();
-                    }
-                    refresh(&mut window, id);
-                    settle(&mut whole, all, 0.);
-                }
-                8 => data[group].2 ^= true,
-                _ => {
-                    let step = dice.below(500) as f64 - 200.;
-                    settle(&mut window, id, (at + step).clamp(0., end));
-                }
+        }
+    });
+}
+
+fn random_moves_from(seed: u64, card: &str, edits: usize) {
+    let mut dice = Dice(seed);
+    let mut data = groups(&[3, 120, 17, 40, 0, 16]);
+    let mut fresh = 1_000;
+    let style = ["inset-grouped", "plain", "grouped"][seed as usize % 3];
+    let tabs = seed % 4 > 1;
+    let (mut window, id) = boot_in(card, style, tabs, PORT);
+    let (mut whole, all) = boot_in(card, style, tabs, WHOLE);
+    show(&mut window, &data);
+    show(&mut whole, &data);
+    settle(&mut window, id, 0.);
+    settle(&mut whole, all, 0.);
+    if seed % 2 == 1 {
+        let (at, end) = window.window_position(id).unwrap();
+        window.report_list(id, at, end, false, PLACEMENT_PIXEL);
+    }
+    for _ in 0..60 {
+        let (at, end) = window.window_position(id).unwrap();
+        let before = reading(&window, id);
+        let old = boxes(&whole, all);
+        // Half of the edits are near the reader's row.
+        let near = before.first().and_then(|(row, _)| {
+            let mut groups = data
+                .iter()
+                .map(|(_, rows, _)| rows.iter().position(|r| r == row));
+            let group = groups.position(|at| at.is_some())?;
+            Some((group, data[group].1.iter().position(|r| r == row)?))
+        });
+        let reader = near.map(|(group, _)| data[group].0);
+        let near = near.filter(|_| dice.below(2) == 0);
+        let group = near.map_or_else(|| dice.below(data.len()), |(group, _)| group);
+        let section = data[group].0;
+        let rows = &mut data[group].1;
+        let row = |dice: &mut Dice, rows: &[u32]| match near {
+            Some((_, at)) => at.saturating_sub(dice.below(4)),
+            None => dice.below(rows.len()),
+        };
+        // An empty section has no row to remove or to move; the reader scrolls instead.
+        let edit = match dice.below(edits) {
+            2 | 4 if rows.is_empty() => 9,
+            edit => edit,
+        };
+        match edit {
+            0 => settle(&mut window, id, end * dice.below(100) as f64 / 99.),
+            1 => {
+                let place = dice.below(rows.len() + 1);
+                let count = 1 + dice.below(25) as u32;
+                rows.splice(place..place, fresh..fresh + count);
+                fresh += count;
             }
-            if matches!(edit, 1..=4 | 8) {
-                show(&mut window, &data);
-                show(&mut whole, &data);
+            2 => {
+                let place = row(&mut dice, rows);
+                let count = (1 + dice.below(12)).min(rows.len() - place);
+                rows.drain(place..place + count);
+            }
+            3 => {
+                let other = dice.below(data.len());
+                data.swap(group, other);
+            }
+            4 => {
+                let (from, by) = (row(&mut dice, rows), dice.below(rows.len()));
+                rows[from.min(by)..].rotate_left(1);
+            }
+            5..=7 | 14 | 15 => {
+                let grown = Value::Number(f64::from(section));
+                let (action, args) = match edit {
+                    5 => (3, &[grown][..]),
+                    14 | 15 => (edit as u32 - 10, &[][..]),
+                    _ => (edit as u32 - 5, &[][..]),
+                };
+                for s in [&mut window, &mut whole] {
+                    s.action(ActionsId(action), args).unwrap();
+                }
                 refresh(&mut window, id);
                 settle(&mut whole, all, 0.);
             }
-            agree(&window, id, &whole, all);
-            let (now, end) = window.window_position(id).unwrap();
-            // Of the rows in view that are still in the reader's section, the one that an edit
-            // moved least inside it stays in place. If only heights changed, the first one does.
-            if !matches!(edit, 1 | 2 | 4..=8) {
-                continue;
-            }
-            let same = |(row, _): &&(u32, f64)| {
-                let mut groups = data.iter().filter(|(section, ..)| Some(*section) == reader);
-                groups.any(|(_, rows, _)| rows.contains(row))
-            };
-            let new = boxes(&whole, all);
-            let inside = |boxes: &Boxes, row: &u32| {
-                boxes[&format!("r{row}")][0] - boxes[&format!("s{}", reader.unwrap())][0]
-            };
-            let by = |(row, _): &&(u32, f64)| match edit {
-                1 | 2 | 4 => (inside(&new, row) - inside(&old, row)).abs(),
-                _ => 0.,
-            };
-            let rows = before.iter().filter(same);
-            if let Some((row, distance)) = rows.min_by(|a, b| by(a).total_cmp(&by(b))) {
-                let wanted = boxes(&window, id)[&format!("r{row}")][0] - distance;
-                if at > 0. && wanted > 0. && wanted < end {
-                    let by = wanted - now;
-                    assert!(
-                        by.abs() < 1e-6,
-                        "{row} moved by {by} after {edit}, seed {seed}"
-                    );
-                }
+            8 => data[group].2 ^= true,
+            _ => {
+                let step = dice.below(500) as f64 - 200.;
+                settle(&mut window, id, (at + step).clamp(0., end));
             }
         }
-        // Once every row has been measured, the whole content stands where it should.
-        let mut at = 0.;
-        settle(&mut window, id, at);
-        while at < window.window_position(id).unwrap().1 {
-            at = (at + 90.).min(window.window_position(id).unwrap().1);
-            settle(&mut window, id, at);
+        if matches!(edit, 1..=4 | 8) {
+            show(&mut window, &data);
+            show(&mut whole, &data);
+            refresh(&mut window, id);
+            settle(&mut whole, all, 0.);
         }
-        assert_eq!(agree(&window, id, &whole, all), 0.);
-        // The rows that an edit moves keep their heights.
-        let (section, rows, _) = data
-            .iter_mut()
-            .max_by_key(|(_, rows, _)| rows.len())
-            .unwrap();
-        let [top, height] = boxes(&whole, all)[&format!("s{section}")];
-        settle(&mut window, id, top + height / 2.);
-        rows.drain(..3);
-        show(&mut window, &data);
-        show(&mut whole, &data);
-        refresh(&mut window, id);
-        settle(&mut whole, all, 0.);
-        assert_eq!(agree(&window, id, &whole, all), 0.);
+        agree(&window, id, &whole, all);
+        let (now, end) = window.window_position(id).unwrap();
+        // Of the rows in view that are still in the reader's section, the one that an edit
+        // moved least inside it stays in place. If only heights changed, the first one does.
+        if !matches!(edit, 1 | 2 | 4..=8 | 14 | 15) {
+            continue;
+        }
+        let new = boxes(&whole, all);
+        let same = |(row, _): &&(u32, f64)| {
+            let mut groups = data.iter().filter(|(section, ..)| Some(*section) == reader);
+            groups.any(|(_, rows, _)| rows.contains(row)) && new.contains_key(&format!("r{row}"))
+        };
+        let inside = |boxes: &Boxes, row: &u32| {
+            boxes[&format!("r{row}")][0] - boxes[&format!("s{}", reader.unwrap())][0]
+        };
+        let by = |(row, _): &&(u32, f64)| match edit {
+            1 | 2 | 4 | 14 => (inside(&new, row) - inside(&old, row)).abs(),
+            _ => 0.,
+        };
+        let rows = before.iter().filter(same);
+        if let Some((row, distance)) = rows.min_by(|a, b| by(a).total_cmp(&by(b))) {
+            let wanted = boxes(&window, id)[&format!("r{row}")][0] - distance;
+            if at > 0. && wanted > 0. && wanted < end {
+                let by = wanted - now;
+                assert!(
+                    by.abs() < 1e-6,
+                    "{row} moved by {by} after {edit}, seed {seed}"
+                );
+            }
+        }
     }
+    // Once every row has been measured, the whole content stands where it should.
+    let mut at = 0.;
+    settle(&mut window, id, at);
+    while at < window.window_position(id).unwrap().1 {
+        at = (at + 90.).min(window.window_position(id).unwrap().1);
+        settle(&mut window, id, at);
+    }
+    assert_eq!(agree(&window, id, &whole, all), 0.);
+    // The rows that an edit moves keep their heights.
+    let (section, rows, _) = data
+        .iter_mut()
+        .max_by_key(|(_, rows, _)| rows.len())
+        .unwrap();
+    let [top, height] = boxes(&whole, all)[&format!("s{section}")];
+    settle(&mut window, id, top + height / 2.);
+    rows.drain(..3);
+    show(&mut window, &data);
+    show(&mut whole, &data);
+    refresh(&mut window, id);
+    settle(&mut whole, all, 0.);
+    assert_eq!(agree(&window, id, &whole, all), 0.);
 }
 
 #[test]
@@ -428,7 +486,14 @@ fn a_key_reveals_a_row_in_a_section_that_was_never_built() {
     let number = |n: u32| Value::Number(f64::from(n));
     let reveal = |s: &mut Session, row: u32, section: Option<u32>| {
         let outer = section.map(number);
-        let shown = s.reveal_row("list", &number(row), "start", outer.as_ref(), None, false);
+        let shown = s.reveal_row(
+            "list",
+            &number(row),
+            ["start"; 2],
+            outer.as_ref(),
+            None,
+            false,
+        );
         let (slot, _) = shown.unwrap().expect("the row is there");
         assert_eq!(s.target(&format!("r{row}")), Some(slot));
         // The host aligns the row that it finds in the scene, and then reports.
@@ -461,7 +526,14 @@ fn a_key_reveals_a_row_in_a_section_that_was_never_built() {
     let last = built.map(|name| name[1..].parse().unwrap()).max().unwrap();
     assert!((201..250).contains(&last), "{last}");
     reveal(&mut s, last, None);
-    let absent = s.reveal_row("list", &number(5), "start", Some(&number(2)), None, false);
+    let absent = s.reveal_row(
+        "list",
+        &number(5),
+        ["start"; 2],
+        Some(&number(2)),
+        None,
+        false,
+    );
     assert!(absent.unwrap().is_none());
 }
 
@@ -532,28 +604,84 @@ fn a_reader_who_jumps_or_stands_at_the_start_stays_there() {
     }
 }
 
-/// A section finds its built rows by their place in the card, so rows that share the card with
-/// other content are all built.
+/// Every loop of a card builds the rows near the reader, across the places where the loops join.
 #[test]
-fn rows_beside_other_content_of_their_card_are_built_whole() {
-    for (beside, built) in [("", false), ("          view height=20\n", true)] {
-        let plan = contract::compile(&format!(
+fn each_loop_of_a_card_builds_the_rows_near_the_reader() {
+    let each = |name: &str, by: &str| {
+        format!("{by}for r in range(200) key=r\n{by}  view height=50 testId=`{name}${{r}}`\n")
+    };
+    let (one, two, inner) = (each("r", ""), each("q", ""), each("q", "  "));
+    let part = "view height=20 testId=\"part\"\n";
+    for (card, rows) in [
+        (one.clone(), 200),
+        (format!("{part}{one}"), 200),
+        (format!("{one}{two}"), 400),
+        (format!("{one}{part}{two}"), 400),
+        (format!("if on\n{inner}"), 200),
+        (format!("{one}if on\n{inner}else\n  {part}"), 400),
+        ("Rows()\n".into(), 200),
+        ("Rows()\nRows()\n".into(), 400),
+        (format!("if on\n  Rows()\n{two}"), 400),
+    ] {
+        let lines = card.lines().map(|line| format!("          {line}\n"));
+        let source = format!(
             r#"component App
+  state on = true
+  action turn
+    on = !on
   view
     list id="list" listStyle="grouped" virtualized=true height=300 width=240 testId="list"
       for g in ["a"] key=g
-        section
-{beside}          for r in range(200) key=r
-            view height=40 testId=`r${{r}}`
-"#
-        ))
-        .unwrap();
+        section testId="s"
+{}component Rows()
+  view
+    for r in range(200) key=r
+      view height=50 testId=`r${{r}}`
+"#,
+            lines.collect::<String>()
+        );
+        let plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
         let mut s = crate::boot(&plan, 1, Constraints::new(240 * 64, 300 * 64)).unwrap();
         let id = s.target("list").unwrap();
         settle(&mut s, id, 0.);
-        let rows = boxes(&s, id).len();
-        assert_eq!(rows == 200, built, "{rows} rows");
-        assert!(rows > 7, "{rows} rows");
+        let built = |s: &Session| {
+            let nodes = s.core.collection(id).unwrap().iter();
+            let mut nodes: Vec<_> = nodes.collect();
+            let (mut rows, mut at) = (Vec::new(), 0);
+            while let Some(&node) = nodes.get(at) {
+                nodes.extend(s.core.collection(node).into_iter().flat_map(|c| c.iter()));
+                // The sheet adds the borders of a row.
+                let height = s.core.reader_frame(node).unwrap()[3];
+                rows.extend((height == 52.).then_some(node));
+                at += 1;
+            }
+            assert!((6..30).contains(&rows.len()), "{} rows: {card}", rows.len());
+            rows
+        };
+        let (_, end) = s.window_position(id).unwrap();
+        assert!(end >= f64::from(rows) * 50. - 300., "{end}: {card}");
+        let (mut at, mut last) = (0., built(&s));
+        let mut seen: BTreeSet<_> = last.iter().copied().collect();
+        while at < end {
+            at = (at + 80.).min(end);
+            settle(&mut s, id, at);
+            let next = built(&s);
+            assert!(next.iter().any(|row| last.contains(row)), "{at}: {card}");
+            seen.extend(&next);
+            last = next;
+        }
+        assert!(seen.len() >= rows as usize, "{} rows: {card}", seen.len());
+        // The rows that a condition below them turns off leave the ones in view as they are.
+        settle(&mut s, id, 0.);
+        let before = s.target("r0").filter(|_| card.starts_with("for"));
+        for _ in 0..2 {
+            s.action(ActionsId(0), &[]).unwrap();
+            present(&mut s, id);
+            let at = s.window_position(id).unwrap().0;
+            settle(&mut s, id, at);
+            assert!(before.is_none() || s.target("r0") == before, "{card}");
+        }
+        built(&s);
     }
 }
 
@@ -609,6 +737,35 @@ fn a_move_past_the_built_rows_keeps_them_in_place_below_the_new_ones() {
         let (now, _) = s.window_position(id).unwrap();
         assert_eq!(boxes(&s, id)[&name][0] - now, 100., "{name}");
     }
+}
+
+#[test]
+fn what_stands_above_the_first_row_stays_in_view_when_rows_come_in_below_it() {
+    let source = r#"component App
+  state first: number[] = []
+  state above = 0
+  action lift
+    above = 5
+  view
+    list id="list" listStyle="grouped" virtualized=true height=300 width=240 testId="list"
+      for g in ["a"] key=g
+        section
+          for f in first key=f
+            view height=40
+          view height=200 testId="note"
+          for r in range(60 + above) key=(r - above)
+            view height=40 testId=`r${r - above}`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut s = crate::boot(&plan, 1, Constraints::new(240 * 64, 300 * 64)).unwrap();
+    let id = s.target("list").unwrap();
+    settle(&mut s, id, 0.);
+    settle(&mut s, id, 100.);
+    let note = |s: &Session| boxes(s, id)["note"][0] - s.window_position(id).unwrap().0;
+    let before = note(&s);
+    s.action(ActionsId(0), &[]).unwrap();
+    refresh(&mut s, id);
+    assert_eq!(note(&s), before);
 }
 
 #[test]

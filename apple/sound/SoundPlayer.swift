@@ -401,7 +401,7 @@ final class SoundPlayer: @unchecked Sendable {
   private func open() {
     do {
       #if os(iOS)
-        try Self.activate()
+        try activateSoundSession(longForm: false)
       #endif
       if engine == nil { build() }
       try engine.map(device.start)
@@ -487,17 +487,4 @@ final class SoundPlayer: @unchecked Sendable {
         }
       })
   }
-
-  #if os(iOS)
-    /// The session follows `audio_session` in app.json. A category that a player or a recording
-    /// chose stays.
-    private static func activate() throws {
-      let session = AVAudioSession.sharedInstance()
-      let category: AVAudioSession.Category = soundSession.playback ? .playback : .ambient
-      if [.ambient, .soloAmbient].contains(session.category), session.category != category {
-        try session.setCategory(category, options: soundSession.mixes ? [.mixWithOthers] : [])
-      }
-      try session.setActive(true)
-    }
-  #endif
 }

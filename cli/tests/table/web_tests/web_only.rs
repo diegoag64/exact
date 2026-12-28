@@ -12,17 +12,19 @@ fn check(host: &str, app: &str) -> super::super::Envelope {
 }
 
 #[test]
-fn fixed_position_is_web_only_and_outside_virtual_rows() {
+fn fixed_position_names_the_hosts_that_draw_it_and_stays_outside_virtual_rows() {
     let page = "component App:\n  view:\n    box position=\"fixed\" bottom=16 right=16 width=48 height=48\n";
-    let web = check("web", page);
-    assert_eq!(web.exit_code, 0, "{:?}", web.findings);
-    for host in ["ios", "android", "macos", "linux", "windows"] {
+    for host in ["web", "linux"] {
+        let out = check(host, page);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+    for host in ["ios", "android", "macos", "windows"] {
         let out = check(host, page);
         assert_ne!(out.exit_code, 0, "{host}");
         assert!(
             out.findings.iter().any(|f| f
                 .message
-                .contains(r#"`position="fixed"` is drawn on the web only"#)
+                .contains(r#"`position="fixed"` is drawn on the web and in Linux windows only"#)
                 && f.message.contains("absolute")
                 && f.range.is_some()),
             "{host}: {:?}",
@@ -35,10 +37,9 @@ fn fixed_position_is_web_only_and_outside_virtual_rows() {
     box position=(pinned ? "fixed" : "absolute") right=16
 "#;
     let inactive = check("ios", choice);
-    assert!(inactive
-        .findings
-        .iter()
-        .any(|f| f.message.contains("drawn on the web only")));
+    assert!(inactive.findings.iter().any(|f| f
+        .message
+        .contains("drawn on the web and in Linux windows only")));
     let list = r#"component App:
   view:
     list virtualized=true height=240:
@@ -77,9 +78,10 @@ component Badge:
       text label position="fixed" top=0
 "#;
     assert_eq!(contract::compile(shared).unwrap().component_defs.len(), 1);
-    for source in [list, guarded, shared] {
-        let out = check("web", source);
-        assert_ne!(out.exit_code, 0);
+    let drawn = ["web", "linux"].map(|host| [list, guarded, shared].map(|source| (host, source)));
+    for (host, source) in drawn.into_iter().flatten() {
+        let out = check(host, source);
+        assert_ne!(out.exit_code, 0, "{host}");
         assert!(
             out.findings
                 .iter()
@@ -90,10 +92,9 @@ component Badge:
     }
     let native = check("ios", guarded);
     assert!(
-        native
-            .findings
-            .iter()
-            .any(|f| f.message.contains("drawn on the web only")),
+        native.findings.iter().any(|f| f
+            .message
+            .contains("drawn on the web and in Linux windows only")),
         "{:?}",
         native.findings
     );

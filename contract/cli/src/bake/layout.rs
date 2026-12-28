@@ -247,11 +247,20 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
         match s.align_content {
             AlignContent::Normal => el::AlignContent::Normal,
             AlignContent::Stretch => el::AlignContent::Stretch,
-            AlignContent::FlexStart => el::AlignContent::FlexStart,
+            AlignContent::FlexStart | AlignContent::UnsafeFlexStart => el::AlignContent::FlexStart,
+            AlignContent::SafeFlexStart => el::AlignContent::SafeFlexStart,
             AlignContent::FlexEnd => el::AlignContent::FlexEnd,
-            AlignContent::Start => el::AlignContent::Start,
+            AlignContent::UnsafeFlexEnd => el::AlignContent::UnsafeFlexEnd,
+            AlignContent::SafeFlexEnd => el::AlignContent::SafeFlexEnd,
+            AlignContent::Start | AlignContent::UnsafeStart | AlignContent::SafeStart => {
+                el::AlignContent::Start
+            }
             AlignContent::End => el::AlignContent::End,
+            AlignContent::UnsafeEnd => el::AlignContent::UnsafeEnd,
+            AlignContent::SafeEnd => el::AlignContent::SafeEnd,
             AlignContent::Center => el::AlignContent::Center,
+            AlignContent::UnsafeCenter => el::AlignContent::UnsafeCenter,
+            AlignContent::SafeCenter => el::AlignContent::SafeCenter,
             AlignContent::SpaceBetween => el::AlignContent::SpaceBetween,
             AlignContent::SpaceAround => el::AlignContent::SpaceAround,
             AlignContent::SpaceEvenly => el::AlignContent::SpaceEvenly,
@@ -333,30 +342,52 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
         align_items: match s.align_items {
             AlignItems::Normal => el::AlignItems::Normal,
             AlignItems::Stretch => el::AlignItems::Stretch,
-            AlignItems::FlexStart => el::AlignItems::FlexStart,
-            AlignItems::FlexEnd => el::AlignItems::FlexEnd,
-            AlignItems::Start | AlignItems::SelfStart => el::AlignItems::Start,
-            AlignItems::End | AlignItems::SelfEnd => el::AlignItems::End,
-            AlignItems::Center => el::AlignItems::Center,
+            AlignItems::FlexStart | AlignItems::UnsafeFlexStart => el::AlignItems::FlexStart,
+            AlignItems::SafeFlexStart => el::AlignItems::SafeFlexStart,
+            AlignItems::FlexEnd | AlignItems::UnsafeFlexEnd => el::AlignItems::FlexEnd,
+            AlignItems::SafeFlexEnd => el::AlignItems::SafeFlexEnd,
+            AlignItems::Start
+            | AlignItems::SelfStart
+            | AlignItems::UnsafeStart
+            | AlignItems::SafeStart => el::AlignItems::Start,
+            AlignItems::End | AlignItems::SelfEnd | AlignItems::UnsafeEnd => el::AlignItems::End,
+            AlignItems::SafeEnd => el::AlignItems::SafeEnd,
+            AlignItems::Center | AlignItems::UnsafeCenter => el::AlignItems::Center,
+            AlignItems::SafeCenter => el::AlignItems::SafeCenter,
             AlignItems::Baseline => el::AlignItems::Baseline,
         },
         align_self: match s.align_self {
             AlignSelf::Auto => el::AlignSelf::Auto,
             AlignSelf::Stretch => el::AlignSelf::Stretch,
-            AlignSelf::FlexStart => el::AlignSelf::FlexStart,
-            AlignSelf::FlexEnd => el::AlignSelf::FlexEnd,
-            AlignSelf::Start | AlignSelf::SelfStart => el::AlignSelf::Start,
-            AlignSelf::End | AlignSelf::SelfEnd => el::AlignSelf::End,
-            AlignSelf::Center => el::AlignSelf::Center,
+            AlignSelf::FlexStart | AlignSelf::UnsafeFlexStart => el::AlignSelf::FlexStart,
+            AlignSelf::SafeFlexStart => el::AlignSelf::SafeFlexStart,
+            AlignSelf::FlexEnd | AlignSelf::UnsafeFlexEnd => el::AlignSelf::FlexEnd,
+            AlignSelf::SafeFlexEnd => el::AlignSelf::SafeFlexEnd,
+            AlignSelf::Start
+            | AlignSelf::SelfStart
+            | AlignSelf::UnsafeStart
+            | AlignSelf::SafeStart => el::AlignSelf::Start,
+            AlignSelf::End | AlignSelf::SelfEnd | AlignSelf::UnsafeEnd => el::AlignSelf::End,
+            AlignSelf::SafeEnd => el::AlignSelf::SafeEnd,
+            AlignSelf::Center | AlignSelf::UnsafeCenter => el::AlignSelf::Center,
+            AlignSelf::SafeCenter => el::AlignSelf::SafeCenter,
             AlignSelf::Baseline => el::AlignSelf::Baseline,
         },
         justify_content: match s.justify_content {
             JustifyContent::Normal => el::JustifyContent::Normal,
-            JustifyContent::FlexStart => el::JustifyContent::FlexStart,
-            JustifyContent::FlexEnd => el::JustifyContent::FlexEnd,
-            JustifyContent::Start => el::JustifyContent::Start,
-            JustifyContent::End => el::JustifyContent::End,
-            JustifyContent::Center => el::JustifyContent::Center,
+            JustifyContent::FlexStart | JustifyContent::UnsafeFlexStart => {
+                el::JustifyContent::FlexStart
+            }
+            JustifyContent::SafeFlexStart => el::JustifyContent::SafeFlexStart,
+            JustifyContent::FlexEnd | JustifyContent::UnsafeFlexEnd => el::JustifyContent::FlexEnd,
+            JustifyContent::SafeFlexEnd => el::JustifyContent::SafeFlexEnd,
+            JustifyContent::Start | JustifyContent::UnsafeStart | JustifyContent::SafeStart => {
+                el::JustifyContent::Start
+            }
+            JustifyContent::End | JustifyContent::UnsafeEnd => el::JustifyContent::End,
+            JustifyContent::SafeEnd => el::JustifyContent::SafeEnd,
+            JustifyContent::Center | JustifyContent::UnsafeCenter => el::JustifyContent::Center,
+            JustifyContent::SafeCenter => el::JustifyContent::SafeCenter,
             JustifyContent::SpaceBetween => el::JustifyContent::SpaceBetween,
             JustifyContent::SpaceAround => el::JustifyContent::SpaceAround,
             JustifyContent::SpaceEvenly => el::JustifyContent::SpaceEvenly,
@@ -370,6 +401,17 @@ fn lower_style(node: &StyleNodeRef<'_>, env: &Env, calc: &mut el::CalcTable) -> 
         leaf_sizing,
         ..Default::default()
     };
+    if matches!(
+        s.align_self,
+        AlignSelf::UnsafeStart
+            | AlignSelf::UnsafeCenter
+            | AlignSelf::UnsafeEnd
+            | AlignSelf::UnsafeFlexStart
+            | AlignSelf::UnsafeFlexEnd
+    ) {
+        // Between two insets a positioned box is safe unless this says otherwise.
+        out.grid_item.align_self = el::GridAlignment::Unsafe(out.align_self);
+    }
     if node.node_type == NodeType::Text
         && s.writing_mode == exact_kernel_style::WritingMode::VerticalRl
     {

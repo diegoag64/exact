@@ -102,3 +102,37 @@ fn an_android_check_reads_the_tv_banner() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_car_service_names_a_class_a_category_and_a_level() {
+    let dir = std::env::temp_dir().join(format!("contract-car-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let check = |name: &str, category: &str, level: &str| {
+        let text = format!(
+            r#"{{"app":{{"id":"test.car","name":"Car"}},"host":{{"android":{{"carAppService":{{"name":"{name}","category":"{category}","minCarApiLevel":{level}}}}}}}}}"#
+        );
+        fs::write(dir.join("app.json"), text).unwrap();
+        Manifest::read(&dir)
+    };
+    let class = "com.example.charge.ChargeCarService";
+    for category in ["POI", "NAVIGATION", "WEATHER", "IOT", "MEDIA"] {
+        check(class, category, "8").unwrap();
+    }
+    for category in ["CHARGING", "PARKING"] {
+        let error = check(class, category, "1").unwrap_err();
+        assert!(error.contains("Write POI"), "{error}");
+    }
+    for (name, category, level) in [
+        ("ChargeCarService", "POI", "1"),
+        (class, "poi", "1"),
+        (class, "POI", "0"),
+        (class, "POI", "9"),
+        (class, "POI", "\"1\""),
+    ] {
+        assert!(
+            check(name, category, level).is_err(),
+            "{name} {category} {level}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

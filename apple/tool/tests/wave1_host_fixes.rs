@@ -14,6 +14,9 @@ use std::process::Command;
 
 use own_simulator::{acquire_simulator, SimulatorLease};
 
+#[path = "../src/build/activation.rs"]
+mod activation;
+
 fn repo_root() -> PathBuf {
     let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
     tool.ancestors().nth(2).unwrap().to_owned()
@@ -59,7 +62,11 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
         let harness_path = dir.join("Harness.swift");
         let bin_path = dir.join(name);
         fs::write(&style_path, src).unwrap();
-        fs::write(&harness_path, STYLE_HARNESS_SWIFT).unwrap();
+        let mut harness = STYLE_HARNESS_SWIFT.to_owned();
+        activation::emit(&mut harness, "extension SceneControl", false);
+        activation::emit(&mut harness, "extension TextControl", false);
+        harness.push_str(include_str!("../../clip/TextClip.swift"));
+        fs::write(&harness_path, harness).unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -70,6 +77,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
                 &triple,
                 "-swift-version",
                 "5",
+                repo_root()
+                    .join("apple/clip/InsetClip.swift")
+                    .to_str()
+                    .unwrap(),
                 style_path.to_str().unwrap(),
                 harness_path.to_str().unwrap(),
                 "-o",
@@ -524,7 +535,8 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
     let triple = sim_target();
     let applier_src = fs::read_to_string(repo_root().join("apple/swift/Applier.swift")).unwrap();
     let anim_helpers = applier_helpers::extract_applier_animation_helpers(&applier_src);
-    let dialogs_src = fs::read_to_string(repo_root().join("apple/swift/Dialogs.swift")).unwrap();
+    let dialogs_src = fs::read_to_string(repo_root().join("apple/swift/Dialogs.swift")).unwrap()
+        + &fs::read_to_string(repo_root().join("apple/swift/DialogPresentation.swift")).unwrap();
     let update_src = fs::read_to_string(repo_root().join("apple/swift/AlertUpdate.swift")).unwrap();
 
     let style = include_str!("../../swift/Style.swift");
@@ -762,7 +774,7 @@ extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   func refreshImages() {}
   func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
-  func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+  func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
   func detachAllGestureBridges() {}
   func disposeSplitHost() {}
@@ -870,6 +882,7 @@ fn session_view_dispose_clears_held_state_and_refuses_leak_seed() {
                 "REPORTS",
                 applier_path.to_str().unwrap(),
                 swift.join("Dialogs.swift").to_str().unwrap(),
+                swift.join("DialogPresentation.swift").to_str().unwrap(),
                 repo_root()
                     .join("apple/swift/AlertUpdate.swift")
                     .to_str()
@@ -1043,7 +1056,7 @@ struct TabBarAccentMain {
 "##;
 
 fn tab_bar_source() -> String {
-    ["TabBarHost", "TabBarLayout"]
+    ["TabBarHost", "TabBarLayout", "TabAccessory"]
         .map(|file| {
             fs::read_to_string(repo_root().join(format!("apple/tabs/{file}.swift"))).unwrap()
         })
@@ -1159,8 +1172,8 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "forces-stack-layout",
-        "if page.frame != frame { page.frame = frame }",
-        "if page.frame != frame { page.frame = frame }\n    page.layoutIfNeeded()",
+        "    guard page.frame != frame else { return }",
+        "    defer { page.layoutIfNeeded() }\n    guard page.frame != frame else { return }",
         "resize: forced child layout",
     ),
     (
@@ -1277,11 +1290,25 @@ fn pan_reports_incremental_window_points_and_one_release() {
         .replace("final class LayoutPan:", "class LayoutPan:");
     let axis = include_str!("../../transform/AxisLayoutPan.swift");
     let selection = include_str!("../../transform/PanSelection.swift");
-    check_gesture_probe(
-        &format!("@MainActor {gate}\n{layout}\n{axis}\n{selection}"),
-        include_str!("gestures/Pan.swift"),
+    let ink = include_str!("../../../apps/apple-gestures/ink/modules/ink/ios/InkSurface.swift");
+    let modules = include_str!("../../../modules/apple-runtime/ExactAppModules.swift");
+    let providers = include_str!("../../native-views/NativeProviders.swift");
+    let mount = include_str!("../../native-views/NativeMount.swift");
+    let (container, _) = include_str!("../../native-views/NativeViewHost.swift")
+        .split_once("extension SessionView {")
+        .unwrap();
+    let owner = include_str!("../../transform/TouchOwner.swift");
+    let scroll = include_str!("../../swift/GestureScroll.swift");
+    let probe = include_str!("gestures/Pan.swift");
+    let source = format!("{scroll}\n{modules}\n{providers}\n{mount}\n{container}\n{ink}\n@MainActor {gate}\n{layout}\n{axis}\n{selection}\n{probe}");
+    let sim = acquire_simulator();
+    run_simulator_sources(
+        sim.as_ref(),
+        &[&source, owner],
         "incremental pan passed",
+        true,
     );
+    run_simulator_sources(sim.as_ref(), &[&source], "wrong ink decision", false);
 }
 
 #[test]
@@ -1376,6 +1403,15 @@ fn check_simulator_probe(source: &str, success: &str) {
 }
 
 fn check_simulator_sources(sources: &[&str], success: &str) {
+    run_simulator_sources(acquire_simulator().as_ref(), sources, success, true);
+}
+
+fn run_simulator_sources(
+    sim: Option<&SimulatorLease>,
+    sources: &[&str],
+    expected: &str,
+    passes: bool,
+) {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("probe");
     let files = sources.iter().enumerate().map(|(index, source)| {
@@ -1402,17 +1438,17 @@ fn check_simulator_sources(sources: &[&str], success: &str) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let Some(sim) = acquire_simulator() else {
+    let Some(sim) = sim else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
     };
-    let result = run_on_sim(&sim, &bin);
+    let result = run_on_sim(sim, &bin);
     assert!(
-        result.status.success(),
+        result.status.success() == passes,
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains(success));
+    assert!(String::from_utf8_lossy(&result.stdout).contains(expected));
 }
 
 #[path = "audio/playback.rs"]
@@ -1423,6 +1459,7 @@ fn swipe_actions_follow_the_current_row() {
     let presenter = concat!(
         include_str!("../../list-placement/SwipeRow.swift"),
         include_str!("../../accessibility/ElementActions.swift"),
+        include_str!("../../scroll/DragScroll.swift"),
         include_str!("../../swift/SwipeActions.swift"),
         include_str!("SwipeReuse.swift"),
     );

@@ -703,35 +703,23 @@ fn gather_out(@builtin(global_invocation_id) id: vec3u) {
     );
 }
 
-#[test]
-fn metal_compute_pass_emits_timestamp_queries_when_granted() {
-    let supported = MetalDevice::supported_capabilities().expect("supported caps");
-    if !supported.has(Capability::TimestampQueries) {
-        return;
-    }
+fn increment_frame(order: &[u32]) -> Frame {
     let wgsl = "
 @group(0) @binding(0) var<storage, read_write> data: array<u32>;
 @compute @workgroup_size(4, 1, 1)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    data[id.x] = id.x + 1u;
+    data[id.x] += id.x + 1u;
 }";
     let mut fb = FrameBuilder::new();
     let src = fb.push_bytes(wgsl.as_bytes());
     let entry = fb.push_bytes(b"main");
-    let buf = Handle::new(0, 1);
+
     let sh = Handle::new(0, 1);
     let bgl = Handle::new(0, 1);
-    let bg = Handle::new(0, 1);
+
     let pl = Handle::new(0, 1);
     let cp = Handle::new(0, 1);
     fb.commands.extend([
-        Command::CreateBuffer(
-            buf,
-            BufferDesc {
-                size: 16,
-                usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
-            },
-        ),
         Command::CreateShaderModule(sh, src, Capabilities(0)),
         Command::CreateBindGroupLayout(
             bgl,
@@ -739,14 +727,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 binding: 0,
                 visibility: Stages::Compute,
                 kind: BindingKind::StorageReadWrite,
-            }],
-        ),
-        Command::CreateBindGroup(
-            bg,
-            bgl,
-            vec![Binding {
-                binding: 0,
-                resource: BindingResource::Buffer(buf, 0, 16),
             }],
         ),
         Command::CreatePipelineLayout(pl, vec![bgl]),
@@ -758,18 +738,147 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 entry,
             },
         ),
-        Command::BeginComputePass(ComputePassDesc {
-            reads: vec![],
-            writes: vec![],
-            pass: 77,
-        }),
-        Command::SetComputePipeline(cp),
-        Command::SetComputeBindGroup(0, bg),
-        Command::DispatchWorkgroups(1, 1, 1),
-        Command::EndComputePass,
     ]);
+    for i in 0..=1 {
+        let buf = Handle::new(i, 1);
+        fb.commands.extend([
+            Command::CreateBuffer(
+                buf,
+                BufferDesc {
+                    size: 16,
+                    usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+                },
+            ),
+            Command::CreateBindGroup(
+                Handle::new(i, 1),
+                bgl,
+                vec![Binding {
+                    binding: 0,
+                    resource: BindingResource::Buffer(buf, 0, 16),
+                }],
+            ),
+        ]);
+    }
+    for (i, &index) in order.iter().enumerate() {
+        fb.commands.extend([
+            Command::BeginComputePass(ComputePassDesc {
+                reads: vec![],
+                writes: vec![],
+                pass: 77 + i as u32,
+            }),
+            Command::SetComputePipeline(cp),
+            Command::SetComputeBindGroup(0, Handle::new(index, 1)),
+            Command::DispatchWorkgroups(1, 1, 1),
+            Command::EndComputePass,
+        ]);
+    }
+    fb.commands.push(Command::ReadBuffer {
+        buffer: Handle::new(0, 1),
+        offset: 0,
+        size: 16,
+        into: 42,
+    });
+    fb.build()
+}
+
+#[test]
+fn unrelated_upload_overlaps_but_overwriting_a_compute_result_joins() {
+    let mut frame = increment_frame(&[0, 1, 0]);
+    let offset = frame.bytes.len() as u32;
+    frame.bytes.extend_from_slice(&[0; 16]);
+    let mut uploads = 0;
+    for i in (0..frame.commands.len()).rev() {
+        if let Command::BeginComputePass(p) = &frame.commands[i]
+            && p.pass != 77
+        {
+            let index = u32::from(p.pass == 78);
+            frame.commands.insert(
+                i,
+                Command::WriteBuffer {
+                    buffer: Handle::new(index, 1),
+                    offset: 0,
+                    bytes: ByteRange { offset, length: 16 },
+                },
+            );
+            uploads += 1;
+        }
+    }
+    assert_eq!(uploads, 2);
     let rec = rewrite_frames(
-        &[fb.build()],
+        &[frame],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+    metal.set_async_compute(Some(|_| true));
+    metal.measure_gpu_elapsed(true);
+    metal.register_shaders(rec.metal_variants).unwrap();
+    let replies = replay_all(&mut metal, &rec.frames);
+    let expected: Vec<u8> = [1u32, 2, 3, 4]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(buffer_readbacks(&replies), [(42, expected)]);
+    assert_eq!(
+        metal
+            .submission_metrics(SubmissionId(1))
+            .unwrap()
+            .auxiliary_passes,
+        2
+    );
+}
+
+#[test]
+fn independent_passes_share_a_side_submission_and_join_before_reuse() {
+    let rec = rewrite_frames(
+        &[increment_frame(&[0, 1, 0, 1])],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    for (passes, expected_passes) in [(&[][..], 0), (&[78], 1), (&[77, 78, 79, 80], 3)] {
+        let enabled = expected_passes > 0;
+        let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+        // Clearing the observer must leave independent metrics collection intact.
+        metal.set_completion_observer(|_, _| panic!("cleared observer ran"));
+        metal.clear_completion_observer();
+        metal.set_async_compute_passes(passes);
+        metal.register_shaders(rec.metal_variants.clone()).unwrap();
+        metal.measure_gpu_elapsed(true);
+        let replies = replay_all(&mut metal, &rec.frames);
+        let stats = metal.submission_metrics(SubmissionId(1)).unwrap();
+        assert!(stats.gpu_elapsed_ns > 0);
+        assert_eq!(stats.command_buffers, 1 + u32::from(enabled));
+        assert_eq!(stats.auxiliary_passes, expected_passes);
+        assert!(metal.submission_metrics(SubmissionId(2)).is_none());
+        #[cfg(debug_assertions)]
+        if !enabled {
+            // One serial compute encoder and one readback blit.
+            assert_eq!(metal.counters().encoders_opened, 2);
+        }
+        let expected: Vec<u8> = [2u32, 4, 6, 8]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(buffer_readbacks(&replies), [(42, expected)]);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            metal.counters().command_buffers_committed,
+            1 + u64::from(enabled)
+        );
+    }
+}
+
+#[test]
+fn metal_compute_pass_emits_timestamp_queries_when_granted() {
+    let supported = MetalDevice::supported_capabilities().expect("supported caps");
+    if !supported.has(Capability::TimestampQueries) {
+        return;
+    }
+    let frame = increment_frame(&[0, 0]);
+    let rec = rewrite_frames(
+        &[frame],
         exact_gpu_metal::target(),
         MetalMathMode::DefaultFast,
     )
@@ -777,6 +886,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let mut metal = MetalDevice::new(Capabilities::TIMESTAMP_QUERIES).unwrap();
     metal.register_shaders(rec.metal_variants).unwrap();
     let replies = replay_all(&mut metal, &rec.frames);
+    assert!(replies.iter().any(|r| matches!(
+        r.body,
+        ReplyBody::PassTime {
+            pass: 78,
+            nanos: Some(_)
+        }
+    )));
     let pass_time = replies
         .iter()
         .find_map(|r| match r.body {
@@ -956,4 +1072,359 @@ fn ok_main(@builtin(global_invocation_id) id: vec3u) {
             .any(|r| matches!(&r.body, ReplyBody::Refused(refusal) if refusal.reason.contains("alignment"))),
         "expected ReadBuffer alignment refusal, got {replies:?}"
     );
+}
+
+fn compute_frame(wgsl: &str) -> Frame {
+    let mut fb = FrameBuilder::new();
+    let src = fb.push_bytes(wgsl.as_bytes());
+    let entry = fb.push_bytes(b"main");
+    let buf = Handle::new(0, 1);
+    let sh = Handle::new(0, 1);
+    let bgl = Handle::new(0, 1);
+    let bg = Handle::new(0, 1);
+    let pl = Handle::new(0, 1);
+    let cp = Handle::new(0, 1);
+    fb.commands.extend([
+        Command::CreateBuffer(
+            buf,
+            BufferDesc {
+                size: 16,
+                usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+            },
+        ),
+        Command::CreateShaderModule(sh, src, Capabilities(0)),
+        Command::CreateBindGroupLayout(
+            bgl,
+            vec![BindingLayout {
+                binding: 0,
+                visibility: Stages::Compute,
+                kind: BindingKind::StorageReadWrite,
+            }],
+        ),
+        Command::CreateBindGroup(
+            bg,
+            bgl,
+            vec![Binding {
+                binding: 0,
+                resource: BindingResource::Buffer(buf, 0, 16),
+            }],
+        ),
+        Command::CreatePipelineLayout(pl, vec![bgl]),
+        Command::CreateComputePipeline(
+            cp,
+            ComputePipelineDesc {
+                layout: pl,
+                shader: sh,
+                entry,
+            },
+        ),
+        Command::BeginComputePass(ComputePassDesc {
+            reads: vec![],
+            writes: vec![],
+            pass: 77,
+        }),
+        Command::SetComputePipeline(cp),
+        Command::SetComputeBindGroup(0, bg),
+        Command::DispatchWorkgroups(1, 1, 1),
+        Command::EndComputePass,
+    ]);
+    fb.build()
+}
+
+#[test]
+fn native_specializations_share_the_library_and_produce_distinct_results() {
+    use exact_gpu_bake::{Specialization, SpecializedShader};
+    use exact_gpu_manifest::{ConstantValue, PipelineConstants};
+    let src = "@id(7) override bias:u32=1; override extra:u32=1;
+        @group(0) @binding(0) var<storage, read_write> data: array<u32>;
+        @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) id:vec3u){
+            data[id.x]=id.x+bias+extra+1u;
+        }";
+    let shader = SpecializedShader::new(src, &[], Specialization::Native).unwrap();
+    let variant = shader
+        .bake_metal(&[], exact_gpu_metal::target(), MetalMathMode::Safe)
+        .unwrap();
+    for (pairs, expected) in [(&[][..], 3u32), (&[(7, ConstantValue::U32(9))][..], 11u32)] {
+        let mut device = MetalDevice::new(Capabilities::default()).unwrap();
+        let constants = PipelineConstants::new(pairs).unwrap();
+        let key = constants.key(variant.key);
+        device
+            .register_specialized(vec![variant.clone()], constants)
+            .unwrap();
+        let mut frame = compute_frame(src);
+        for command in &mut frame.commands {
+            if let Command::CreateShaderModule(handle, _, caps) = command {
+                *command = Command::CreateBakedShaderModule(*handle, key, *caps);
+            }
+        }
+        frame.commands.push(Command::ReadBuffer {
+            buffer: Handle::new(0, 1),
+            offset: 0,
+            size: 16,
+            into: 1,
+        });
+        let replies = replay_all(&mut device, &[frame]);
+        assert_eq!(
+            buffer_readbacks(&replies)[0].1,
+            (expected..expected + 4)
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn volume_mip_upload_and_layered_storage_round_trip() {
+    let mut f = FrameBuilder::new();
+    let shader = f.push_bytes(
+        br"
+@group(0) @binding(0) var src: texture_3d<f32>;
+@group(0) @binding(1) var volume: texture_storage_3d<rgba8unorm,write>;
+@group(0) @binding(2) var layers: texture_storage_2d_array<rgba16float,write>;
+@compute @workgroup_size(1)
+fn fill(@builtin(global_invocation_id) p: vec3u) {
+    let c = textureLoad(src, vec3i(p), 0);
+    textureStore(volume, p, c);
+    textureStore(layers, p.xy, 1u-p.z, c);
+}
+@group(0) @binding(0) var v: texture_3d<f32>;
+@group(0) @binding(1) var a: texture_2d_array<f32>;
+@group(0) @binding(2) var<storage,read_write> result: array<u32>;
+@compute @workgroup_size(1)
+fn gather(@builtin(global_invocation_id) p: vec3u) {
+    result[p.z*2u] = u32(textureLoad(v,vec3i(p),0).x);
+    result[p.z*2u+1u] = u32(textureLoad(a,vec2i(p.xy),i32(p.z),0).x);
+}",
+    );
+    let white = f.push_bytes(&[255; 4]);
+    let h = |i| Handle::<Texture>::new(i, 1);
+    let view = |i| Handle::<TextureView>::new(i, 1);
+    let out = Handle::new(0, 1);
+    let module = Handle::new(0, 1);
+    f.commands
+        .push(Command::CreateShaderModule(module, shader, Capabilities(0)));
+    f.commands.push(Command::CreateBuffer(
+        out,
+        BufferDesc {
+            size: 16,
+            usage: BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+        },
+    ));
+    for i in 0..3 {
+        let desc = TextureDesc {
+            size: Size {
+                width: 1,
+                height: 1,
+            },
+            layers: if i == 0 { 4 } else { 2 },
+            samples: SampleCount::One,
+            format: if i == 2 {
+                Format::Rgba16Float
+            } else {
+                Format::Rgba8Unorm
+            },
+            usage: TextureUsage::TEXTURE_BINDING
+                | match i {
+                    0 => TextureUsage::COPY_DST | TextureUsage::VOLUME,
+                    1 => TextureUsage::STORAGE_BINDING | TextureUsage::VOLUME,
+                    _ => TextureUsage::STORAGE_BINDING,
+                },
+        };
+        let mip = u32::from(i == 0);
+        f.commands
+            .push(Command::CreateMipTexture(h(i), desc, mip + 1));
+        f.commands.push(Command::CreateTextureViewMip {
+            handle: view(i),
+            texture: h(i),
+            base_mip: mip,
+            mip_count: 1,
+        });
+    }
+    f.commands.push(Command::WriteTextureMip(
+        h(0),
+        Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        },
+        white,
+        4,
+        1,
+        1,
+    ));
+    use BindingKind as K;
+    use BindingResource::{Buffer as Buf, Texture as Tex};
+    for (i, name, kinds, resources, reads, writes) in [
+        (
+            0,
+            "fill",
+            [
+                K::Texture3dUnfilterable,
+                K::StorageTexture3dWriteRgba8Unorm,
+                K::StorageTextureArrayWriteRgba16Float,
+            ],
+            [Tex(view(0)), Tex(view(1)), Tex(view(2))],
+            vec![view(0)],
+            vec![view(1), view(2)],
+        ),
+        (
+            1,
+            "gather",
+            [
+                K::Texture3dUnfilterable,
+                K::TextureArray,
+                K::StorageReadWrite,
+            ],
+            [Tex(view(1)), Tex(view(2)), Buf(out, 0, 16)],
+            vec![view(1), view(2)],
+            vec![],
+        ),
+    ] {
+        let entry = f.push_bytes(name.as_bytes());
+        let layout = Handle::new(i, 1);
+        let group = Handle::new(i, 1);
+        let pipeline = Handle::new(i, 1);
+        let bindings = Handle::new(i, 1);
+        f.commands.extend([
+            Command::CreateBindGroupLayout(
+                bindings,
+                kinds
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, kind)| BindingLayout {
+                        binding: j as u32,
+                        kind,
+                        visibility: Stages::Compute,
+                    })
+                    .collect(),
+            ),
+            Command::CreateBindGroup(
+                group,
+                bindings,
+                resources
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, resource)| Binding {
+                        binding: j as u32,
+                        resource,
+                    })
+                    .collect(),
+            ),
+            Command::CreatePipelineLayout(layout, vec![bindings]),
+            Command::CreateComputePipeline(
+                pipeline,
+                ComputePipelineDesc {
+                    layout,
+                    shader: module,
+                    entry,
+                },
+            ),
+            Command::BeginComputePass(ComputePassDesc {
+                reads,
+                writes,
+                pass: i,
+            }),
+            Command::SetComputePipeline(pipeline),
+            Command::SetComputeBindGroup(0, group),
+            Command::DispatchWorkgroups(1, 1, 2),
+            Command::EndComputePass,
+        ]);
+    }
+    f.commands.push(Command::ReadBuffer {
+        buffer: out,
+        offset: 0,
+        size: 16,
+        into: 7,
+    });
+    let (metal, wgpu) = run_metal_and_wgpu(&[f.build()], Capabilities::default());
+    let expected: Vec<_> = [0u32, 1, 1, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(buffer_readbacks(&metal), [(7, expected)]);
+    assert_eq!(buffer_readbacks(&metal), buffer_readbacks(&wgpu));
+}
+
+#[test]
+fn precompiled_half_pipelines_are_scoped_to_the_registration() {
+    use exact_gpu_bake::{Specialization, SpecializedShader};
+    use exact_gpu_manifest::{ConstantValue, PipelineConstants};
+    let src = "enable f16; @id(7) override gain:f16=0.5h;
+        var<workgroup> scratch:array<u32,4>;
+        @group(0) @binding(0) var<storage,read_write> data:array<u32>;
+        @compute @workgroup_size(4) fn main(@builtin(local_invocation_index) i:u32){
+            scratch[i]=u32(gain*4.0h);
+            workgroupBarrier();
+            for(var j=0u;j<2u;j++){scratch[i]+=1u;}
+            data[i]=scratch[i]+i;
+        }";
+    let variant = SpecializedShader::new(src, &[], Specialization::Native)
+        .unwrap()
+        .bake_metal(&[], exact_gpu_metal::target(), MetalMathMode::Safe)
+        .unwrap();
+    let mut device = MetalDevice::new(Capabilities::default()).unwrap();
+    let constants = PipelineConstants::new(&[(7, ConstantValue::F16(0x4000))]).unwrap();
+    let key = constants.key(variant.key);
+    device.register_shaders(vec![variant.clone()]).unwrap();
+    device
+        .register_specialized(vec![variant.clone()], constants.clone())
+        .unwrap();
+    assert!(device.precompile_compute(key, "unknown").is_err());
+    assert!(device.precompile_compute(variant.key, "main").unwrap());
+    assert!(device.precompile_compute(key, "main").unwrap());
+    assert!(!device.precompile_compute(key, "main").unwrap());
+    let mut frame = compute_frame(src);
+    for cmd in &mut frame.commands {
+        if let Command::CreateShaderModule(h, _, caps) = cmd {
+            *cmd = Command::CreateBakedShaderModule(*h, key, *caps);
+        }
+    }
+    let Command::CreateComputePipeline(_, desc) = &frame.commands[5] else {
+        unreachable!()
+    };
+    frame.commands.insert(
+        6,
+        Command::CreateComputePipeline(Handle::new(1, 1), desc.clone()),
+    );
+    frame.commands.push(Command::ReadBuffer {
+        buffer: Handle::new(0, 1),
+        offset: 0,
+        size: 16,
+        into: 1,
+    });
+    let replies = replay_all(&mut device, &[frame]);
+    assert_eq!(
+        buffer_readbacks(&replies)[0].1,
+        (10u32..14).flat_map(u32::to_le_bytes).collect::<Vec<_>>()
+    );
+    assert!(!device.precompile_compute(key, "main").unwrap());
+    #[cfg(debug_assertions)]
+    assert_eq!(device.counters().pipelines_created, 2);
+    device
+        .register_specialized(vec![variant], constants)
+        .unwrap();
+    assert!(device.precompile_compute(key, "main").unwrap());
+}
+
+#[test]
+fn primary_batch_stops_at_the_first_dependent_pass() {
+    let rec = rewrite_frames(
+        &[increment_frame(&[0, 1, 1, 0])],
+        exact_gpu_metal::target(),
+        MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    let mut metal = MetalDevice::new(Capabilities::default()).unwrap();
+    metal.set_async_compute_passes(&[77]);
+    metal.register_shaders(rec.metal_variants).unwrap();
+    let replies = replay_all(&mut metal, &rec.frames);
+    let expected = [2u32, 4, 6, 8]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(buffer_readbacks(&replies), [(42, expected)]);
+    // Auxiliary pass, two independent passes together, dependent pass, readback.
+    #[cfg(debug_assertions)]
+    assert_eq!(metal.counters().encoders_opened, 4);
 }

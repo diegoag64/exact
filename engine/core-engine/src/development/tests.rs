@@ -954,3 +954,19 @@ component Second:
         "a hidden element is still found"
     );
 }
+
+#[test]
+fn a_fault_of_the_engine_says_that_it_is_not_the_apps() {
+    use exact_core_plan::{ActionError, ReadSite, Trap};
+    let dir = tempfile::tempdir().unwrap();
+    let compiled = compile(
+        &dir,
+        "source one() -> string:\n  url \"https://notes.example/one\"\ncomponent App:\n  resource note = one()\n  view:\n    text note\n",
+    );
+    let trap = Trap::Malformed { pc: 0 }.at(ReadSite::Resource(0));
+    let refusal = crate::refusal::ActionRefusal::new(None, ActionError::Trap(trap), false);
+    assert_eq!(
+        refusal.message(compiled.plan()),
+        "resource `note` refused because Malformed { pc: 0 }. This is a fault in Exact, not in the app: report it"
+    );
+}

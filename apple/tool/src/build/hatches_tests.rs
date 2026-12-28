@@ -355,6 +355,7 @@ let exactModule: ExactModule.Type = DualLegacyModule.self
             r.join("apple/keyboard/KeyboardHost.swift"),
             r.join("apple/tabs/TabBarHost.swift"),
             r.join("apple/tabs/TabBarLayout.swift"),
+            r.join("apple/tabs/TabAccessory.swift"),
         ];
         sources.applier_sources(&hooks, false);
         if colour_scopes {
@@ -366,6 +367,7 @@ let exactModule: ExactModule.Type = DualLegacyModule.self
             sources.push(access_swift);
             sources.push(r.join("apple/accessibility/Accessibility.swift"));
             sources.push(r.join("apple/swift/Dialogs.swift"));
+            sources.push(r.join("apple/swift/DialogPresentation.swift"));
             sources.push(r.join("apple/swift/AlertUpdate.swift"));
             sources.push(r.join("apple/accessibility/TestIdentifiers.swift"));
             super::super::captured_inputs::emit_field_entries(

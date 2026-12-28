@@ -10,6 +10,7 @@ pub(crate) fn cold_doors(
     media: &crate::media::Early,
     unread: &[u32],
     pressed: &str,
+    visit: &str,
     recorder: &str,
     active: bool,
     module: bool,
@@ -120,8 +121,7 @@ pub(crate) fn cold_doors(
             script.push_if(!cold.reader, "r.oninput=choiceInput;");
         }
         // A visit that the history restores can show another route than the document.
-        let restored =
-            "(globalThis.navigation?navigation.currentEntry?.getState():history.state)?.router";
+        let restored = large_presses::RESTORED;
         if cold.picks.is_some() {
             // The listeners hear an event after the door of a script that waits for it, which
             // delivers that event itself. A field that is no such control only takes its turn, and
@@ -194,6 +194,7 @@ pub(crate) fn cold_doors(
                 "n.dataset.k??n.dataset.x",
                 "n.dataset.k",
             );
+            script.push_str(visit);
             let batch = cold.picks.is_some();
             script.push_if(batch, &large_presses::seal(cold));
             // The browser sends the click on a label on to its control, even an inert one.
@@ -208,6 +209,10 @@ pub(crate) fn cold_doors(
                     .replace(
                         "/*control.point*/",
                         &crate::active::events::hold_point(cold.press_point),
+                    )
+                    .replace(
+                        "/*control.focused*/",
+                        pick(cold.focuses, "e.focused=document.activeElement;"),
                     )
                     .replace("/*control.pressed*/", pressed)
                     .replace(

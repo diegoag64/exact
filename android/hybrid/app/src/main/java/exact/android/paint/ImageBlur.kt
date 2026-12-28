@@ -15,7 +15,7 @@ private const val BLUR_STEPS = 16f
 private const val BLUR_BITS = 13
 private const val BASE_DPI = 160f
 
-open class ImageBlurHost : BorderHost() {
+open class ImageBlurHost : ImageFadeHost() {
     private class Shown(val url: String, val fit: Int, val image: WeakReference<Bitmap>)
 
     /** The radius of CSS `blur()` in dp, which is a standard deviation. */
@@ -46,7 +46,7 @@ open class ImageBlurHost : BorderHost() {
     /** Another blur decodes the image again. Until it is [ready], draw what the node showed last. */
     internal fun shownImage(node: SceneNode, ready: Bitmap?): Bitmap? {
         val last = shown[node]
-        val image = last?.image?.get()
+        val image = last?.image?.get()?.takeIf { !it.isRecycled }
         if (ready == null) return image.takeIf { last?.url == node.imageUrl && last?.fit == node.objectFit }
         if (image !== ready) shown[node] = Shown(node.imageUrl, node.objectFit, WeakReference(ready))
         return ready

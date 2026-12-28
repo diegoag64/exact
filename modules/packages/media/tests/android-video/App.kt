@@ -25,7 +25,8 @@ class Activity : Context() {
 
     fun registerActivityLifecycleCallbacks(watcher: Application.ActivityLifecycleCallbacks) { watchers.add(watcher) }
     fun unregisterActivityLifecycleCallbacks(watcher: Application.ActivityLifecycleCallbacks) { watchers.remove(watcher) }
-    fun requestPermissions(names: Array<String>, code: Int): Unit = error("The test answers for the host")
+    var request: (String) -> Unit = { error("The test answers for the host") }
+    fun requestPermissions(names: Array<String>, code: Int) = request(names.single())
     fun startActivityForResult(intent: Intent, code: Int): Unit = error("Unexpected activity")
     fun finishActivity(code: Int): Unit = error("Unexpected activity")
 }

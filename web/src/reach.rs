@@ -94,6 +94,21 @@ pub(crate) fn admit(plan: &Plan, site: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The edges of a page where a list can run from left to right.
+pub(crate) fn across(runtime: &str) -> String {
+    [
+        (
+            "n.getBoundingClientRect().top+n.clientTop",
+            "(strip?n.getBoundingClientRect().left+n.clientLeft:n.getBoundingClientRect().top+n.clientTop)",
+        ),
+        ("pending=false;", "pending=false;const strip=windowLists.get(n)?.across;"),
+        ("b.top", "b[strip?'left':'top']"),
+        ("b.bottom", "b[strip?'right':'bottom']"),
+    ]
+    .into_iter()
+    .fold(runtime.to_owned(), |source, (from, to)| source.replace(from, to))
+}
+
 pub(crate) fn runtime(
     window_rows: bool,
     contained: bool,

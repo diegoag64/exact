@@ -83,11 +83,15 @@ impl Placement {
         self.inside
     }
 
+    pub(super) fn ask_section(&mut self) {
+        self.moves.set(true);
+        self.inside = true;
+    }
+
     /// The rows at the reader's line moved inside their section.
     pub(super) fn move_section(&mut self, by: f64) {
         if by.abs() > 1. / 64. {
-            self.moves.set(true);
-            self.inside = true;
+            self.ask_section();
         }
         let section = self.section.as_ref();
         for (key, top, _) in self.shown.iter_mut().flat_map(|rows| Rc::make_mut(rows)) {
@@ -290,24 +294,36 @@ impl List {
 
     /// Subscribe separately from the keys. A policy-only change must not walk
     /// the membership, and an append must capture its anchor under the new policy.
-    pub(super) fn read_follow(&mut self, p: &Plan, scope: &mut dyn Scope) -> Result<(), Trap> {
-        let Some(reader) = &self.options.follow_reader else {
+    pub(super) fn read_policy(&mut self, p: &Plan, scope: &mut dyn Scope) -> Result<(), Trap> {
+        let Some(reader) = &self.options.policy else {
             return Ok(());
         };
         let earlier = scope.reads().map(core::mem::take);
-        let value = window_inputs(&self.site.context, scope, &|_| {}, |scope| {
-            exact_core_eval::run(&reader.body, p, scope)
+        let mut follow = self.options.follow_end;
+        let mut next = reader.clone();
+        window_inputs(&self.site.context, scope, &|_| {}, |scope| {
+            if let Some(body) = &reader.follow {
+                follow = exact_core_eval::run(body, p, scope)?
+                    .as_bool()
+                    .ok_or(Trap::Malformed { pc: 0 })?;
+            }
+            #[cfg(exact_list_pins)]
+            if let Some(pins) = &reader.pins {
+                let value = exact_core_eval::run(&pins.body, p, scope)?;
+                let keys = crate::lists::ListPins::requested(&value)?;
+                if keys != *pins.keys {
+                    Rc::make_mut(&mut next).pins.as_mut().unwrap().keys = Rc::new(keys);
+                }
+            }
+            Ok::<(), Trap>(())
         })?;
-        let follow = value.as_bool().ok_or(Trap::Malformed { pc: 0 })?;
         if let (Some(earlier), Some(cells)) = (earlier, scope.reads()) {
             let reads = core::mem::replace(cells, earlier);
             if reads != reader.reads {
-                self.options.follow_reader = Some(Rc::new(crate::lists::FollowReader {
-                    body: reader.body.clone(),
-                    reads,
-                }));
+                Rc::make_mut(&mut next).reads = reads;
             }
         }
+        self.options.policy = Some(next);
         if follow != self.options.follow_end {
             self.options.follow_end = follow;
             if const { PLACES } {
@@ -349,11 +365,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     pub(super) fn list_top(&self, id: SlotId) -> Option<f32> {
         let row = self.reader().get(id)?;
-        crate::lists::scroll_offset(&row.properties, exact_schema::PropId::ScrollTop)
+        let top = if self.lists_across(id) {
+            exact_schema::PropId::ScrollLeft
+        } else {
+            exact_schema::PropId::ScrollTop
+        };
+        crate::lists::scroll_offset(&row.properties, top)
     }
 
     fn placement_height(&self, id: SlotId) -> Option<f64> {
-        let port = self.core.scroll_port(id)?;
+        let port = self.list_port(id)?;
         (port.width > 0. && port.height > 0.).then_some(f64::from(port.height))
     }
 

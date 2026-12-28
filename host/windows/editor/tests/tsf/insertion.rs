@@ -11,6 +11,8 @@ fn seeded_service_insertion_queries_agree_with_writes() -> Result<()> {
         (&[13], Some("\n"), true),
         (&[13, 10], Some("\n"), true),
         (&[0xd83e, 0xdd8a], Some("🦊"), false),
+        (&[0xd83e, 0xdd8a, 97], Some("🦊"), true),
+        (&[97, 0xd83e, 0xdd8a, 98], Some("a"), false),
         (&[], Some(""), false),
     ] {
         let mut doc = field().with_limit(3);
@@ -75,4 +77,54 @@ fn seeded_service_insertion_queries_agree_with_writes() -> Result<()> {
         assert_eq!(store.value()?, format!("a{}", replacement.unwrap_or("Z")));
     }
     Ok(())
+}
+
+#[test]
+fn a_reused_store_reports_prediction_changes_to_the_keyboard() -> Result<()> {
+    use Call::*;
+    let store = Store::multiline(HWND::default(), field());
+    store.select_span(2..2)?;
+    let text = store.to_interface::<ITextStoreACP>();
+    let sink = listen(&text)?;
+    let prediction = TS_SD_TKBPREDICTIONENABLE;
+    let read = TS_LF_SYNC | TS_LF_READ.0;
+    store.with_appends(|| {
+        store.insert("x")?;
+        store.set_writing_suggestions(true)
+    })?;
+    assert_eq!(
+        sink.calls.take(),
+        [
+            Change(2, 2, 3),
+            Selection,
+            Status(prediction),
+            Grant(read, 3)
+        ]
+    );
+    sink.disable_predictions.set(Some(store.clone()));
+    unsafe { text.RequestLock(TS_LF_READ.0)?.ok()? };
+    assert_eq!(
+        sink.calls.take(),
+        [Grant(TS_LF_READ.0, 3), Status(prediction), Grant(read, 3)]
+    );
+    // Reporting the append lets the sink change its mind during a read.
+    sink.reply.set(Reply::Read);
+    sink.disable_predictions.set(Some(store.clone()));
+    store.with_appends(|| {
+        store.insert("y")?;
+        store.set_writing_suggestions(true)
+    })?;
+    assert_eq!(
+        sink.calls.take(),
+        [Change(3, 3, 4), Grant(read, 4), Selection]
+    );
+    assert_eq!(unsafe { text.GetStatus()? }.dwDynamicFlags & prediction, 0);
+    for enabled in [false, true] {
+        store.set_writing_suggestions(enabled)?;
+        let status = unsafe { text.GetStatus()? };
+        assert_eq!(status.dwDynamicFlags & prediction != 0, enabled);
+        assert_eq!(status.dwStaticFlags & TS_SS_TKBPREDICTIONENABLE, 0);
+    }
+    assert_eq!(sink.calls.take(), [Status(prediction), Grant(read, 4)]);
+    unsafe { text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>()) }
 }

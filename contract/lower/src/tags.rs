@@ -502,6 +502,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // HTML's `cancel` when its picker is dismissed.
         "accept" => Prop(Accept),
         "multiple" => Prop(Multiple),
+        "webkitdirectory" => Prop(Webkitdirectory),
         // @ref LLP 1069.001 D1 — a range's and a date's bounds, HTML's.
         "min" => Prop(Min),
         "max" => Prop(Max),
@@ -522,6 +523,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "blur" => Handler("blur"),
         "focusin" => Handler("focusin"),
         "accessibilityfocuschange" => Handler("accessibilityfocuschange"),
+        "-exact-detent-change" => Handler("-exact-detent-change"),
         "truncationchange" => Handler("truncationchange"),
         "focusout" => Handler("focusout"),
         "keydown" => Handler("key"),
@@ -650,6 +652,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "testId" => Prop(TestId),
         "navigationKey" => Prop(NavigationKey),
         "navigationBack" => Prop(NavigationBack),
+        "navigationBackDisplay" => Prop(NavigationBackDisplay),
         "navigationHistory" => Prop(NavigationHistory),
         "navigationPresentation" => Prop(NavigationPresentation),
         "navigationDetent" => Prop(NavigationDetent),
@@ -657,8 +660,11 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "navigationDetentRequest" => Prop(NavigationDetentRequest),
         "navigationSelectedDetent" => Prop(NavigationSelectedDetent),
         "navigationGrabber" => Prop(NavigationGrabber),
+        "navigationFullSizeContent" => Prop(NavigationFullSizeContent),
         // @ref LLP 1125 D11 — the Screen Wake Lock API's one type, on any element.
         "wakelock" => Prop(Wakelock),
+        "screencapture" => Prop(Screencapture),
+        "screenbrightness" => Prop(Screenbrightness),
         // @ref LLP 1133.029 D1 — the Screen Orientation API's lock types, on any element.
         "orientationlock" => Prop(Orientationlock),
         // @ref LLP 1115.000 D5.2 — a route's say over the platform's bar:
@@ -707,6 +713,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "aria-atomic" => Prop(AccessibilityAtomic),
         "autofocus" => Prop(Autofocus),
         "-exact-accessibility-default-focus" => Prop(AccessibilityDefaultFocus),
+        "-exact-accessibility-action" => Prop(AccessibilityAction),
         "-exact-input-labels" => Prop(AccessibilityInputLabels),
         "-exact-accessibility-activation-point" => Prop(AccessibilityActivationPoint),
         "-exact-accessibility-value" => Prop(AccessibilityValue),
@@ -715,11 +722,13 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "aria-actions" => Prop(AccessibilityActions),
         "aria-details" => Prop(AccessibilityDetails),
         "speak-as" => Prop(AccessibilitySpeakAs),
+        "-exact-accepts-first-click" => Prop(AcceptsFirstClick),
         "app-region" => Prop(AppRegion),
         "-exact-menu" => Prop(MenuPlacement),
         "-exact-menu-remove" => Prop(MenuRemove),
         "-exact-menu-keys" => Prop(MenuKeys),
         "-exact-return-presses" => Prop(ReturnPresses),
+        "-exact-bar-axis" => Prop(BarAxis),
         "-exact-button-role" => Prop(ButtonRole),
         "-exact-severity" => Prop(Severity),
         "aria-keyshortcuts" => Prop(AccessibilityKeyShortcuts),
@@ -734,6 +743,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // HTML's attribute is `inputmode`; the kernel's prop keeps the DOM
         // property's spelling, as the schema does for every prop.
         "inputmode" => Prop(InputMode),
+        "-exact-keyboard-context" => Prop(KeyboardContext),
         "-exact-keyboard-accessory" => Prop(KeyboardAccessory),
         "enterkeyhint" => Prop(EnterKeyHint),
         "autocomplete" => Prop(Autocomplete),
@@ -752,6 +762,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // `env(safe-area-inset-*)` lengths carry the insets.
         "viewport-fit" => Prop(ViewportFit),
         "tab-bar-minimize" => Prop(TabBarMinimize),
+        "tabPlacement" => Prop(TabPlacement),
         // The status bar's text over this node's screen, from state (LLP 1105).
         "-exact-defer-system-gestures" => Prop(DeferredGestureEdges),
         "status-bar-style" => Prop(StatusBarStyle),
@@ -778,6 +789,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // transcript), CSS Scroll Snap 2's container-level `scroll-start`.
         "scroll-start" => Prop(ScrollStart),
         "-exact-max-zoom" => Prop(MaxZoom),
+        "fadeDuration" => Prop(FadeDuration),
         // @ref LLP 1145 D4 — how far ahead a virtualized list's edges fire.
         "reach-margin" => Prop(ReachMargin),
         // @ref LLP 1010 §6.11 — the rows a virtualized list keeps mounted.
@@ -1039,6 +1051,7 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         "tabIndex" => "tabindex",
         "hint" | "accessibilityHint" => "aria-description",
         "headingLevel" => "aria-level",
+        "accessibilityAction" => "-exact-accessibility-action",
         "accessibilityActions" | "accessibilityCustomActions" => "aria-actions",
         "accessibilityCustomContent" => "aria-details",
         "speechSpellsOutCharacters" | "speechAlwaysIncludesPunctuation" => "speak-as",
@@ -1077,6 +1090,8 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         "keepScreenOn" | "keep-screen-on" | "idleTimerDisabled" | "keepAwake" | "wakeLock" => {
             "wakelock"
         }
+        "FLAG_SECURE" | "flagSecure" | "screenCapture" | "screen-capture" => "screencapture",
+        "screenBrightness" | "screen-brightness" => "screenbrightness",
         // The web's call, Android's activity attribute, UIKit's (LLP 1133.029 D1).
         "screenOrientation"
         | "screen-orientation"
@@ -1109,6 +1124,7 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         }
         "-exact-press-color" | "press-color" => ":active color",
         "content-transition" => "-exact-content-transition",
+        "max-text-size" | "maximumContentSizeCategory" => "-exact-max-text-size",
         "scroll-edge-effect" => "-exact-scroll-edge-effect",
         "hover-effect" => "-exact-hover-effect",
         "smart-invert" => "-exact-smart-invert",
@@ -1119,131 +1135,10 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-/// Where a `scroll` opens: at the end of the one axis it scrolls along, `x`.
-fn validate_scroll_start(
-    expanded: &[contract_syntax::Attr],
-    start: &contract_syntax::Attr,
-) -> Result<(), super::LowerError> {
-    use contract_syntax::Expr;
-    if !matches!(&start.value, Expr::Str(s, _) if matches!(s.as_str(), "start" | "end")) {
-        return super::err(
-            "lower-attr-value",
-            "`scroll-start` is `start` (the default) or `end` (the scroll opens at its trailing edge)",
-            start.span,
-        );
-    }
-    if !super::overflow::Overflow::of(expanded, "scroll").clipped_horizontal() {
-        return super::err(
-            "lower-scroll-start",
-            "`scroll-start` on a `scroll` needs one that scrolls sideways only: write `overflow-x=\"scroll\" overflow-y=\"hidden\"`. A vertical transcript is a `list virtualized=true` (`contract vocab chat-thread`)",
-            start.span,
-        );
-    }
-    if let Some(offset) = expanded
-        .iter()
-        .find(|a| matches!(a.name.as_str(), "scrollLeft" | "scrollTop"))
-    {
-        return super::err(
-            "lower-scroll-start",
-            format!(
-                "`{}` and `scroll-start` both say where this scroll opens; keep one",
-                offset.name
-            ),
-            offset.span,
-        );
-    }
-    Ok(())
-}
 
-// A list's row-size estimate is the virtualized list's host policy (LLP 1010
-// §6.5); the fixed-height windowed list it once also named is deleted (LLP
-// 1070 stage 1), so a hint without `virtualized=true` says how to migrate.
-pub(crate) fn validate_list(
-    tag: &str,
-    expanded: &[contract_syntax::Attr],
-    span: contract_syntax::Span,
-) -> Result<(), super::LowerError> {
-    use contract_syntax::Expr;
-    let virtualized = tag == "list"
-        && expanded
-            .iter()
-            .any(|a| a.name == "virtualized" && matches!(a.value, Expr::Bool(true, _)));
-    // A virtualized list's first window, and where it opens (its value is
-    // checked with the list's, `collection.rs`).
-    for name in ["initial-item-count", "scroll-start"] {
-        if let Some(a) = expanded.iter().find(|a| a.name == name && !virtualized) {
-            if name == "scroll-start" && tag == "scroll" {
-                validate_scroll_start(expanded, a)?;
-                continue;
-            }
-            let why =
-                format!("`{name}` is a virtualized list's; it goes on `list virtualized=true` (a chat's transcript: `contract vocab chat-thread`)");
-            return super::err("lower-list-virtualized", why, a.span);
-        }
-    }
-    if let Some(count) = expanded.iter().find(|a| a.name == "initial-item-count") {
-        if !matches!(count.value, Expr::Number(n, _) if n.fract() == 0.0 && (1.0..=64.0).contains(&n))
-        {
-            return super::err(
-                "lower-list-height",
-                "`initial-item-count` is one literal whole number of rows, 1 to 64",
-                count.span,
-            );
-        }
-    }
-    if let Some(fixed) = expanded.iter().find(|a| a.name == "item-height") {
-        return super::err(
-            "lower-list-height",
-            "`item-height` was the deleted windowed list's; write `virtualized=true estimated-item-height=N`, which measures every row",
-            fixed.span,
-        );
-    }
-    let Some(estimate) = expanded.iter().find(|a| {
-        matches!(
-            a.name.as_str(),
-            "estimated-item-height" | "estimated-item-width"
-        )
-    }) else {
-        return Ok(());
-    };
-    if tag != "list" {
-        return super::err(
-            "lower-list-height",
-            "row height hints belong on `list`",
-            span,
-        );
-    }
-    if !expanded
-        .iter()
-        .any(|a| a.name == "virtualized" && matches!(a.value, Expr::Bool(true, _)))
-    {
-        return super::err(
-            "lower-list-virtualized",
-            format!("`{}` is a virtualized list's estimate; add `virtualized=true` (the windowed list without it is deleted)", estimate.name),
-            estimate.span,
-        );
-    }
-    // A computed estimate is read again as it changes (LLP 1070); a literal one is positive.
-    let positive = match (
-        super::values::numeric_literal(&estimate.value),
-        &estimate.value,
-    ) {
-        (Some(n), _) => n.is_finite() && n > 0.0,
-        (None, Expr::Str(..) | Expr::Bool(..)) => false,
-        _ => true,
-    };
-    if !positive {
-        return super::err(
-            "lower-list-height",
-            format!(
-                "virtualized lists accept one positive `{}`, a literal or a computed number",
-                estimate.name
-            ),
-            estimate.span,
-        );
-    }
-    Ok(())
-}
+mod lists;
+pub(crate) use lists::validate_list;
+
 /// The attributes `head` takes, and only `head` (LLP 1048.003 D1).
 pub const HEAD_FIELDS: &[&str] = &[
     "title",

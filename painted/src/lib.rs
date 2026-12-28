@@ -265,8 +265,11 @@ impl Accum<'_> {
     /// Whether the page draws nothing for the node and what is in it.
     fn omits(&mut self, s: &Snapshot, node: u32) -> bool {
         if self.part.apart.contains(&node) {
-            let faded = self.faded(s, node);
-            self.display.push(Drawing::apart(node, faded));
+            // The view of that part fades it by its own opacity.
+            let around = self.part.around(s, node).next();
+            let faded = around.and_then(|around| self.faded(s, around));
+            let within = clipper(s, self.part, node);
+            self.display.push(Drawing::apart(node, within, faded));
             return true;
         }
         let list = if layer(s, node) && self.part.top != Some(node) {
@@ -299,7 +302,7 @@ impl Accum<'_> {
         let glyphs = self.glyphs(s, node);
         let picture = picture(s, node).map(Figure::Picture);
         let figure = picture.or_else(|| vector(s, node, kind).map(Figure::Vector));
-        let unread = unread(s, node, kind, figure.is_some());
+        let unread = unread(s, self.part, node, kind, figure.is_some());
         let faded = self.faded(s, node);
         self.display.push(Drawing {
             node,
@@ -331,7 +334,7 @@ impl Accum<'_> {
 impl Drawing {
     /// Stands in the list where the view of another part is, over what is before it and under what
     /// is after it.
-    fn apart(node: u32, faded: Option<Arc<Faded>>) -> Self {
+    fn apart(node: u32, within: Option<u32>, faded: Option<Arc<Faded>>) -> Self {
         Self {
             node,
             rectangle: (0., 0., 0., 0.),
@@ -347,7 +350,7 @@ impl Drawing {
             drawn_by_role: None,
             unread: Some(APART),
             clip: Clip::Unclipped,
-            within: None,
+            within,
             faded,
         }
     }
@@ -361,14 +364,14 @@ pub const VIEWS: [&str; 4] = ["a canvas", "a native view", "a web view", "a vide
 /// content.
 pub const SHADOW: &str = "a shadow";
 
-fn unread(s: &Snapshot, node: u32, kind: Kind, held: bool) -> Option<&'static str> {
+fn unread(s: &Snapshot, part: Part, node: u32, kind: Kind, held: bool) -> Option<&'static str> {
     match kind {
         Kind::Svg | Kind::SvgPart if !held => Some("a vector"),
         Kind::Canvas => Some(VIEWS[0]),
         Kind::NativeView => Some(VIEWS[1]),
         Kind::WebView => Some(VIEWS[2]),
         Kind::Video => Some(VIEWS[3]),
-        _ => effect(s, node),
+        _ => effect(s, part, node),
     }
 }
 
@@ -392,19 +395,27 @@ fn hidden(s: &Snapshot, node: u32) -> bool {
 
 /// Only a scene for a native host carries these.
 #[cfg(exact_native)]
-fn effect(s: &Snapshot, node: u32) -> Option<&'static str> {
+fn effect(s: &Snapshot, part: Part, node: u32) -> Option<&'static str> {
     use exact_scene::*;
+    // The view that shows a part moves it.
+    let own = part.top == Some(node);
     [
         (
             s.row::<BoxShadow>(node).is_some() && shadows(s, node).is_none(),
             SHADOW,
         ),
         (s.row::<ForegroundBlur>(node).is_some(), "a blur"),
-        (s.row::<KeyframeAnim>(node).is_some(), "an animation"),
+        (
+            !own && s.row::<KeyframeAnim>(node).is_some(),
+            "an animation",
+        ),
         (layered(s, node), "a radial gradient or one over another"),
-        (s.row::<MarkdownRuns>(node).is_some(), "Markdown"),
+        (
+            s.row::<ParagraphLinks>(node).is_some(),
+            "a link in Markdown",
+        ),
         (s.row::<Material>(node).is_some(), "a material"),
-        (s.row::<Transform>(node).is_some(), "a transform"),
+        (!own && s.row::<Transform>(node).is_some(), "a transform"),
     ]
     .into_iter()
     .find_map(|(shown, what)| shown.then_some(what))
@@ -456,7 +467,7 @@ fn decor(_: &Snapshot, _: u32) -> Option<Decor> {
 #[cfg(all(exact_native, exact_background_layers))]
 fn layered(s: &Snapshot, node: u32) -> bool {
     s.row::<exact_scene::LinearGradient>(node)
-        .is_some_and(|(row, _)| row.radial != 0 || row.above_count != 0)
+        .is_some_and(|(row, _)| (row.radial | row.conic | row.repeating | row.above_count) != 0)
 }
 
 #[cfg(all(exact_native, not(exact_background_layers)))]
@@ -473,6 +484,10 @@ fn translucent(s: &Snapshot, part: Part, node: u32) -> Option<(u32, f32)> {
     }
     let mut around = std::iter::once(node).chain(part.around(s, node));
     around.find_map(|node| {
+        // The view that shows a part fades it.
+        if part.top == Some(node) {
+            return None;
+        }
         let (row, _) = s.row::<Effect>(node)?;
         (row.opacity < 1.).then_some((node, row.opacity))
     })
@@ -484,7 +499,7 @@ fn translucent(_: &Snapshot, _: Part, _: u32) -> Option<(u32, f32)> {
 }
 
 #[cfg(not(exact_native))]
-fn effect(_: &Snapshot, _: u32) -> Option<&'static str> {
+fn effect(_: &Snapshot, _: Part, _: u32) -> Option<&'static str> {
     None
 }
 

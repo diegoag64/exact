@@ -17,9 +17,12 @@ pub(super) struct Span {
 pub(super) struct Parts {
     pub spans: Vec<Span>,
     pub spaces: Vec<Piece>,
+    /// By the index of a run. A label draws them, so they need no parts of its own.
+    pub line_inks: Vec<(usize, [Option<u32>; 2])>,
 }
 
 impl Parts {
+    /// Whether the text needs no more than a label.
     pub fn is_empty(&self) -> bool {
         self.spans.is_empty() && self.spaces.is_empty()
     }

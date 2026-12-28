@@ -195,37 +195,38 @@ func keyboardPayload(
 }
 
 private func keyboardNames(_ hid: Int) -> (String?, String) {
+  let name: String
   switch hid {
-  case 0x04...0x1d:
-    return (nil, "Key" + String(UnicodeScalar(65 + hid - 0x04)!))
-  case 0x1e...0x27:
-    return (nil, "Digit\((hid - 0x1d) % 10)")
-  case 0x28...0x2b:
-    let name = ["Enter", "Escape", "Backspace", "Tab"][hid - 0x28]
-    return (name, name)
+  case 0x04...0x1d: return (nil, "Key" + String(UnicodeScalar(65 + hid - 0x04)!))
+  case 0x1e...0x27: return (nil, "Digit\((hid - 0x1d) % 10)")
+  case 0x28...0x2b: name = ["Enter", "Escape", "Backspace", "Tab"][hid - 0x28]
   case 0x2c: return (" ", "Space")
   case 0x2d...0x38:
-    return (
-      nil,
-      [
-        "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "IntlHash",
-        "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash",
-      ][hid - 0x2d]
-    )
-  case 0x39: return ("CapsLock", "CapsLock")
-  case 0x3a...0x45:
-    let name = "F\(hid - 0x39)"
-    return (name, name)
+    let code = [
+      "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "IntlHash",
+      "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash",
+    ][hid - 0x2d]
+    return (nil, code)
+  case 0x39: name = "CapsLock"
+  case 0x3a...0x45: name = "F\(hid - 0x39)"
   case 0x49...0x52:
-    let name = [
-      "Insert", "Home", "PageUp", "Delete", "End", "PageDown",
-      "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp",
-    ][hid - 0x49]
-    return (name, name)
+    name =
+      [
+        "Insert", "Home", "PageUp", "Delete", "End", "PageDown",
+        "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp",
+      ][hid - 0x49]
+  case 0x53: return ("Clear", "NumLock")
+  case 0x54...0x57:
+    return (nil, ["NumpadDivide", "NumpadMultiply", "NumpadSubtract", "NumpadAdd"][hid - 0x54])
   case 0x58: return ("Enter", "NumpadEnter")
+  case 0x59...0x62: return (nil, "Numpad\((hid - 0x58) % 10)")
+  case 0x63: return (nil, "NumpadDecimal")
+  case 0x67: return (nil, "NumpadEqual")
+  case 0x85: return (nil, "NumpadComma")
   case 0xe0...0xe7:
-    let name = ["Control", "Shift", "Alt", "Meta"][hid % 4]
+    name = ["Control", "Shift", "Alt", "Meta"][hid % 4]
     return (name, name + (hid < 0xe4 ? "Left" : "Right"))
   default: return (nil, "")
   }
+  return (name, name)
 }

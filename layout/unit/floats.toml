@@ -97,6 +97,7 @@ reason = "Computed style holds authored pixels, binary fractions, flex factors, 
 "is_nonneg_finite_px" = "local 1, call 1"
 "is_percentage_in" = "comparison 1, constant 1, field 1"
 "is_zero_px" = "local 1, call 1"
+"may_get_height_from" = "comparison 1, constant 1, field 1"
 "pixels" = "named 1, local 1"
 "reads_basis" = "comparison 1, constant 1, field 1"
 "resolve" = "local 2, call 4, field 2"
@@ -143,7 +144,7 @@ class = "host"
 reason = "An answer passes on the ratio of a host's measurement, and a font-relative block's ems times its font size are truncated once."
 "answer" = "call 1, field 1"
 "answer_complex" = "local 3, call 30, field 1"
-"measure_image" = "local 2, call 5, field 1"
+"measure_image" = "local 1, call 4, field 1"
 "read_em_block" = "named 2, local 1, arithmetic 1, call 5, field 1"
 
 ["layout/api/src/leaf/metrics.rs"]
@@ -160,13 +161,14 @@ reason = "A host's measurement states its ratio as a float. A ratio equal to the
 
 ["layout/api/src/natural.rs"]
 class = "distribution"
-reason = "The flex factors are tested against zero and one, and an authored percentage against 100%, to find an item that keeps its size or fills its column. A margin in percent is tested for its sign."
+reason = "The flex factors are tested against zero and one, and an authored percentage against 100%, to find an item that keeps its size or fills its column. A margin in percent is tested for its sign. A grid whose rows are given a height keeps its layout only if no row's flex factor is under 1, so the factors are compared with 1; no share is computed from a float."
 "fills_column" = "comparison 1, constant 1, field 1"
 "has_negative_margin" = "local 1, comparison 1, constant 1"
 "is_full_height" = "constant 1"
 "keeps_item_full" = "comparison 1, constant 1, field 1"
 "natural_height_column_item" = "comparison 2, constant 2, field 2"
 "percentages_shorten_items" = "local 1, comparison 1, constant 1"
+"row_track_independent" = "local 1, comparison 1, constant 1"
 "squeezes" = "comparison 1, constant 1, field 1"
 "stretches_a_ratio" = "comparison 1, constant 1, field 1"
 
@@ -235,13 +237,14 @@ reason = "Each operand of a share is formed as the pinned browser forms it (LLP 
 
 ["layout/grid/src/tracks.rs"]
 class = "distribution"
-reason = "An fr factor becomes a fixed-point weight at admission. The definite search sums factors in track order at binary32 precision. Both expansions carry the residue of a share that reaches its base, and preserve the incoming residue below the base (LLP 1186 §1.2). An exact tie of a base and a share is decided by the binary32 products."
+reason = "An fr factor becomes a fixed-point weight at admission. The definite search sums factors in track order at binary32 precision. Both expansions carry the residue of a share that reaches its base, and preserve the incoming residue below the base (LLP 1186 §1.2). A grid divides its height again if a residue is left. An exact tie of a base and a share is decided by the binary32 products."
 "FrRemainder" = "stored 1"
 "add_fr_weight" = "named 2, arithmetic 1, cast 3"
 "breadth" = "named 2, local 2, arithmetic 2, comparison 1, cast 2, call 4, constant 5"
 "default" = "call 1"
 "exceeds_fr_share" = "named 4, arithmetic 2, comparison 1, cast 4"
 "expand" = "named 7, local 2, arithmetic 7, cast 7, constant 1, field 2"
+"is_spent" = "comparison 1, constant 1, field 1"
 
 ["layout/grid/src/table.rs"]
 class = "style"
@@ -342,6 +345,7 @@ reason = "Independent children have a zero grow factor and zero margins, both re
 class = "distribution"
 reason = "The flex factors are tested against zero to decide which items a container sizes by; no share is computed from a float."
 "accumulate" = "comparison 2, constant 2, field 2"
+"bounded_item_widths" = "comparison 2, constant 2, field 2"
 "simple_flex_intrinsic" = "comparison 3, constant 3, field 3"
 
 ["layout/flex/src/item.rs"]
@@ -362,14 +366,9 @@ reason = "The inline flex fast path reads flex factors from computed style, wide
 
 ["layout/flex/src/simple_inline/line.rs"]
 class = "distribution"
-reason = "The lines of the inline flex fast path test grow and shrink factors against zero and one, and pass each item's factor and running sum to PhaseShares. Whether the share of an item measured up to its maximum is under a unit decides the path, never a size."
-"flex_line" = "comparison 3, call 1, constant 3, field 3"
+reason = "The lines of the inline flex fast path test grow and shrink factors against zero and one, set the factor of an item that is over its basis of zero to zero, and pass each item's factor and running sum to PhaseShares. Whether the share of an item measured up to its maximum is under a unit decides the path, never a size."
+"flex_line" = "comparison 3, call 1, constant 4, field 4"
 "grow_line" = "named 1, local 1, arithmetic 1, comparison 5, cast 1, call 5, constant 4, field 7"
-
-["layout/flex/src/simple_inline/images.rs"]
-class = "host"
-reason = "Whether the host's measurement of an image states a ratio. The ratio is not read here."
-"open_sizes_are_simple" = "call 1, field 1"
 
 ["layout/flex/src/simple_inline/support.rs"]
 class = "distribution"
@@ -377,7 +376,7 @@ reason = "Inline flex support stores item flex factors from computed style, test
 "EMPTY" = "constant 3"
 "SimpleItem" = "stored 3"
 "SimpleLine" = "stored 1"
-"child_is_simple" = "comparison 5, constant 5, field 5"
+"child_is_simple" = "comparison 4, constant 4, field 4"
 "default" = "call 1"
 "leaf_layout_space" = "comparison 1, constant 1, field 1"
 "nested_child_unsolvable" = "comparison 1, constant 1, field 1"
@@ -414,7 +413,8 @@ reason = "An edited grid of automatic height keeps its other rows only if no row
 
 ["layout/grid/src/simple_inline/support.rs"]
 class = "distribution"
-reason = "Exact intrinsic inline sizing tests a flex child's grow and shrink factors against zero to check whether it participates as an inflexible item."
+reason = "A square tile is told by its ratio of 1 / 1 and its width of 100%."
+"is_square_tile" = "call 1, constant 3"
 
 ["layout/flex/src/layout/cold.rs"]
 class = "distribution"

@@ -148,7 +148,7 @@ fn seeded_an_image_shows_the_file_that_a_module_saved() {
             _ => seen.insert((image.clone(), painted(image))),
         };
         assert_eq!(seen.1, color, "{name}");
-        let outcomes = cache.outcomes(host.snapshot(), &rows, &HashMap::new());
+        let outcomes = cache.outcomes(host.snapshot(), &rows, &HashMap::new(), 16.);
         deliver(&mut host.engine, outcomes).unwrap();
         host.settle().unwrap();
         host.frame().unwrap();

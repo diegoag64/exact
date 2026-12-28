@@ -235,10 +235,32 @@ class MacMarkdownArea: SceneTextAreaView {
       var unused = NSRange()
       if formatting != nil, let text = compacted(newValue, selection: &unused) {
         textStorage?.setAttributedString(text)
-      } else {
+      } else if formatting == nil || !replaceChange(newValue) {
         string = newValue
       }
     }
+  }
+
+  /// Text that stays keeps its style until the parser has read the new value. Assigning `string`
+  /// gives all of it the style of its first character, which can be a hidden marker.
+  private func replaceChange(_ value: String) -> Bool {
+    guard let storage = textStorage, let (font, color) = authoredStyle,
+      !string.contains("\u{FFFC}")
+    else { return false }
+    let (old, new) = (Array(string.unicodeScalars), Array(value.unicodeScalars))
+    let head = zip(old, new).prefix { $0 == $1 }.count
+    let tail = zip(old[head...].reversed(), new[head...].reversed()).prefix { $0 == $1 }.count
+    func text(_ part: ArraySlice<Unicode.Scalar>) -> String {
+      String(String.UnicodeScalarView(part))
+    }
+    let start = text(old[..<head]).utf16.count
+    let length = text(old[head..<old.count - tail]).utf16.count
+    storage.replaceCharacters(
+      in: NSRange(location: start, length: length),
+      with: NSAttributedString(
+        string: text(new[head..<new.count - tail]),
+        attributes: [.font: font, .foregroundColor: color]))
+    return true
   }
 
   func expandImages() {

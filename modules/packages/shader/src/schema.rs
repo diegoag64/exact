@@ -15,18 +15,22 @@ pub fn schema() -> ModuleSchema {
     // The interface names views only as tags, and a tag has a hyphen. This name follows `surface=`.
     schema.views[0].name = SURFACE.into();
     let provider = &mut schema.providers[0];
-    provider.default_for_targets = vec![Target::Web];
+    provider.default_for_targets = vec![Target::Web, Target::Android];
     provider.targets = Target::ALL
         .into_iter()
         .map(|target| {
-            let supported = target == Target::Web;
+            let binding = match target {
+                Target::Web => Some("WebGPU"),
+                Target::Android => Some("Vulkan"),
+                _ => None,
+            };
             TargetSupport {
                 target,
-                supported,
+                supported: binding.is_some(),
                 min_os: None,
-                binding: supported.then(|| "WebGPU".into()),
-                refusal_reason: (!supported).then(|| {
-                    "A shader canvas draws on the web only. Show an image or a gradient here."
+                binding: binding.map(Into::into),
+                refusal_reason: binding.is_none().then(|| {
+                    "A shader canvas draws on the web and Android only. Show an image or a gradient here."
                         .into()
                 }),
                 predicates: vec![],

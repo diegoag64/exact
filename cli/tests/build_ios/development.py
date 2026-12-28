@@ -26,6 +26,7 @@ PHONE = "TEST-PHONE"
 ID = "org.example.test"
 DOMAIN = "com.apple.developer.associated-domains"
 SIGN_IN = "com.apple.developer.applesignin"
+PRIVATE_CLOUD = "com.apple.developer.private-cloud-compute"
 HEALTH = "com.apple.developer.healthkit"
 GROUPS = "keychain-access-groups"
 TASK = "get-task-allow"
@@ -372,6 +373,12 @@ component App:
                     with self.assertRaisesRegex(dev.Refusal, key) as refused:
                         dev.grants(profile, required, None, self.now)
                     self.assertIn(capability, refused.exception.fix)
+        required = {**REQUIRED, PRIVATE_CLOUD: True}
+        for allowed in (None, False, 1):
+            with patch.dict(self.profile["Entitlements"], {PRIVATE_CLOUD: allowed}):
+                with self.assertRaisesRegex(dev.Refusal, PRIVATE_CLOUD) as refused:
+                    dev.grants(self.profile, required, None, self.now)
+                self.assertIn("Private Cloud Compute", refused.exception.fix)
         required = {**REQUIRED, dev.MAIL_CLIENT: True}
         for allowed in (True, False, None, "true"):
             entitlements = {**self.profile["Entitlements"], dev.MAIL_CLIENT: allowed}
@@ -450,7 +457,7 @@ component App:
 
         with patch.object(dev, "run", local):
             background = HEALTH + ".background-delivery"
-            capabilities = {HEALTH: True, background: True,
+            capabilities = {HEALTH: True, background: True, PRIVATE_CLOUD: True,
                             "com.apple.developer.kernel.extended-virtual-addressing": True,
                             "com.apple.developer.kernel.increased-memory-limit": True,
                             dev.SERVICES: ["CloudKit"], dev.CONTAINERS: ["iCloud." + ID],

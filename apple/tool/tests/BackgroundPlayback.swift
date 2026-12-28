@@ -345,7 +345,12 @@ extension AudioPlayer {
     move(commands.skipBackwardCommand, 90, 0)
     move(commands.changePlaybackPositionCommand, 30, 30)
     resume()
+    let session = AVAudioSession.sharedInstance()
+    precondition(
+      session.routeSharingPolicy == .longFormAudio, "chapter did not select long-form audio")
     precondition(player.rate == 0 && story.performCommand(commands.playCommand) == .success)
+    precondition(
+      session.routeSharingPolicy == .longFormAudio, "remote Play changed the audio route")
     wait("no playback after the scrub") { self.playback == .playing }
     precondition(player.rate == 1.25)
     move(commands.changePlaybackPositionCommand, 90, 90, rate: 1.25)
@@ -389,7 +394,13 @@ extension AudioPlayer {
     resume()
     guard let player else { fatalError() }
     precondition(player.rate == 0)
+    let session = AVAudioSession.sharedInstance()
+    try! session.setCategory(.playAndRecord, mode: .voiceChat)
     precondition(story.performCommand(commands.playCommand) == .success)
+    precondition(
+      session.category == .playAndRecord && session.mode == .voiceChat,
+      "Remote Play replaced a call's session")
+    try! session.setCategory(.soloAmbient, mode: .default)
     precondition(player.rate == 1.5)
     func set(_ flags: UInt32) {
       configure(source: "clip.mp4", flags: flags, volume: 1, rate: 1.5)
@@ -711,7 +722,7 @@ struct BackgroundPlayback {
     audio.startStory()
     audio.audio.checkPausedSeek()
     audio.stop()
-    AudioPlayer().checkRemoteSeek()
+    audio.audio.checkRemoteSeek()
     let targets = Activations()
     autoreleasepool {
       let view = SceneAudioView()

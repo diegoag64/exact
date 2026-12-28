@@ -81,7 +81,8 @@ impl ColdContext<'_> {
     }
 }
 
-fn has_tracks(s: &BoxStyle) -> [bool; 2] {
+/// Whether `s` is a grid with given columns, and with given rows.
+pub fn has_tracks(s: &BoxStyle) -> [bool; 2] {
     let grid = matches!(s.display, Display::Grid | Display::GridLanes);
     let repeats = &s.grid_container.auto_repeat;
     [

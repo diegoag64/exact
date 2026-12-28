@@ -10,7 +10,7 @@ use exact_core::{
     scene_delta::Field,
     style_ir::{literal::Literal, StylePropId},
 };
-use exact_plan::{BindingsRow, Plan, StackMemberKind, ThemeRow, Value};
+use exact_plan::{BindingsRow, Plan, StackMemberKind, SurfaceArgsId, ThemeRow, Value};
 
 pub(crate) fn entry<'p>(p: &'p Plan, name: &str) -> Option<&'p ThemeRow> {
     p.theme.iter().find(|r| row_name(p, r) == name)
@@ -147,6 +147,66 @@ fn is_hex(s: &str) -> bool {
 /// the name with the plan's theme bound.
 pub fn colour<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     colour_with(p, name, |_| false)
+}
+
+/// The colour that `color(…)` gives a surface, or None for any other argument. A role that the
+/// design gives a colour outside sRGB has that colour in sRGB after it, as in `AccentColor=#0055ccff`.
+pub fn surface_colour(p: &Plan, arg: SurfaceArgsId) -> Option<&str> {
+    if !p.is_surface_color(arg) {
+        return None;
+    }
+    match Scan::scalar(&p.code_at(p.surface_arg(arg).expr))? {
+        crate::code::Value::Str(text) => Some(p.str(text)),
+        _ => None,
+    }
+}
+
+/// What a [`surface_colour`] stands for.
+pub struct SurfaceColour<'p> {
+    /// A token's value, or the colour or role itself.
+    pub value: &'p str,
+    /// The design's colour for the role that `value` names.
+    pub own: Option<&'p str>,
+}
+
+/// None for a token or a role that follows a mode or a dial.
+pub fn surface_colour_value<'p>(p: &'p Plan, text: &'p str) -> Option<SurfaceColour<'p>> {
+    let fixed = |row: &ThemeRow| {
+        let value = p.str(row.value);
+        (row.slices.len == 0 && !value.contains("var(")).then_some(value)
+    };
+    if let Some((value, own)) = text.split_once('=') {
+        let own = Some(own);
+        return Some(SurfaceColour { value, own });
+    }
+    let value = match entry_of(p, text, |k| k == 0) {
+        // The design's colour for a role is a row with the role's name.
+        Some(row) if !p.str(row.role).is_empty() => p.str(row.role),
+        Some(row) => fixed(row)?,
+        None => text,
+    };
+    let bare = |name: &'p str| name.strip_prefix("-exact-").unwrap_or(name);
+    let named = |r: &&ThemeRow| bare(p.str(r.role)).eq_ignore_ascii_case(bare(value));
+    let own = match p.theme.iter().find(named) {
+        Some(row) => Some(fixed(row)?),
+        None => None,
+    };
+    Some(SurfaceColour { value, own })
+}
+
+/// The RGBA of a hex colour, or of the side of a `light-dark(#hex, #hex)` pair.
+pub fn scheme_colour(value: &str, dark: bool) -> Option<u32> {
+    let pair = value
+        .strip_prefix("light-dark(")
+        .and_then(|s| s.strip_suffix(')'));
+    let side = match pair.and_then(|s| s.split_once(',')) {
+        Some((_, night)) if dark => night,
+        Some((day, _)) => day,
+        None => value,
+    };
+    let hex = Some(side.trim()).filter(|s| is_hex(s))?.strip_prefix('#')?;
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    Some(if hex.len() == 6 { rgb << 8 | 0xff } else { rgb })
 }
 
 /// A product can also recognise fixed CSS literals checked by its generator.
@@ -567,5 +627,6 @@ pub(crate) fn skips_table(links: Links, key: &str) -> bool {
                 | "table.sequences"
                 | "table.surfaces"
                 | "table.surface_args"
+                | "table.surface_colors"
         )
 }

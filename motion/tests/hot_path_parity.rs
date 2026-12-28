@@ -209,12 +209,13 @@ fn reorder_validation_counts_escaped_bytes_without_allocating() {
     use exact_motion::gesture::{
         GestureCommitKind, ReorderDropCommit, REORDER_DROP_MAX_PAYLOAD_BYTES,
     };
-    for before_key in [None, Some("next".into())] {
+    for (before_key, copy) in [(None, false), (Some("next".into()), false), (None, true)] {
         let mut drop = ReorderDropCommit {
+            copy,
             item_key: "\"\\\t\n\r\u{08}\u{0c}\u{01}雪".into(),
             before_key,
             from_list_id: "a".into(),
-            to_list_id: "b".into(),
+            to_list_id: if copy { "a" } else { "b" }.into(),
         };
         let bytes = GestureCommitKind::ReorderDrop(Box::new(drop.clone()))
             .format_payload()

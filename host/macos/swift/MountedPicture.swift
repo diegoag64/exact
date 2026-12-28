@@ -2,7 +2,8 @@ import AppKit
 
 extension SessionView {
   func mountedPictureView(_ id: UInt32, in owner: NSWindow) -> NSView? {
-    guard let view = views[id], view.window === owner, !view.isHiddenOrHasHiddenAncestor,
+    guard let view = mountedMacView(self, id), view.window === owner,
+      !view.isHiddenOrHasHiddenAncestor,
       !view.bounds.isEmpty, snapshot?.node(id) != nil
     else { return nil }
     return view

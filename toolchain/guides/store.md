@@ -356,6 +356,10 @@ name as a bare string in `grants`. Put its purpose text under the
 `com.apple.developer.healthkit.background-delivery` to `true`.
 
 If an `ios` input links an app-owned provider that requires
+`device.private-cloud-compute`, `app.json` must grant it. The profile must
+set `com.apple.developer.private-cloud-compute` to `true`.
+
+If an `ios` input links an app-owned provider that requires
 `device.cloudkit`, `app.json` must grant it. The profile must allow
 `CloudKit` in `com.apple.developer.icloud-services`, the app's container in
 `com.apple.developer.icloud-container-identifiers` and `Production` in

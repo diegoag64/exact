@@ -95,10 +95,12 @@ fn small_uploads_recycle_after_the_map_budget_fills() {
             deliver.send(replies.try_recv().unwrap()).unwrap();
         }
         let offset = u64::from(i) * 4;
-        for word in [!i, i] {
-            belt.write(&device.queue, 0, &buffers[&0], offset, &word.to_le_bytes());
-        }
-        belt.flush(&device.raw, &device.queue, &buffers);
+        let words = [!i, i].map(u32::to_le_bytes);
+        let writes = words.iter().map(|word| (0, offset, word.as_slice()));
+        let mut encoder = device.raw.create_command_encoder(&Default::default());
+        belt.record(&device.raw, &mut encoder, &buffers, writes);
+        device.queue.submit([encoder.finish()]);
+        belt.submitted();
     }
     assert_eq!(belt.stats.allocations, 144);
     assert_eq!(belt.stats.allocated_bytes, 8 * 1024 * 1024 + 16 * 8);

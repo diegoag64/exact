@@ -1057,6 +1057,13 @@ impl<'a> Resolver<'a> {
                     self.target(&["state", "mutation"], target, span);
                     self.expr(expr);
                 }
+                Stmt::Command { name, args, .. }
+                    if name == contract_syntax::inline::forget::FORGET =>
+                {
+                    if let [Expr::Ident(state, span)] = args.as_slice() {
+                        self.target(&["state"], state, *span);
+                    }
+                }
                 Stmt::Command { name, args, span } => {
                     if let ("focus" | "blur", [Expr::Str(id, span)]) =
                         (name.as_str(), args.as_slice())

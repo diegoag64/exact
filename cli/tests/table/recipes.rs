@@ -500,7 +500,7 @@ fn the_controls_guide_lists_the_set_roles_that_ios_refuses() {
     let group = r#"row role="listbox" aria-label="Teas""#.to_owned();
     for (role, listed, items) in [
         ("option", false, vec![button("option"), row("option")]),
-        ("treeitem", true, vec![button("treeitem"), row("treeitem")]),
+        ("treeitem", false, vec![button("treeitem"), row("treeitem")]),
         ("listbox", false, vec![group]),
     ] {
         let named = refused.iter().any(|row| row.contains(&format!("`{role}`")));

@@ -394,9 +394,42 @@ impl Loader<'_, '_> {
                 file.library_packages = library.packages;
                 file.design = design;
                 file.package_designs = package_designs;
+                let manifest = self.sources.manifest.as_ref();
+                let preview = if let Some(name) = &self.cx.preview {
+                    let app = manifest.expect("preview admission holds the manifest");
+                    let strings =
+                        crate::strings::load_tables(self.app_root, app, self.cx.policy.as_mut())?;
+                    Some((name, strings))
+                } else {
+                    None
+                };
+                let dial_words = crate::dials::named(&self.sources.texts);
+                let json = manifest.map(|m| &m.json);
+                let target = self.cx.page_target.as_deref();
+                let clipboard_target = target.filter(|_| !self.cx.authored_test);
+                let finish =
+                    |file: &mut File, normalized: Result<(), contract_syntax::SyntaxError>| {
+                        normalized.map_err(|e| vec![e.into()])?;
+                        let escaped = contract_lower::params::escaped(file, &owned);
+                        if !escaped.is_empty() {
+                            return Err(escaped.into_iter().map(CompileError::from).collect());
+                        }
+                        crate::dials::expand(file, &scopes, dial_words)?;
+                        crate::share::name_sends(file, |span| self.shown(span.source_id as usize))?;
+                        crate::placed::name_kinds(file)?;
+                        crate::modules::desugar(file, &scopes, clipboard_target)?;
+                        crate::modules::service_types(file, json)?;
+                        crate::modules::programs(file, json, target)
+                    };
+                if let Some((name, strings)) = preview {
+                    file = crate::previews::select(&file, name, strings, |base| {
+                        let normalized = contract_syntax::normalize_merged(base);
+                        finish(base, normalized)
+                    })
+                    .map_err(|errors| resolve(&self.sources, errors))?;
+                }
                 // A session without a host or a target answers `exactPage().platform` as the web.
                 let hostless = self.cx.hostless.then_some("web");
-                let manifest = self.sources.manifest.as_ref();
                 let started = manifest.map_or_else(Vec::new, |m| m.started_actions());
                 let mut selected = self
                     .cx
@@ -411,30 +444,12 @@ impl Loader<'_, '_> {
                             &started,
                         )
                     });
-                let dial_words = crate::dials::named(&self.sources.texts);
                 // The children of a map become lists, in which an arm can no longer be left out.
                 if let Some(map) = self.sources.map_view() {
                     let lists = |file: &mut File| crate::package_views::map_children(map, file);
                     lists(&mut file).map_err(|e| resolve(&self.sources, vec![e]))?;
                     selected = selected.and_then(|mut file| lists(&mut file).ok().map(|()| file));
                 }
-                let manifest = manifest.map(|m| &m.json);
-                let target = self.cx.page_target.as_deref();
-                let clipboard_target = target.filter(|_| !self.cx.authored_test);
-                let finish =
-                    |file: &mut File, normalized: Result<(), contract_syntax::SyntaxError>| {
-                        normalized.map_err(|e| vec![e.into()])?;
-                        let escaped = contract_lower::params::escaped(file, &owned);
-                        if !escaped.is_empty() {
-                            return Err(escaped.into_iter().map(CompileError::from).collect());
-                        }
-                        crate::dials::expand(file, &scopes, dial_words)?;
-                        crate::share::name_sends(file, |span| self.shown(span.source_id as usize))?;
-                        crate::placed::name_kinds(file)?;
-                        crate::modules::desugar(file, &scopes, clipboard_target)?;
-                        crate::modules::service_types(file, manifest)?;
-                        crate::modules::programs(file, manifest, target)
-                    };
                 if let Some(host) = target {
                     crate::modules::passkey_names(selected.as_ref().unwrap_or(&file), host)
                         .map_err(|errors| resolve(&self.sources, errors))?;
@@ -1269,8 +1284,7 @@ impl Loader<'_, '_> {
                 .collect());
         }
         if let Some(s) = (self.units.iter().skip(1)).find_map(|u| u.file.sources.first()) {
-            let why = format!("`source {}` is declared outside the app's root file: a declared source is `app.contract`'s, as its resources are", s.name);
-            return Err(vec![name_error("contract-source-root", why, s.span)]);
+            return Err(vec![helpers::source_outside_root(&s.name, s.span)]);
         }
         let mut shared = HashSet::new();
         // Leave records for optional map layers out of plans that never name them.

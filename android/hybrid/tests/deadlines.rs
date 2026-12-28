@@ -404,7 +404,7 @@ fn android_deadline_wake_source_contracts_p9_selection_and_line_caps_hold() {
     let native_kt =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/Native.kt")).unwrap();
     let jni_rs = std::fs::read_to_string(root.join("src/jni.rs")).unwrap();
-    let build_sh = ["build.sh", "plan-features.sh"]
+    let build_sh = ["build.sh", "host-sources.sh", "plan-features.sh"]
         .map(|file| std::fs::read_to_string(root.join(file)).unwrap())
         .concat();
 

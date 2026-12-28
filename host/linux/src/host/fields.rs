@@ -14,6 +14,21 @@ impl<
         const SELECT: u32,
     > Host<C, H, DATA, EDITS, ROUTES, SELECT>
 {
+    pub fn composition_start(&mut self, node: u32, text: &str) -> Result<(), String> {
+        if self.enabled(node) && !self.inert(node) {
+            self.engine.terminal_composition_start(node, text)?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    pub fn enter_marked(&mut self, node: u32, text: String) -> Result<(), String> {
+        if self.record_text(node, &text) {
+            self.engine.terminal_marked(node, &text)?;
+        }
+        self.settle()
+    }
+
     /// Every mounted field in reading order.
     pub fn mounted_fields(&self) -> Vec<u32> {
         let mut nodes = self.snapshot.all_reading_order();

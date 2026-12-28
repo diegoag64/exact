@@ -23,7 +23,7 @@ extension SessionView {
   }
 
   private func lineFrame(_ field: any TextInputView, _ range: NSRange) -> CGRect? {
-    let first = field.beginningOfDocument
+    let first = field.textInputStart
     guard let start = field.position(from: first, offset: range.location),
       let end = field.position(from: start, offset: range.length),
       let span = field.textRange(from: start, to: end)

@@ -133,7 +133,9 @@ internal class ExactPredictiveBackRenderer(
             canvas.isHardwareAccelerated &&
             rw <= MAX_EXIT_RENDER_NODE_PX &&
             rh <= MAX_EXIT_RENDER_NODE_PX
-        if (recordExit && pbFrame.outgoingAlpha <= 0f) {
+        // Keyframes can show the page again after it has left the scene, so they need its picture.
+        val needsPicture = PAGE_KEYFRAMES && pbFrame.plays && !exitHasSnapshot
+        if (recordExit && pbFrame.outgoingAlpha <= 0f && !needsPicture) {
             exitFrame = pbFrame
             return
         }
@@ -143,7 +145,11 @@ internal class ExactPredictiveBackRenderer(
             canvas.clipRect(0f, 0f, colClipWPx, hPx.coerceAtLeast(viewHeightPx))
         }
         canvas.translate(pbFrame.outgoingTxPx, pbFrame.outgoingTyPx)
-        canvas.scale(pbFrame.outgoingScale, pbFrame.outgoingScale, pbFrame.pivotXPx, pbFrame.pivotYPx)
+        if (PAGE_KEYFRAMES) {
+            canvas.turnPage(pbFrame)
+        } else {
+            canvas.scale(pbFrame.outgoingScale, pbFrame.outgoingScale, pbFrame.pivotXPx, pbFrame.pivotYPx)
+        }
         val radius = pbFrame.cornerRadiusPx
         clipRect.set(0f, 0f, min(wPx, pbFrame.outgoingWidthPx), min(hPx, pbFrame.outgoingHeightPx))
         if (radius > 0.5f) {
@@ -226,12 +232,12 @@ internal class ExactPredictiveBackRenderer(
     ) {
         if (pb.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT || !exitHasSnapshot) return
         val rn = exitSnapshot ?: return
-        val base = exitFrame ?: return
+        val base = (if (PAGE_KEYFRAMES) pb.currentFrame(exitW, exitH, density)?.takeIf { it.plays } else null) ?: exitFrame ?: return
         if (!canvas.isHardwareAccelerated || !rn.hasDisplayList()) {
             discardExitSnapshot()
             return
         }
-        val eased = ExactPredictiveBack.easeProgress(pb.commitExitProgress)
+        val eased = if (PAGE_KEYFRAMES && base.plays) 0f else ExactPredictiveBack.easeProgress(pb.commitExitProgress)
         val alpha = (1f - eased).coerceIn(0f, 1f) * base.outgoingAlpha
         if (alpha <= 0.005f) return
         val edgeSign = if (pb.swipeEdge == ExactPredictiveBack.EDGE_RIGHT) -1f else 1f
@@ -254,7 +260,11 @@ internal class ExactPredictiveBackRenderer(
             canvas.clipRect(0f, 0f, exitW, exitH)
         }
         canvas.translate(base.outgoingTxPx + extraShift, base.outgoingTyPx)
-        canvas.scale(base.outgoingScale * extraScale, base.outgoingScale * extraScale, base.pivotXPx, base.pivotYPx)
+        if (PAGE_KEYFRAMES && base.plays) {
+            canvas.turnPage(base)
+        } else {
+            canvas.scale(base.outgoingScale * extraScale, base.outgoingScale * extraScale, base.pivotXPx, base.pivotYPx)
+        }
         val radius = base.cornerRadiusPx
         clipRect.set(0f, 0f, exitW, exitH)
         if (radius > 0.5f) {
@@ -281,6 +291,7 @@ internal class ExactPredictiveBackRenderer(
         canvas.clipRect(0f, 0f, picture.width.toFloat(), picture.height.toFloat())
         picture.alpha = frame.outgoingAlpha
         picture.translationX = frame.outgoingTxPx
+        if (PAGE_KEYFRAMES) picture.placePage(frame)
         canvas.drawRenderNode(picture)
         canvas.restoreToCount(save)
     }

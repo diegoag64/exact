@@ -115,7 +115,7 @@ internal fun ExactCanvasView.onPredictiveBackStarted(swipeEdge: Int, touchYPx: F
     if (started) {
         if (outgoingHasRenderConflict(pb)) {
             if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
-            if (POINTER_EVENTS) pointers.takeAway()
+            takeAwayPointers()
             pb.suppressVisualPreviewKeepSwipe()
         } else {
             ensurePbRender()
@@ -185,7 +185,7 @@ internal fun ExactCanvasView.predictiveBackTakes(event: MotionEvent): Boolean {
 
 internal fun ExactCanvasView.onPredictiveBackInvoked(): Long {
     // A Back button has no swipe, and the page may leave with the element that is held.
-    if (POINTER_EVENTS) pointers.takeAway()
+    takeAwayPointers()
     if (!ExactPredictiveBack.ENABLED) return -1L
     pbRender?.stepRunnable?.let { removeCallbacks(it) }
     val pb = ensurePredictiveBack()
@@ -262,7 +262,8 @@ internal fun ExactCanvasView.oldPage(): Pair<Float, Float>? {
 internal fun ExactCanvasView.uncovered(id: Int): Float {
     if (!ExactPredictiveBack.ENABLED) return 1f
     val pb = predictiveBack?.takeIf { it.slidesOver && ExactPredictiveBack.isDescendantOrSelf(scene, id, it.incomingNodeId) }
-    return pb?.let { currentPredictiveBackFrame() }?.incomingAlpha ?: 1f
+    val frame = pb?.let { currentPredictiveBackFrame() } ?: return 1f
+    return if (PAGE_KEYFRAMES) frame.uncovers(scene, id, pb.incomingNodeId, density, ::gestureTransform) else frame.incomingAlpha
 }
 
 /** The box of a page in the canvas, in px. */

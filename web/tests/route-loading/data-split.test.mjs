@@ -31,6 +31,7 @@ import {
   heldInside, ranInside, actedMeanwhile, keptAct, failedView, failedAsStated, adoptedAgain,
   typedKept, savedInOrder, stayedCleared, stayedReplaced, stayedBack, landedOnce, readsWhileOpening, wentAway,
 } from './data-split-acts.mjs';
+import {listedBesideGuardTests} from './listed-beside-guard.mjs';
 import {listedRouteTests} from './listed-route.mjs';
 import {refusesToListen, withPublicationHost} from './publication-host.mjs';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
@@ -247,7 +248,7 @@ component Other(id: string):
 }, 300000);
 afterAll(() => { if (work) rmSync(work, {force: true, recursive: true}); });
 
-for (const tests of [listedRouteTests, clientShellTests])
+for (const tests of [listedRouteTests, listedBesideGuardTests, clientShellTests])
   tests(engines, () => work, (name, app) => publish(name, relative(root, app)));
 
 // Two pages share one activation, and more pages split by view.
@@ -764,6 +765,24 @@ for (const engine of Object.keys(engines)) {
         assert.deepEqual(errors, []);
       } finally {
         held.resolve();
+        await page.close();
+      }
+    });
+  }, 120000);
+
+  test(`${engine} a form posts while the modules load`, async () => {
+    const browser = await suiteBrowser(engine, engines[engine]);
+    await withPublicationHost(sites.icons.out, async origin => {
+      const {page} = await openPage(browser);
+      try {
+        await page.route('**/regions/**', () => {});
+        await page.goto(origin, {waitUntil: 'domcontentloaded'});
+        await page.evaluate(() => document.body.insertAdjacentHTML('afterbegin',
+          '<form method="post"><button name="order" value="one">Send</button></form>'));
+        const posted = page.waitForRequest(request => request.method() === 'POST', {timeout: 4000});
+        await page.getByRole('button', {name: 'Send', exact: true}).click({noWaitAfter: true});
+        assert.equal((await posted).postData(), 'order=one');
+      } finally {
         await page.close();
       }
     });

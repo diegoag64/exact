@@ -72,3 +72,18 @@ fn a_key_and_a_press_have_the_optional_fields_that_the_app_reads() {
         }
     }
 }
+
+#[test]
+fn only_reading_the_batch_adds_samples_to_a_pointer() {
+    let app = |read: &str| {
+        format!(
+            "component App:\n  state count = 0\n  action move(e: PointerEvent):\n    count = {read}\n  view:\n    view pointermove=move\n"
+        )
+    };
+    assert_eq!(fields(&app("e.pointerId")), Ok(13));
+    assert_eq!(fields(&app("e.samples.length")), Ok(14));
+    let own = "type PointerSample = { x: number }\n";
+    assert_eq!(fields(&(own.to_owned() + &app("e.pointerId"))), Ok(13));
+    let error = fields(&(own.to_owned() + &app("e.samples.length"))).unwrap_err();
+    assert!(error.contains("rename the app's type"), "{error}");
+}

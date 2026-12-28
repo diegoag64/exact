@@ -171,6 +171,13 @@ extern "C" {
     pub fn CTFontGetXHeight(font: CFTypeRef) -> CGFloat;
     pub fn CTFontHasTable(font: CFTypeRef, tag: CTFontTableTag) -> bool;
     pub fn CTFontCopyAvailableTables(font: CFTypeRef, options: CTFontTableOptions) -> CFTypeRef;
+    pub fn CTFontGetGlyphsForCharacters(
+        font: CFTypeRef,
+        characters: *const u16,
+        glyphs: *mut CGGlyph,
+        count: CFIndex,
+    ) -> bool;
+    pub fn CTFontCopyFeatureSettings(font: CFTypeRef) -> CFTypeRef;
     pub fn CTFontCopyTable(
         font: CFTypeRef,
         table: CTFontTableTag,

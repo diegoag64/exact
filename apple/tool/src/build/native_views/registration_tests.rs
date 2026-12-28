@@ -403,13 +403,15 @@ fn an_installed_provider_awaits_a_continuation_beside_the_sdk() {
     let flags = development_flags(ctx.sdk_name, dir, "");
     let runtime = root().join("modules/apple-runtime");
     for (name, sources) in [
-        ("ExactModules", &["ExactModules"][..]),
-        ("ExactAppModules", &["ExactAppModules", "ExactSDK"]),
+        ("ExactModules", swift_link::module_runtime(ctx.triple)),
+        (
+            "ExactAppModules",
+            vec![
+                runtime.join("ExactAppModules.swift"),
+                runtime.join("ExactSDK.swift"),
+            ],
+        ),
     ] {
-        let sources: Vec<_> = sources
-            .iter()
-            .map(|file| runtime.join(format!("{file}.swift")))
-            .collect();
         ctx.compile(name, &sources, &[], Product::PublicAPI, &flags)
             .unwrap();
     }
@@ -456,4 +458,77 @@ import Foundation
     }
     crate::run_swift(&command, dir).unwrap();
     assert_eq!(crate::run(&bin, &[]).unwrap(), "answered");
+}
+
+/// The Swift packages of a standalone iOS app in `modules/packages`.
+fn package(app: &str) -> Packages {
+    let app = root().join("modules/packages").join(app);
+    let entry = app.join("app.contract");
+    let compiled = contract::compile_path_ported_for_target(&entry, "ios").unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+        panic!("expected a standalone app")
+    };
+    ios(&plan, &app).unwrap()
+}
+
+/// Another Xcode reads the interface of the installed SDK, not its compiled module.
+#[test]
+fn a_hinge_reader_compiles_against_an_sdk_built_for_another_app() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let sdk_name = "iphonesimulator";
+    let sdk = crate::run("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"])).unwrap();
+    if crate::build::paths::sdk_version(&sdk).unwrap() < (27, 1) {
+        return;
+    }
+    let ctx = |out| Build {
+        out,
+        cache: dir,
+        resources: out,
+        sdk: &sdk,
+        sdk_name,
+        triple: "arm64-apple-ios16.0-simulator",
+        has_exact_modules: false,
+    };
+    let [built, public, out] = ["built", "public", "out"].map(|name| dir.join(name));
+    for dir in [&built, &public, &out] {
+        fs::create_dir(dir).unwrap();
+    }
+    let mut template = package("maps/tests/places");
+    template.enable_installed_abi();
+    let sources = &mut Vec::new();
+    template.attach_development(&ctx(&built), sources).unwrap();
+    for name in ["ExactModules", "ExactAppModules"] {
+        let file = format!("{name}.swiftinterface");
+        fs::copy(built.join(&file), public.join(file)).unwrap();
+    }
+    package("sensors/tests/page")
+        .attach_installed(&ctx(&out), &public)
+        .unwrap();
+}
+
+#[test]
+fn a_hinge_reader_names_the_sdk_it_needs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let settings = |version: &str| {
+        let text = format!(r#"{{"Version":"{version}"}}"#);
+        fs::write(dir.join("SDKSettings.json"), text).unwrap();
+    };
+    let packages = package("sensors/tests/page");
+    let ctx = Build {
+        out: dir,
+        cache: dir,
+        resources: dir,
+        sdk: dir.to_str().unwrap(),
+        sdk_name: "iphonesimulator",
+        triple: "arm64-apple-ios16.0-simulator",
+        has_exact_modules: true,
+    };
+    for (version, refused) in [("26.5", true), ("27.0", true), ("27.1", false)] {
+        settings(version);
+        let error = packages.attach_installed(&ctx, dir).unwrap_err();
+        let named = error.contains("iOS 27.1 SDK") && error.contains(version);
+        assert_eq!(named, refused, "{version}: {error}");
+    }
 }

@@ -10,36 +10,6 @@ import ObjectiveC
   public typealias ExactPresenter = UIViewController
 #endif
 
-// Record types and fields start with a letter, so none can shadow this type
-// in a generated binding.
-public struct _ExactUnsafeInteger: LocalizedError {
-  public let message: String
-  public var errorDescription: String? { message }
-
-  @usableFromInline
-  init(_ path: [any CodingKey]) {
-    var field = ""
-    for key in path {
-      if key.intValue == nil {
-        field += (field.isEmpty ? "" : ".") + key.stringValue
-      } else {
-        field += "[]"
-      }
-    }
-    let subject = field.isEmpty ? "The module result" : "Field \(field)"
-    message =
-      "\(subject) contains an integer outside the JavaScript safe integer range. Return a decimal string instead."
-  }
-
-  @inlinable
-  public static func checked<T>(
-    _ value: T, at path: @autoclosure () -> [any CodingKey] = [], _ valid: (T) -> Bool
-  ) throws -> T {
-    guard valid(value) else { throw Self(path()) }
-    return value
-  }
-}
-
 /// A dedicated result channel. The first valid result wins. The SDK never has
 /// to infer a destination from whichever screen is currently visible.
 @MainActor
@@ -73,6 +43,9 @@ public final class ExactSDKHost {
     let wait: (() async -> Void)?
     var resolve: ((_ starting: Bool) -> ExactPresenter?)?
     var define: ((_ term: String) -> Bool)?
+    #if !os(macOS)
+      weak var scene: UIWindowScene?
+    #endif
     var presenting = false
     var ownsPresentation: Bool { !presenting || resolve?(false) != nil }
     var module: ObjectIdentifier?
@@ -112,7 +85,7 @@ public final class ExactSDKHost {
   fileprivate var requests: [UInt64: Request] = [:]
   private var slots: [String: Slot] = [:]
   private var waiting = false
-  private var closed = false
+  private(set) var closed = false
 
   public init() { self.anchor = nil }
   public init(anchor: ExactNativeView) { self.anchor = anchor }
@@ -125,6 +98,9 @@ public final class ExactSDKHost {
     guard !closed, requests[call.requestId] == nil else { return }
     requests[call.requestId] = Request(
       call: call, live: live, wait: wait, resolve: resolve, define: define)
+    #if !os(macOS)
+      requests[call.requestId]?.scene = pageScene
+    #endif
   }
 
   public func ownsPresentation(_ ticket: UInt64) -> Bool {
@@ -156,6 +132,7 @@ public final class ExactSDKHost {
     closed = true
     for ticket in Array(requests.keys) { retire(ticket) }
     closePickedFiles(self)
+    closeLaunchFile(self)
     anchor = nil
   }
 
@@ -287,14 +264,21 @@ extension ExactModuleContext {
   /// dismisses the SDK screen when the engine revokes the request.
   public func present<Value: Sendable>(
     _ call: CallContext,
+    waitForDismissal: @MainActor () async -> Void = {},
     start: @MainActor (ExactPresenter, ExactSDKReply<Value>) throws -> () -> Void
   ) async throws -> Value {
     let host = try sdk(call)
     try await host.waitForScreen(call, module: self)
     let (presenter, release) = try host.reservePresenter(call)
     defer { release() }
-    return try await host.run(call, module: self, key: "presentation") { reply in
-      try start(presenter, reply)
+    do {
+      return try await host.run(call, module: self, key: "presentation") { reply in
+        try start(presenter, reply)
+      }
+    } catch {
+      // Some SDKs confirm dismissal asynchronously after their cancellation action.
+      await waitForDismissal()
+      throw error
     }
   }
 }
@@ -310,7 +294,51 @@ extension ExactModuleContext {
       return window
     }
   }
+#else
+  extension ExactSDKHost {
+    fileprivate var pageScene: UIWindowScene? {
+      if let scene = anchor?.window?.windowScene { return scene }
+      let page = anchor.map { sequence(first: $0 as UIResponder, next: \.next) }
+      let owner = page?.lazy.compactMap { $0 as? UIViewController }.first
+      // UIKit detaches the page under an opaque full-screen route. A presented screen has the window.
+      let shown = owner.map { sequence(first: $0, next: \.presentedViewController) }
+      return shown?.lazy.compactMap({ $0.viewIfLoaded?.window?.windowScene }).first
+    }
+  }
+
+  extension ExactModuleContext {
+    /// Run synchronously while the original scene is foreground-active and still
+    /// owns the page, including when another screen covers it as in windowScene(_:).
+    /// This grants no user activation and reserves no presenter.
+    public func withActiveScene(
+      _ call: CallContext, _ perform: @MainActor (UIWindowScene) -> Void
+    ) throws {
+      let host = try sdk(call)
+      guard let scene = host.requests[call.requestId]?.scene,
+        scene === host.pageScene, scene.activationState == .foregroundActive
+      else { return }
+      perform(scene)
+    }
+
+    /// The window scene showing the calling page, while its request is live.
+    public func windowScene(_ call: CallContext) throws -> UIWindowScene {
+      guard let scene = try sdk(call).pageScene
+      else {
+        throw ModuleCallError.declaredRefusal(reason: "The page has no window scene.")
+      }
+      return scene
+    }
+
+    /// Attach an interaction to the session that owns the call. Remove it when the stream ends.
+    public func attach(_ interaction: UIInteraction, for call: CallContext) throws {
+      guard let view = try sdk(call).anchor else {
+        throw ModuleCallError.cancelled(requestId: call.requestId)
+      }
+      view.addInteraction(interaction)
+    }
+  }
 #endif
 
-// The file provider supplies the concrete overload only for apps with a temporary file grant.
+// Each selected file service supplies its concrete overload.
 private func closePickedFiles(_: some AnyObject) {}
+private func closeLaunchFile(_: some AnyObject) {}

@@ -40,18 +40,6 @@ fn uikit_live_roles_and_separator_are_admitted_and_timer_is_still_refused() {
 }
 
 #[test]
-fn status_announcement_selection_reads_roles_in_the_plan() {
-    let selects = |role: &str| {
-        let source = format!("component App\n  state on = false\n  state word = \"region\"\n  action flip\n    on = !on\n    word = \"status\"\n  view\n    button \"role=status\" press=flip role={role}\n");
-        status_announcements(&contract::compile(&source).unwrap())
-    };
-    assert!(selects(r#""status""#) && selects(r#""alert""#) && selects("word"));
-    assert!(selects(r#"(on ? "status" : "button")"#));
-    assert!(!selects(r#"(on ? "switch" : "button")"#));
-    assert!(!selects(r#""region""#));
-}
-
-#[test]
 fn field_submit_is_selected_only_for_an_authored_field_handler() {
     let field = r#"component App
   state value = ""
@@ -525,40 +513,6 @@ fn a_heading_class_selects_styled_measurement() {
 }
 
 #[test]
-fn an_accessibility_role_or_state_selects_its_presenter_and_hello_and_notes_select_none() {
-    assert!(!accessibility(&app_plan("hello")) && !accessibility(&app_plan("notes")));
-    let tabs = app_plan("product-tabs");
-    assert!(accessibility(&tabs));
-    let (_, registry) = swift(&tabs.encode()).unwrap();
-    assert!(
-        registry.contains("exact_links_accessibility_walk(links)"),
-        "{registry}"
-    );
-    let view = |body: &str| {
-        let source = format!("component C\n  state on = false\n  view\n    column\n{body}");
-        contract::compile(&source).unwrap()
-    };
-    assert!(!accessibility(&view(
-        "      button aria-label=\"Go\"\n        text \"Go\"\n"
-    )));
-    assert!(!accessibility(&view(
-        "      button aria-controls=\"x\" aria-label=\"Go\"\n        text \"Go\"\n"
-    )));
-    for body in [
-        "      text \"Guide\" href=\"https://example.com/\"\n",
-        "      text\n        text \"Guide\" href=\"/guide\"\n",
-        "      row role=(on ? \"tablist\" : \"list\")\n",
-        "      button aria-selected=on aria-label=\"Go\"\n        text \"Go\"\n",
-        "      button role=\"switch\" aria-label=\"Enabled\"\n        text \"Enabled\"\n",
-        "      progress aria-label=\"Busy\"\n",
-    ] {
-        let plan = view(body);
-        assert!(accessibility(&plan), "{body}");
-        assert!(!switch_control(&plan, false, false), "{body}");
-    }
-}
-
-#[test]
 fn line_height_selects_optional_typography_without_changing_notes_or_hello() {
     for app in ["hello", "notes"] {
         let plan = contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract")))
@@ -612,34 +566,6 @@ fn native_metadata_and_appearance_follow_plan_records() {
     assert!(landmarks(&fixture));
     assert!(colour_scopes(&fixture));
     assert!(kind_refusals(&fixture, false).is_empty());
-}
-
-#[test]
-fn canvas_colour_admission_names_the_node_and_attribute() {
-    let source = |colour: &str| {
-        contract::compile(&format!(
-            "component App\n  state shade = \"display-p3\"\n  view\n    canvas surface=rectangle(2) color-space={colour}\n"
-        ))
-        .unwrap()
-    };
-    let fixture_root = std::path::Path::new("unused-canvas-roster");
-    for (colour, refused) in [("\"display-p3\"", "display-p3"), ("shade", "computed")] {
-        let plan = source(colour);
-        let result = canvas(&plan, fixture_root).unwrap_err().to_string();
-        assert!(
-            result.contains("Canvas plan node 0")
-                && result.contains("color-space")
-                && result.contains(refused),
-            "{result}"
-        );
-    }
-    let srgb = canvas(&source("\"srgb\""), fixture_root)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        !srgb.contains("color-space"),
-        "valid sRGB must reach roster selection: {srgb}"
-    );
 }
 
 #[test]
@@ -783,6 +709,8 @@ fn check_prompt_fields(select: impl Fn(&exact_plan::Plan) -> bool) {
     );
 }
 
+#[path = "access_selection_tests.rs"]
+mod access;
 #[path = "image_hit_selection_tests.rs"]
 mod image_hit;
 #[path = "outline_selection_tests.rs"]

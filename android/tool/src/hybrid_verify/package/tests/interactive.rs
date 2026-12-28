@@ -83,6 +83,7 @@ fn seeded_source_counter() {
     for seed in [
         "component App:\n  view:\n    column:\n      :hover:\n        opacity=0.5\n      text \"Example\"\n".to_owned(),
         COUNTER.replace("count = 0", "count = 0 persist"),
+        COUNTER.replace("count = 0", "count = 0 restore"),
         COUNTER.replace("count + 1", "count + 1\n    blur()"),
         COUNTER.replace("width=220", "width=count"),
         COUNTER.replace("if count > 0:", "for i in [1, 2] key=i:"),
@@ -253,4 +254,22 @@ fn seeded_installed_plain_hosts_require_matching_recipes() {
     check().unwrap();
     fs::remove_file(image).unwrap();
     assert!(check().unwrap_err().contains("sample.png"));
+}
+
+#[test]
+fn an_image_description_can_read_local_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |alt: &str| {
+        write_contract(
+            dir.path(),
+            &format!("component App:\n  state count = 1\n  state on = true\n  action more:\n    count = count + 1\n  view:\n    column:\n      button \"More\" press=more\n      image \"assets/sample.png\" width=96 height=48 alt={alt}\n"),
+        );
+        check_resource_plan(
+            None,
+            &android::compile(dir.path(), Some(dir.path()), false).unwrap(),
+        )
+    };
+    check("`Photo ${count}`").unwrap();
+    let error = check(r#"(on ? "Day" : "Night")"#).unwrap_err();
+    assert!(error.contains("alt=`Photo ${count}`"), "{error}");
 }

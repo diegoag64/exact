@@ -20,6 +20,7 @@ private func withOptional<R>(
 }
 
 @inline(__always) private func geometryPage<T: UIView>(_: T, _: UInt32) -> UIView? { nil }
+@inline(__always) private func sizeClasses<T: UIView>(_: T, _: UInt32) -> UInt16 { 0 }
 @inline(__always) private func arrangementState<T: UIView>(_: T, _: UInt32) -> UInt8 { 0 }
 @inline(__always) private func barGuideInsets<T: UIView>(_: T) -> ExactSafeAreaInsets? { nil }
 @inline(__always) private func refreshReadableLines<T: UIView>(_: T, _: UInt32) {}
@@ -38,23 +39,26 @@ private func withOptional<R>(
     guard fields != 0 else { break }
     guard host.snapshot?.node(id.node)?.generation == id.generation else { continue }
     // A box without a view of its own still has a place in its pane.
-    let arrangement = fields & 64 == 0 ? 0 : arrangementState(host, id.node)
+    let arrangement = fields & 64 == 0 ? 0 : UInt16(arrangementState(host, id.node))
+    let classes = fields & 256 == 0 ? 0 : sizeClasses(host, id.node)
     let page = fields & 128 == 0 ? nil : geometryPage(host, id.node)
     guard let view = host.views[id.node] ?? page, view.window != nil else {
-      if exact_session_update_view_geometry(session, revision, id, nil, nil, nil, arrangement) > 0 {
+      if exact_session_update_view_geometry(
+        session, revision, id, nil, nil, nil, arrangement | classes) > 0
+      {
         changed = true
       }
       continue
     }
     var regions =
       fields & 1 == 0
-      ? ExactLayoutRegions() : FoldHost.sampleRegions(of: view, families: fields >> 2)
+      ? ExactLayoutRegions() : FoldHost.sampleRegions(of: view, families: UInt8((fields >> 2) & 15))
     let guide = fields & 2 == 0 ? nil : readableGuideInsets(view)
     let bar = fields & 128 == 0 ? nil : barGuideInsets(view)
     let result = withOptional(guide) { guide in
       withOptional(bar) {
         exact_session_update_view_geometry(
-          session, revision, id, &regions, guide, $0, arrangement)
+          session, revision, id, &regions, guide, $0, arrangement | classes)
       }
     }
     if result > 0 {

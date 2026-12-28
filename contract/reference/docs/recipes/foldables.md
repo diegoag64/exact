@@ -11,8 +11,10 @@ Let the host choose card spacing by omitting `cardInset` or writing
 `cardInset="automatic"` on an inset-grouped list.
 
 In a routed iOS app, declare `"hatches": {"arranged-panes": ["ios"]}` in
-`app.json`. Put two direct `scroll` children in a `column hatch="arranged-panes"`.
-Give each scroll view `flex=1 min-height=0 min-width=0` for the fallback layout.
+`app.json`. Put two direct children in a `column hatch="arranged-panes"`.
+Each can be a fixed box (`column`, `row` or `view`) or a `scroll`. Use a fixed box
+for a drawing surface so no scroll wrapper competes for its drags.
+Give each pane `flex=1 min-height=0 min-width=0` for the fallback layout.
 Build with Xcode 27.1 or later; an older iOS SDK lacks the system split.
 When `exactViewport().arrangementAvailable` is true (iOS 27.1 or later),
 UIKit chooses the split direction and the navigation bar’s safe-area adjustment.
@@ -24,16 +26,19 @@ on the column.
 | `data-pane-layout` | What iOS shows |
 | --- | --- |
 | `automatic`, `split` | The two panes share the box. UIKit chooses the axis. |
-| `horizontal`, `vertical` | The same, only side by side or only stacked. |
+| `automatic 25% 33% 45% / 20% 40% 50%` | UIKit chooses the axis. The second pane prefers 33% of the width beside the first or 40% of the height below it. Each group gives the minimum, preferred and maximum in order from 0% to 100%. |
+| `horizontal`, `vertical` | The panes are always side by side or always stacked. |
 | `split fit` | The same as `split`. Where the panes are stacked, the second has the height of its content. |
 | `vertical-fit` | Only stacked, and the second has the height of its content. |
 | `overlay` | The first pane over the second, which shows wherever the first paints nothing. In a partial fold each pane has its own side. |
 | `overlay horizontal` | The same, but only a fold like a book puts the panes side by side. In a fold like a laptop the first pane stays over the second. |
 | `overlay vertical` | The same, but only a fold like a laptop stacks the panes. |
+| `overlay bottom trailing` | When the panes separate, the first prefers the bottom in portrait and the trailing side in landscape. Choose each edge from `top`, `bottom`, `leading` and `trailing`. UIKit mirrors the side edges in right-to-left layouts. |
 | `css` | Your own layout. |
 
 `exact check ios` and `exact build ios` warn if the layout name is unknown,
-a direct child is something other than a `scroll`, or the box cannot have
+a child is neither a box nor a `scroll`, the second pane is fixed under
+`split fit` or `vertical-fit`, or the box cannot have
 exactly two panes. In those cases iOS uses your layout. On a flat display
 the difference can be hard to see.
 
@@ -48,6 +53,14 @@ A pane reads its place from `exactGeometry(id)`. On iOS 27.1 and later,
 In a split showing both panes, `axis` is `"horizontal"` or `"vertical"`.
 An overlay has no split axis. Without a mounted arrangement the reading
 is absent.
+
+For a UIKit entry without Canvas, add `horizontalSizeClass: string?` and
+`verticalSizeClass: string?` to the shape returned by `exactGeometry(id)`.
+Each reads `"compact"` or `"regular"` from the view that hosts the target.
+An axis is absent before mount or when UIKit leaves it unspecified.
+For example, show action labels when
+`(pane.horizontalSizeClass ?? "compact") == "regular"`. The labels follow
+the pane’s traits even if the split stays open and the window keeps its size.
 
 Here the transcript shows one line over the player on a flat display.
 When the phone folds it expands in the same scroll view. `pointer-events`

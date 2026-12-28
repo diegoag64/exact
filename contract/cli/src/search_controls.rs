@@ -197,12 +197,37 @@ pub(crate) fn check(file: &File, host: Option<&str>) -> Result<(), LowerError> {
                         "must be literal. Set toolbarPlacement to a fixed string or omit it.",
                     ));
                 }
+                let tokens = contract_syntax::select_multiple(tag, attrs);
+                if tokens && !matches!(host, None | Some("ios")) {
+                    return Err(refuse("on `select multiple` requires iOS. Omit the placement on the web, or use a switch for each choice on other hosts."));
+                }
                 if !matches!(host, None | Some("ios" | "macos")) {
                     return Err(refuse("requires iOS or macOS. Omit the placement and put the control beside the field."));
                 }
                 let has = |name| attrs.iter().any(|a| a.name == name);
                 match tag.as_str() {
                     "button" if has("aria-pressed") && has("press") => {}
+                    "select" if tokens => {
+                        if has("value") {
+                            return Err(refuse("on `select multiple` takes `selected` on each option. Remove the select's `value`."));
+                        }
+                        if has("searchScopeActivation") {
+                            return Err(refuse("shows tokens for `select multiple`. Remove `searchScopeActivation`, which applies to a single select."));
+                        }
+                        for option in Node::walk(children) {
+                            if let Node::Element { tag, attrs, positional, children, .. } = option {
+                                if word(attrs, "value").is_some_and(|id| id.contains('\0')) {
+                                    return Err(refuse("on `select multiple` uses NUL to separate IDs. Remove the NUL character from the option's `value`."));
+                                }
+                                if tag != "option" || positional.len() != 1 || !children.is_empty()
+                                    || !attrs.iter().any(|a| a.name == "value")
+                                    || attrs.iter().any(|a| matches!(a.name.as_str(), "disabled" | "inert"))
+                                {
+                                    return Err(refuse("on `select multiple` needs one title and a distinct `value` per option. Leave unavailable options out with an `if`."));
+                                }
+                            }
+                        }
+                    }
                     "select" if has("value") && has("change") && !has("multiple") => {
                         let mut options = Vec::new();
                         let mut values = HashSet::new();

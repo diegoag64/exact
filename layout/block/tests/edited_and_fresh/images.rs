@@ -22,10 +22,18 @@ const fn higher(width: i32, height: i32) -> i32 {
     2 * UNEVEN + loaded(width, height)
 }
 
-/// [`Words`], [`Uneven`] or [`after_resizes::Offered`] ones, or an image from [`UNLOADED`] on.
+/// The source of an image of so many tens of pixels, three of them to a layout pixel.
+const fn dense(width: i32, height: i32) -> i32 {
+    3 * UNEVEN + loaded(width, height)
+}
+
+/// [`Words`], [`Uneven`], [`after_resizes::Offered`] or [`after_resizes::Plain`] ones, or an image from [`UNLOADED`] on.
 pub fn source(n: i32) -> Option<Rc<dyn MeasureLeaf>> {
     if let Some(uneven) = Uneven::of(n) {
         return Some(Rc::new(uneven));
+    }
+    if n >= after_resizes::PLAIN {
+        return Some(Rc::new(after_resizes::Plain(n - after_resizes::PLAIN)));
     }
     if n >= after_resizes::OFFERED {
         let words = after_resizes::Offered::new(n - after_resizes::OFFERED);
@@ -36,10 +44,11 @@ pub fn source(n: i32) -> Option<Rc<dyn MeasureLeaf>> {
     }
     let (kind, n) = (n / UNEVEN, n % UNEVEN);
     let size = [(n - UNLOADED) / 100, n % 100].map(|v| 10 * v);
+    let units = |v| LayoutUnit::from_raw(64 * v / if kind == 3 { 3 } else { 1 });
     let mut image = LeafMetrics::fixed(size.map(units));
     image.has_natural_size = n != UNLOADED;
     let ratio = || match (kind, size.map(f64::from)) {
-        (0, [w, h]) => w / h,
+        (0 | 3, [w, h]) => w / h,
         (1, [w, h]) => w / h * (1. + 1e-7),
         (_, [w, h]) => w / (h + 0.01),
     };
@@ -281,6 +290,236 @@ fn an_image_of_an_uneven_ratio_is_as_wide_after_an_edit_as_in_a_fresh_layout() {
         let edits =
             [uneven(4, 3), loaded(6, 3), higher(4, 3), uneven(5, 7)].map(|n| Edit::Text(3, n));
         assert_fresh(block(vec![node(outer, vec![row])]), &edits);
+    }
+}
+
+/// The size of an image with a width or a height follows from the ratio of its pixels, also where
+/// its natural size is no whole number of layout units. The fast path finds it with as much work as
+/// for whole pixels. The numbers are Chromium's; Firefox has the same in its own layout units.
+#[test]
+fn an_image_of_three_pixels_to_a_point_follows_the_ratio_of_its_pixels() {
+    let auto = LengthValue::Auto;
+    let [half, all] = [0.5, 1.].map(LengthValue::Percent);
+    let row = |align_items, flex_wrap| BoxStyle {
+        align_items,
+        flex_wrap,
+        ..flex(FlexDirection::Row)
+    };
+    let mut start = grid(Display::Grid, 1);
+    start.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Start);
+    let containers = [
+        row(AlignItems::FlexStart, FlexWrap::Wrap),
+        row(AlignItems::Stretch, FlexWrap::Nowrap),
+        row(AlignItems::Center, FlexWrap::Nowrap),
+        BoxStyle {
+            align_items: AlignItems::FlexStart,
+            ..column()
+        },
+        start,
+        style(Display::Block),
+    ];
+    // The size of an image of 100 by 70 pixels and of one of 70 by 100, above a text of 200.
+    let shapes = [
+        ([px(20.), auto], auto, Some([[20., 14.], [20., 28.5625]])),
+        ([auto, px(20.)], auto, Some([[28.5625, 20.], [14., 20.]])),
+        ([half, auto], auto, Some([[100., 70.], [100., 142.84375]])),
+        ([half, auto], all, Some([[100., 70.], [100., 142.84375]])),
+        ([auto, auto], all, None),
+        ([auto, auto], auto, None),
+    ];
+    for container in containers {
+        for (size, most, expected) in shapes {
+            let mut s = sized(size[0], size[1]);
+            s.max_size[0] = most;
+            s.leaf_sizing = LeafSizing::Replaced {
+                ratio_from_host: true,
+            };
+            let mut fitted = column();
+            [fitted.margin[1], fitted.margin[3]] = [auto; 2];
+            let page = |width| BoxStyle {
+                size: [px(width), auto],
+                ..column()
+            };
+            let root = |source| {
+                let line = node(container.clone(), vec![Node(s.clone(), source, vec![])]);
+                let below = text(style(Display::Block), 5);
+                node(page(300.), vec![node(fitted.clone(), vec![line, below])])
+            };
+            let edits = [
+                Edit::Text(3, loaded(6, 3)),
+                Edit::Text(3, dense(7, 10)),
+                Edit::Style(0, page(97.)),
+                Edit::Text(3, dense(10, 10)),
+                Edit::Undone(vec![Edit::Text(3, loaded(3, 6))]),
+                Edit::Text(4, 2),
+                Edit::Text(3, dense(10, 7)),
+                Edit::Text(3, UNLOADED),
+                Edit::Text(3, dense(12, 5)),
+            ];
+            let what = (container.display, container.align_items, size, most);
+            let fresh = std::panic::catch_unwind(|| assert_fresh(root(dense(10, 7)), &edits));
+            assert!(fresh.is_ok(), "{what:?}");
+            let Some(expected) = expected else {
+                continue;
+            };
+            let space = ConstraintSpace {
+                available: [Available::Definite(units(320)), Available::MaxContent],
+                percent_basis: [Some(units(320)), None],
+                new_formatting_context: true,
+                ..Default::default()
+            };
+            for ([w, h], expected) in [[10, 7], [7, 10]].into_iter().zip(expected) {
+                let lay = |source, how| turns(&space, &root(source), &[], how);
+                for how in [Lay::Fresh, Lay::FreshInSteps] {
+                    let size = lay(dense(w, h), how).0[0][3].2;
+                    let size = [size.width, size.height].map(LayoutUnit::to_f64);
+                    assert_eq!(size, expected, "{what:?}");
+                }
+                let work = |source| lay(source, Lay::Fresh).1;
+                assert_eq!(work(dense(w, h)), work(loaded(w, h)), "{what:?}");
+            }
+        }
+    }
+}
+
+/// Half of a height that the column takes from its content is no height: the image has its natural
+/// size, or the width that a limit leaves. The numbers are Chromium's; the natural size of its host
+/// can be a layout unit less. Firefox has the same in its own layout units.
+#[test]
+fn an_image_of_three_pixels_to_a_point_ignores_a_percentage_of_an_unknown_height() {
+    let auto = LengthValue::Auto;
+    let half = LengthValue::Percent(0.5);
+    let start = BoxStyle {
+        align_items: AlignItems::FlexStart,
+        ..column()
+    };
+    // The width, its limit and the height of the column, and what they make of 100 by 70 and of
+    // 70 by 100 pixels.
+    for (width, most, room, natural, expected) in [
+        (
+            auto,
+            auto,
+            auto,
+            1,
+            [[33.3125, 23.328125], [23.3125, 33.3125]],
+        ),
+        (auto, px(20.), auto, 0, [[20., 14.], [19.984375, 28.5625]]),
+        (half, auto, auto, 0, [[150., 105.], [150., 214.28125]]),
+        (auto, auto, px(50.), 0, [[35.703125, 25.], [17.5, 25.]]),
+    ] {
+        for (source, expected) in [dense(10, 7), dense(7, 10)].into_iter().zip(expected) {
+            let mut s = sized(width, half);
+            s.max_size[0] = most;
+            s.leaf_sizing = LeafSizing::Replaced {
+                ratio_from_host: true,
+            };
+            let column = BoxStyle {
+                size: [px(300.), room],
+                ..start.clone()
+            };
+            let root = node(
+                style(Display::Block),
+                vec![node(column, vec![Node(s, source, vec![])])],
+            );
+            for how in [Lay::Fresh, Lay::FreshInSteps] {
+                let space = ConstraintSpace {
+                    available: [Available::Definite(units(320)), Available::MaxContent],
+                    percent_basis: [Some(units(320)), None],
+                    new_formatting_context: true,
+                    ..Default::default()
+                };
+                let size = turns(&space, &root, &[], how).0[0][2].2;
+                for (size, expected) in [size.width, size.height].into_iter().zip(expected) {
+                    let past = size.raw() - (expected * 64.) as i32;
+                    assert!(
+                        (0..=natural).contains(&past),
+                        "{most:?} {room:?} {size:?} {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The same where limits, percentages of a height that may not be known, padding, a ratio in the
+/// style or the line around it decide a size of the image.
+#[test]
+fn an_image_of_three_pixels_to_a_point_follows_its_limits() {
+    let auto = LengthValue::Auto;
+    let [half, all] = [0.5, 1.].map(LengthValue::Percent);
+    let row = |align_items| BoxStyle {
+        align_items,
+        ..flex(FlexDirection::Row)
+    };
+    let mut centred = column();
+    centred.align_items = AlignItems::Center;
+    let containers = [
+        row(AlignItems::FlexStart),
+        row(AlignItems::Stretch),
+        centred,
+        column(),
+        grid(Display::Grid, 1),
+        style(Display::Block),
+    ];
+    let sizes = [
+        [px(20.), auto],
+        [auto, px(20.)],
+        [half, auto],
+        [auto, half],
+        [half, half],
+        [auto, auto],
+    ];
+    // The least and the greatest width, and the same of the height.
+    let limits = [
+        [auto; 4],
+        [px(25.), auto, auto, auto],
+        [auto, px(17.), auto, auto],
+        [auto, half, auto, auto],
+        [auto, auto, px(23.), auto],
+        [auto, auto, auto, px(11.)],
+        [auto, all, auto, all],
+    ];
+    let plain = |_: &mut BoxStyle| {};
+    let changes: [fn(&mut BoxStyle); 5] = [
+        plain,
+        |s| s.padding = [px(3.); 4],
+        |s| (s.padding, s.box_sizing) = ([px(3.); 4], BoxSizing::BorderBox),
+        |s| s.aspect_ratio = Some(AspectRatio::new(3., 1.)),
+        |s| (s.flex_grow, s.flex_basis) = (1., px(10.)),
+    ];
+    for container in containers {
+        for size in sizes {
+            for limit in limits {
+                for (which, change) in changes.iter().enumerate() {
+                    let mut s = sized(size[0], size[1]);
+                    (s.min_size, s.max_size) = ([limit[0], limit[2]], [limit[1], limit[3]]);
+                    change(&mut s);
+                    let ratio_from_host = s.aspect_ratio.is_none();
+                    s.leaf_sizing = LeafSizing::Replaced { ratio_from_host };
+                    let of_height = |height| BoxStyle {
+                        size: [auto, height],
+                        ..container.clone()
+                    };
+                    let inner = node(of_height(auto), vec![Node(s, dense(10, 7), vec![])]);
+                    let mut fitted = style(Display::Block);
+                    fitted.size[0] = LengthValue::Keyword(SizeKeyword::FitContent);
+                    let words = text(style(Display::Block), 3);
+                    let root = node(
+                        row(AlignItems::FlexStart),
+                        vec![node(fitted, vec![inner, words])],
+                    );
+                    let edits = [
+                        Edit::Text(3, dense(7, 10)),
+                        Edit::Style(2, of_height(px(50.))),
+                        Edit::Text(3, UNLOADED),
+                        Edit::Text(3, dense(4, 1)),
+                    ];
+                    let fresh = std::panic::catch_unwind(|| assert_fresh(root, &edits));
+                    let what = (container.display, container.align_items, size, limit);
+                    assert!(fresh.is_ok(), "{what:?} {which}");
+                }
+            }
+        }
     }
 }
 
@@ -764,7 +1003,12 @@ fn an_image_of_given_width_follows_its_source_and_the_box_around_it() {
         |s, _| s.min_size[1] = px(45.),
     ];
     let absolute: fn(&mut BoxStyle) = |s| (s.position, s.inset[0]) = (Position::Absolute, px(4.));
-    for around in [style(Display::Block), flex(FlexDirection::Column)] {
+    // A column as wide as its content, in the middle of the grid.
+    let cells = BoxStyle {
+        justify_content: JustifyContent::Center,
+        ..style(Display::Grid)
+    };
+    for around in [style(Display::Block), flex(FlexDirection::Column), cells] {
         // As wide as its column, or as its content.
         for align_self in [AlignSelf::Stretch, AlignSelf::FlexStart] {
             for size in [
@@ -895,6 +1139,43 @@ fn an_image_in_a_row_takes_its_width_from_the_height_that_its_column_sets() {
     }
 }
 
+/// A row from a flex basis of zero has a definite height, which the image in it follows once the
+/// text beside it is too long for the line, and no longer once it is short again.
+#[test]
+fn an_image_in_a_row_from_a_basis_of_zero_follows_an_edit_beside_it() {
+    let auto = LengthValue::Auto;
+    let row = |basis| BoxStyle {
+        flex_basis: basis,
+        ..flex(FlexDirection::Row)
+    };
+    let mut image = sized(px(44.), auto);
+    image.leaf_sizing = LeafSizing::Replaced {
+        ratio_from_host: true,
+    };
+    let page = |words, source| {
+        let content = block(vec![text(style(Display::Block), words)]);
+        let items = vec![content, Node(image.clone(), source, vec![])];
+        block(vec![node(column(), vec![node(row(px(0.)), items)])])
+    };
+    let edits = [
+        Edit::Text(4, 9),
+        Edit::Text(4, 5),
+        Edit::Text(5, loaded(3, 3)),
+        Edit::Style(2, row(auto)),
+        Edit::Text(4, 9),
+        Edit::Style(2, row(px(0.))),
+        Edit::Text(5, UNLOADED),
+        Edit::Text(5, loaded(4, 2)),
+        Edit::Text(4, 1),
+    ];
+    for words in [1, 5, 9] {
+        for source in [UNLOADED, loaded(4, 2)] {
+            assert_fresh(page(words, source), &edits);
+            assert_kept(&page(words, source), &edits);
+        }
+    }
+}
+
 /// A height that a row gets later can change the width of an image that it stretches: one that
 /// follows the image's height, or a least width that does where the line is too short. The block
 /// around the row gives it no height. Both solvers know the same of each.
@@ -933,6 +1214,39 @@ fn a_row_does_not_prove_its_height_where_an_image_takes_its_width_from_it() {
                 let what = format!("{source} {width:?} {least:?} {room:?}");
                 assert_eq!(marks[..2], [HeightProof::Measured, row], "{what}");
             }
+        }
+    }
+}
+
+/// A grid stretches an image only where a style says `stretch`. The height of the row then gives the
+/// image a width, so a definite height can change the columns.
+#[test]
+fn a_grid_that_stretches_an_image_has_no_natural_height() {
+    const STRETCH: GridAlignment = GridAlignment::Standard(AlignSelf::Stretch);
+    let cases: [(fn(&mut BoxStyle, &mut BoxStyle), bool); 6] = [
+        (|_, _| {}, true),
+        (|_, image| image.align_self = AlignSelf::Center, true),
+        (|_, image| image.align_self = AlignSelf::Stretch, false),
+        (|grid, _| grid.align_items = AlignItems::Stretch, false),
+        (|_, image| image.grid_item.align_self = STRETCH, false),
+        (|grid, _| grid.grid_container.align_items = STRETCH, false),
+    ];
+    for width in [LengthValue::Auto, LengthValue::Percent(1.)] {
+        for (n, (change, natural)) in cases.into_iter().enumerate() {
+            let mut image = sized(width, LengthValue::Auto);
+            image.leaf_sizing = LeafSizing::Replaced {
+                ratio_from_host: true,
+            };
+            let mut s = style(Display::Grid);
+            change(&mut s, &mut image);
+            let mut tree = SimpleTree::default();
+            let grid = tree.insert(None, s.clone());
+            let image = tree.insert(Some(grid), image);
+            tree.set_measured_leaf(image, tree.epoch(image), source(loaded(6, 3)))
+                .unwrap();
+            let arena = FragmentArena::default();
+            let is_natural = natural_height_item(&tree, &arena, grid, &s);
+            assert_eq!(is_natural, natural, "case {n}, {width:?}");
         }
     }
 }
@@ -1027,5 +1341,94 @@ fn an_edit_of_a_text_beside_an_image_shows_where_more_than_the_columns_width_rea
                 }
             }
         }
+    }
+}
+
+/// The ratio gives an image the height at its maximum width, and then the width at that height,
+/// which can be a little less. Another image can come out as high and not as wide, or as wide and
+/// not as high. So can one whose natural size is the same in whole units. The sizes are Chromium's.
+#[test]
+fn an_image_in_a_column_is_as_large_after_an_edit_as_in_a_fresh_layout() {
+    let auto = LengthValue::Auto;
+    // At 40 px, each with its width and height in layout units.
+    let as_wide = [
+        (loaded(45, 31), [2559, 1763]),
+        (loaded(74, 51), [2559, 1764]),
+    ];
+    let as_high = [(loaded(120, 3), [2560, 64]), (loaded(119, 3), [2538, 64])];
+    let natural = [
+        (loaded(120, 4), [76800, 2560]),
+        (higher(120, 4), [76780, 2560]),
+    ];
+    let limited = (px(40.), auto);
+    let in_percent = (LengthValue::Percent(1.), px(40.));
+    for (images, (limit, width)) in [
+        (as_wide, limited),
+        (as_wide, in_percent),
+        (as_high, limited),
+        (as_high, in_percent),
+        (natural, (auto, auto)),
+        (natural, (px(2000.), auto)),
+    ] {
+        for (from, to) in [(0, 1), (1, 0)].map(|(from, to)| (images[from], images[to])) {
+            let mut image = sized(auto, auto);
+            image.max_size[0] = limit;
+            image.leaf_sizing = LeafSizing::Replaced {
+                ratio_from_host: true,
+            };
+            let list = BoxStyle {
+                align_items: AlignItems::Center,
+                size: [width, auto],
+                ..column()
+            };
+            let beside = text(style(Display::Block), 2);
+            let items = vec![Node(image, from.0, vec![]), beside];
+            let root = node(style(Display::Block), vec![node(list, items)]);
+            let edits = [Edit::Text(2, to.0), Edit::Text(3, 4), Edit::Text(2, from.0)];
+            assert_kept(&root, &edits[..1]);
+            assert_kept(&root, &edits[1..2]);
+            assert_fresh(root.clone(), &edits);
+            for (edited, size) in [from.1, to.1, to.1, from.1].into_iter().enumerate() {
+                for how in [Lay::Edited, Lay::Fresh] {
+                    let (_, _, layouts, _) =
+                        job_after(&in_width(320), &root, &edits[..edited], how);
+                    let shown = layouts.last().unwrap()[2].2;
+                    assert_eq!([shown.width.raw(), shown.height.raw()], size);
+                }
+            }
+        }
+    }
+}
+
+/// An image that makes its cell higher costs what a text does there, and one as high as the image
+/// before costs the same beside any number of cells.
+#[test]
+fn an_image_of_given_width_in_a_cell_is_replaced_at_the_cost_of_a_text() {
+    let charges = |inside: &Node, count, edits: [i32; 2]| {
+        let centred = BoxStyle {
+            justify_content: JustifyContent::Center,
+            ..style(Display::Grid)
+        };
+        let cells = (0..count).map(|_| node(centred.clone(), vec![inside.clone()]));
+        let tree = block(vec![node(grid(Display::Grid, 1), cells.collect())]);
+        let edits = edits.map(|n| Edit::Text(3, n));
+        assert_kept(&tree, &edits);
+        assert_fresh(tree, &edits)[0][1..].to_vec()
+    };
+    let mut image = sized(LengthValue::Percent(1.), LengthValue::Auto);
+    image.max_size[0] = px(30.);
+    image.leaf_sizing = LeafSizing::Replaced {
+        ratio_from_host: true,
+    };
+    let image = Node(image, loaded(6, 3), vec![]);
+    let words = text(style(Display::Block), 3);
+    for count in [4, 40] {
+        let images = charges(&image, count, [loaded(8, 4), loaded(3, 6)]);
+        let words = charges(&words, count, [4, 12]);
+        let near = |(image, words): (&u32, &u32)| 10 * image <= 11 * words;
+        assert!(
+            images.iter().zip(&words).all(near),
+            "{count}: {images:?} {words:?}"
+        );
     }
 }

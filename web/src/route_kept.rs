@@ -77,12 +77,16 @@ fn path_frame<'p>(plan: &'p Plan, path: &[ArmsId]) -> Option<(usize, Vec<&'p str
         .enumerate()
         .filter(|&(_, id)| plan.region(id).kind == RegionKind::Each);
     let (idx, stack) = loops.next()?;
-    let tabs = entry_tabs(plan, stack)?;
+    let outer = plan.presenting_stack(stack);
+    if let Some(parent) = outer {
+        (loops.next()?.1 == parent).then_some(())?;
+    }
+    let tabs = entry_tabs(plan, outer.unwrap_or(stack))?;
     let mut allowed = tabs;
     loops
         .all(|(_, id)| allowed.take() == Some(id))
         .then_some(())?;
-    let depth = 1 + usize::from(tabs.is_some());
+    let depth = 1 + usize::from(tabs.is_some()) + usize::from(outer.is_some());
     let mut routes: Vec<_> = plan.routes.iter().map(|r| plan.str(r.name)).collect();
     for &a in &path[..idx] {
         if let Some((name, equal)) = route_guard(plan, a, stack) {
@@ -95,6 +99,9 @@ fn path_frame<'p>(plan: &'p Plan, path: &[ArmsId]) -> Option<(usize, Vec<&'p str
 fn route_guard<'p>(plan: &'p Plan, arm: ArmsId, stack: RegionsId) -> Option<(&'p str, bool)> {
     let region = plan.region(plan.arm(arm).region);
     (region.kind == RegionKind::When).then_some(())?;
+    if let Some((name, _)) = plan.visit_group(arm) {
+        return Some((plan.str(name), true));
+    }
     let (depth, name, equal) = crate::plan::visit_comparison(plan, region.subject)?;
     (Scope::at_arm(plan, region.arm?).frame_region(depth) == Some(stack)).then_some(())?;
     let yes = region.arms.iter().next() == Some(arm);

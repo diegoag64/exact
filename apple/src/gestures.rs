@@ -691,7 +691,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
                 handle_node: u64::from(row.node),
                 row_node: u64::from(row.row_node),
                 list_node: u64::from(row.parent_list),
-                disabled: row.flags != 0,
+                disabled: row.flags & 1 != 0,
             }),
             _ => {}
         }
@@ -772,9 +772,11 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
     row: Option<ExactReorderListQuery>,
 ) -> u32 {
     let session = gesture_session!(mut raw);
-    let_or_return!(Some((phase, hit)) = pointer_input(phase, hit_ptr, hit_len) => 0);
+    // Phase 5 is a reorder release with Option held on a copy-enabled grip.
+    let copy = phase == 5;
+    let_or_return!(Some((phase, hit)) = pointer_input(if copy { 2 } else { phase }, hit_ptr, hit_len) => 0);
     let slop = PlatformFeel::ios().slop;
-    let (claimed, evs) = session.runtime.reorder_mut().step_pointer_root(
+    let (claimed, evs) = session.runtime.reorder_mut().step_pointer_with_copy(
         pointer_id,
         phase,
         root_x,
@@ -783,6 +785,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_step_pointer(
         hit,
         slop,
         &mut session.engine,
+        copy,
     );
     session.record_events(evs);
     if let (PointerPhase::Down, Some(read)) = (phase, row) {
@@ -1097,6 +1100,22 @@ pub unsafe extern "C" fn exact_gesture_observe_style(
     };
     let session = &mut *raw.cast::<AppleGestureSession>();
     session.observe_authored(node, prop, Value::new(x, y), now_s)
+}
+
+/// Finish just the authored channel that changed during this update.
+///
+/// # Safety
+/// `raw` must be a live gesture session.
+#[cfg(exact_motion_transaction)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_finish_style(raw: *mut c_void, node: u64, channel: u32) {
+    let engine = &mut (*raw.cast::<AppleGestureSession>()).engine;
+    let property = CHANNELS[channel as usize];
+    if let Some(value) = engine.target(node, property) {
+        engine
+            .snap(node, property, value)
+            .expect("a validated gesture target");
+    }
 }
 
 #[cfg(test)]

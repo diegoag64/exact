@@ -1,0 +1,1 @@
+{ "app": { "name": "Frames", "id": "dev.exact.frames" }, "modules": ["sketch-view"] }

@@ -163,7 +163,7 @@ fn show(source: &str, decode: Decode) -> (String, (u32, u32), bool) {
     let size = sizes
         .first()
         .map_or((0, 0), |s| (s.width as u32, s.height as u32));
-    let outcomes = cache.outcomes(host.snapshot(), &rows, &HashMap::new());
+    let outcomes = cache.outcomes(host.snapshot(), &rows, &HashMap::new(), 16.);
     raster::deliver(&mut host.engine, outcomes).unwrap();
     host.settle().unwrap();
     host.frame().unwrap();

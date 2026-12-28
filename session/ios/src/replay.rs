@@ -72,7 +72,7 @@ impl Outcome {
         Some(match (record, answer) {
             (Record::Open(_), Answered::Opened(Ok(url))) => Self::Open(url.clone()),
             (
-                Record::Press(_) | Record::Type { .. } | Record::Back,
+                Record::Press(_) | Record::Action { .. } | Record::Type { .. } | Record::Back,
                 Answered::Input { verdict, through },
             ) => Self::Input(*verdict, through.clone()),
             (Record::Scroll { .. }, Answered::Scrolled { position, through }) => {

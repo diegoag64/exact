@@ -84,6 +84,12 @@ fn authored_inert_is_selected_from_the_compiled_prop() {
                 .contains("exact_slider_limits"),
             !kind.draws()
         );
+        assert_eq!(
+            recipe
+                .rust_flags(true, None)
+                .contains("exact_pointer_samples"),
+            !kind.draws()
+        );
         let flags: Vec<_> = recipe.swift_defines().collect();
         for markdown in [false, true] {
             let app = Configuration {

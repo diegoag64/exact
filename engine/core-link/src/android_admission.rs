@@ -4,9 +4,11 @@ use super::*;
 #[path = "android_interactive.rs"]
 mod interactive;
 
-/// Admission for the Android source host (LLP 1209.002 D1).
-pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
+/// Admission for the Android source host (LLP 1209.002 D1). `streams` has the rows of
+/// `event_streams`. Every other resource needs a host pack.
+pub fn check_android_source_plan(plan: &Plan, streams: &str) -> Result<(), String> {
     use exact_core_plan::vocab::{NodeType, PropId, StyleId::*};
+    use exact_plan::EventKind;
 
     if crate::plan_uses_composition(plan) {
         return Err("For compositionstart, compositionend or isComposing on Windows, supply --host-pack STAGE built with the Android hybrid host for this plan.".into());
@@ -49,12 +51,19 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     {
         return Err("An inline text run supports text, color, font styles and letter spacing. Set padding and background-color on the paragraph. Place images outside it.".into());
     }
+    let text_value =
+        |b: BindingsRow| b.direct_text(plan).is_some() || interactive::local_read(plan, b.expr);
     let supported = |b: BindingsRow, button: bool, field: bool| {
         if field {
             if b.is_prop(PropId::Value) {
                 return interactive::slot_read(plan, b.expr, exact_plan::TypeKind::String);
             }
-            if b.is_prop(PropId::Placeholder) || b.is_prop(PropId::AccessibilityLabel) {
+            if b.is_prop(PropId::Placeholder)
+                || b.is_prop(PropId::AccessibilityLabel)
+                || b.is_prop(PropId::SemanticTag)
+                || b.is_prop(PropId::TextAxis)
+                || b.is_style(FieldSizing)
+            {
                 return b.direct_text(plan).is_some();
             }
             if b.is_prop(PropId::Type) {
@@ -79,7 +88,7 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
                 .is_some_and(|src| src.starts_with("assets/"));
         }
         if b.is_prop(PropId::Text) {
-            return b.direct_text(plan).is_some() || interactive::local_read(plan, b.expr);
+            return text_value(b);
         }
         let style = match b.style_id() {
             Some(
@@ -90,6 +99,8 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
             Some(RowGap | ColumnGap) => true,
             Some(AccentColor | ColorScheme | BackgroundColor) => true,
             Some(BackgroundImage | BoxShadow) => true,
+            Some(Rotate | RotateAxis | Scale | TransformOrigin) => true,
+            Some(Translate | TranslatePercent | TranslateZ) => true,
             Some(
                 LineHeight | LineClamp | WhiteSpace | TextAlign | TextWrapStyle | OverflowWrap,
             ) => !paragraphs,
@@ -101,11 +112,20 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
                     || crate::parse_style(plan, &b, &value).is_some()
             })
     };
+    let image_label = |n: &exact_plan::NodesRow, b: BindingsRow| {
+        n.node_type == NodeType::Image as u8 && b.is_prop(PropId::AccessibilityLabel)
+    };
+    if plan.nodes.iter().any(|n| {
+        exact_core_plan::node_bindings(plan, &n).any(|b| image_label(&n, b) && !text_value(b))
+    }) {
+        return Err("On Windows, write an image's alt as text or as a template of local state, such as alt=`Photo ${count}`. For another alt, supply --host-pack STAGE.".into());
+    }
     if !plan.nodes.iter().all(|n| {
         let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
-        let input = exact_core_plan::handles(plan, &n, exact_plan::EventKind::Input);
+        let hears = |event| exact_core_plan::handles(plan, &n, event);
+        let input = hears(EventKind::Input);
         let field = n.node_type == NodeType::TextInput as u8
-            && n.handlers.len == 1
+            && n.handlers.len == 1 + u32::from(hears(EventKind::Submit))
             && input
             && exact_core_plan::node_bindings(plan, &n).any(|b| b.is_prop(PropId::Value));
         ((button && !input)
@@ -115,19 +135,28 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
                     NodeType::from_wire(n.node_type),
                     Some(NodeType::View | NodeType::Text | NodeType::Image)
                 )))
-            && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button, field))
+            && exact_core_plan::node_bindings(plan, &n)
+                .all(|b| image_label(&n, b) || supported(b, button, field))
     }) || !looks().all(|id| supported(plan.binding(id), false, false))
         || !interactive::supported(plan)
-        || !plan.resources.is_empty()
+        || !(plan.resources.iter()).all(|r| interactive::stream(plan, &r, streams))
+        || !(plan.sources.iter()).all(|s| plan.resources.iter().any(|r| r.source == s.name))
         || !plan.routes.is_empty()
         || !plan.timers.is_empty()
-        || !plan.sources.is_empty()
         || !plan.keyframes.is_empty()
         || plan.root_settings_required()
         || exact_core_plan::wakelock_required(plan)
+        || exact_core_plan::window_requests_required(plan)
         || (paragraphs && crate::plan_needs_tier2_text(plan))
     {
-        return Err("Windows source builds support views, text, bundled images, buttons, keyed rows and text inputs with local state. Supply --host-pack STAGE for another app.".into());
+        return Err("Windows source builds support views, text, bundled images, buttons, keyed rows and text inputs with local state, declared sounds and `event_streams`. Supply --host-pack STAGE for another app.".into());
+    }
+    // The core linker refuses the same values, but only after the build has staged its files.
+    let admission =
+        super::android_target().admit_on(AdmissionHost::AndroidCanvas, plan, |_, _| {})?;
+    if let Some(key) = admission.missing.keys().next() {
+        let name = key.rsplit('.').next().unwrap().replace('_', "-");
+        return Err(format!("Android cannot present this use of `{name}`. Run exact check android to find it and see what Android accepts."));
     }
     Ok(())
 }
@@ -149,14 +178,15 @@ pub fn check_android_commands(
     let mut check = Ok(());
     exact_core_plan::any_command(plan, |name, arity| {
         check = match (name, arity) {
-            ("focus" | "selectText", 1) | ("blur", 0 | 1) | ("setSelectionRange", _) if fields => Ok(()),
-            ("focus" | "selectText" | "blur" | "setSelectionRange", _) => {
-                Err("Use focus(id), selectText(id), blur(), blur(id) or setSelectionRange(id, start, end) with --cfg exact_field_commands")
+            ("focus" | "selectText", 1) | ("blur", 0 | 1) | ("setSelectionRange" | "format", _) if fields => Ok(()),
+            ("focus" | "selectText" | "blur" | "setSelectionRange" | "format", _) => {
+                Err("Use focus(id), selectText(id), blur(), blur(id), setSelectionRange(id, start, end) or format(id, command) with --cfg exact_field_commands")
             }
             ("scrollIntoView", 4 | 7) if reveals => Ok(()),
             ("scrollIntoView", _) => {
                 Err("Use element or keyed scrollIntoView with --cfg exact_list_reveals")
             }
+            ("scrollBy", _) if !reveals => Err("scrollBy requires --cfg exact_list_reveals"),
             ("captureScreenshot", _) if !captures => {
                 Err("captureScreenshot requires --cfg exact_native --cfg exact_canvas_capture")
             }
@@ -187,6 +217,8 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
         InitialColour,
         Input(String),
         DateStep,
+        MarkdownPills,
+        Format,
         Frame(String),
         FrameCommand(String),
         Decorations(String),
@@ -212,6 +244,11 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
     {
         gaps.entry(Gap::Seek).or_default();
     }
+    if !crate::plan_uses_markdown_field(p)
+        && exact_core_plan::any_command(p, |name, _| name == "format")
+    {
+        gaps.entry(Gap::Format).or_default();
+    }
     let commands = |wrong: fn(&str, u64) -> bool| exact_core_plan::any_command(p, wrong);
     if commands(|name, n| name == "requestPictureInPicture" && n != 1) {
         gaps.entry(Gap::PictureOptions).or_default();
@@ -227,6 +264,12 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
         if let Some(step) = exact_core_plan::unkept_date_step(p, &node) {
             let site = AdmissionSite::NodeBinding(NodesId(i as u32), step);
             record(Gap::DateStep, site);
+        }
+        if let Some(id) = crate::atoms::markdown_pills(p, &node) {
+            record(
+                Gap::MarkdownPills,
+                AdmissionSite::NodeBinding(NodesId(i as u32), id),
+            );
         }
         for b in exact_core_plan::node_bindings(p, &node) {
             let kind = if field {
@@ -435,6 +478,16 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 "host.android.iframe".into(),
                 message,
                 r#"Use an HTTPS source with a `partition`, or an HTTPS or data:text/html source with sandbox="" or sandbox="allow-scripts". It takes the load, navigate, currententrychange, navigatesuccess and navigateerror handlers, message with `messageOrigins`, and newwindow with a `partition`."#.into(),
+            ),
+            Gap::MarkdownPills => (
+                "prop.markup".into(),
+                r#"Android draws the `atoms` of a plain `textarea` and not of one with `markup="markdown"`."#.into(),
+                "Remove `markup` to keep the pills, or remove `atoms` and `atomFaces` to keep the Markdown styles.".into(),
+            ),
+            Gap::Format => (
+                "command.format".into(),
+                r#"`format` needs a `textarea markup="markdown"`, and this app has none."#.into(),
+                r#"Add `markup="markdown"` to the `textarea` with that `id`, or remove the command."#.into(),
             ),
             Gap::Atoms(message) => (
                 "prop.atomFaces".into(),

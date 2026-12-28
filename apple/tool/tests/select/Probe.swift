@@ -10,6 +10,7 @@ final class Snapshot {
   var style = ExactSceneTextStyle()
   var insets: ExactSceneFieldInsets?
   var ink: ExactSceneTextColour?
+  var face: ExactSceneButtonFace?
   var size: Float?
   var covered = false
   func inert(_ id: UInt32) -> Bool { covered }
@@ -23,7 +24,7 @@ final class Snapshot {
   var titles: [UInt32: String] = [2: "Landscape", 3: "Portrait", 4: "Square"]
   var grouped: [UInt32: [UInt32]] = [:]
   func children(_ id: UInt32) -> [UInt32] { grouped[id] ?? options }
-  func name(_ id: UInt32) -> String { titles[id]! }
+  func name(_ id: UInt32) -> String { titles[id] ?? "" }
   func text(_ id: UInt32) -> String { id == 1 ? value : titles[id]! }
   func option(_ id: UInt32) -> (value: String, name: String?) {
     (values[id] ?? titles[id]!, names[id])
@@ -39,6 +40,7 @@ final class Snapshot {
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     if table == .text && bound { return ExactSceneText() as? T }
+    if table == .buttonface { return face as? T }
     if table == .fieldinsets { return insets as? T }
     if table == .textstyle { return style as? T }
     return table == .textcolour ? ink as? T : nil
@@ -84,6 +86,17 @@ struct Probe {
       host.syncSelectFace(1)
       button.layoutIfNeeded()
     }
+    for (index, size) in [UIButton.Configuration.Size.mini, .small, .medium, .large, .large]
+      .enumerated()
+    {
+      scene.face = ExactSceneButtonFace()
+      scene.face?.control_size = UInt32(index + 1)
+      sync()
+      precondition(button.configuration?.buttonSize == size)
+    }
+    scene.face = nil
+    sync()
+    precondition(button.configuration?.buttonSize == UIButton.Configuration.plain().buttonSize)
     scene.style.alignment = SceneKernelTextAlign.right.rawValue + 1
     sync()
     precondition(button.currentTitle == "Portrait")
@@ -194,11 +207,14 @@ struct Probe {
     precondition(button.isEnabled && button.currentTitle == "Portrait")
     precondition(button.contentHorizontalAlignment == .leading)
     precondition(button.configuration?.baseForegroundColor == nil)
+    precondition(!button.titleLabel!.adjustsFontSizeToFitWidth, "an ordinary choice shrank")
     button.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+    button.updateTraitsIfNeeded()
     button.bounds.size.width = 65
     sync()
     let expected = UIFont.preferredFont(forTextStyle: .body, compatibleWith: button.traitCollection)
     precondition(button.titleLabel!.font.pointSize == expected.pointSize)
+    precondition(button.titleLabel!.adjustsFontSizeToFitWidth, "a large choice was cut")
     scene.size = 42
     sync()
     precondition(button.titleLabel!.font.pointSize == 42)
@@ -314,6 +330,11 @@ struct Probe {
     scene.names = [:]
     sync()
     precondition(button.accessibilityValue == nil)
+    scene.titles[1] = "Orientation"
+    scene.titles[3] = "Portrait"
+    sync()
+    precondition(button.accessibilityValue == "Portrait", "a named select keeps its choice quiet")
+    scene.titles[1] = nil
 
     let decomposed = "\u{304b}\u{3099}"
     scene.titles[3] = "Portrait"

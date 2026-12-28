@@ -1,5 +1,5 @@
-//! Native buffer uploads pack disjoint writes into shared staging chunks,
-//! one command encoder and one submission per contiguous write run (LLP 1177.010 W1, W10).
+//! Native buffer uploads pack disjoint writes into shared staging chunks, in one
+//! submission for each contiguous write run (LLP 1177.010 W1, W10).
 #![cfg(not(target_arch = "wasm32"))]
 
 use exact_gpu_device::*;
@@ -218,7 +218,6 @@ fn packed_cost_law(unpacked: bool, records: u32) -> Result<String, String> {
     let max_chunks = dirty_bytes.div_ceil(2 * 1024 * 1024);
 
     let alloc_before = device.staging_allocations();
-    let enc_before = device.upload_encoders();
     let sub_before = device.upload_submissions();
     let bytes_before = device.uploaded_bytes();
 
@@ -226,7 +225,6 @@ fn packed_cost_law(unpacked: bool, records: u32) -> Result<String, String> {
     wait_replies(&mut device, None);
 
     let allocs = device.staging_allocations() - alloc_before;
-    let encoders = device.upload_encoders() - enc_before;
     let submissions = device.upload_submissions() - sub_before;
     let written = device.uploaded_bytes() - bytes_before;
     let got = readback(&mut device, tex, height, 3, 1);
@@ -236,18 +234,13 @@ fn packed_cost_law(unpacked: bool, records: u32) -> Result<String, String> {
         ));
     }
     let summary = format!(
-        "records={records} ranges={} bytes={dirty_bytes} unpacked={unpacked}: staging={allocs} (bound {max_chunks}), encoders={encoders} (bound 1), submissions={submissions} (bound 1), written={written}",
+        "records={records} ranges={} bytes={dirty_bytes} unpacked={unpacked}: staging={allocs} (bound {max_chunks}), submissions={submissions} (bound 1), written={written}",
         frame.commands.len()
     );
     eprintln!("PACKED_UPLOAD {summary}");
     if allocs > max_chunks {
         return Err(format!(
             "staging allocations {allocs} exceeded bound {max_chunks} ({summary})"
-        ));
-    }
-    if encoders != 1 {
-        return Err(format!(
-            "upload encoders {encoders} exceeded bound 1 ({summary})"
         ));
     }
     if submissions != 1 {
@@ -265,7 +258,7 @@ fn packed_cost_law(unpacked: bool, records: u32) -> Result<String, String> {
 
 #[cfg(debug_assertions)]
 #[test]
-fn packed_uploads_bound_staging_encoders_and_submissions() {
+fn packed_uploads_bound_staging_and_submissions() {
     for records in [8_000u32, RECORDS] {
         packed_cost_law(false, records).unwrap();
     }
@@ -288,8 +281,6 @@ fn seeded_unpacked_upload_is_refused() {
 
 #[cfg(debug_assertions)]
 const BELT_MAX_CHUNKS: usize = 4;
-#[cfg(debug_assertions)]
-const BELT_MAX_STAGED: usize = 4 * 1024 * 1024;
 #[cfg(debug_assertions)]
 const BELT_MAX_OPS: usize = 8_192;
 
@@ -370,18 +361,13 @@ fn belt_retention_check(keep_all: bool) -> Result<(), String> {
     if got != expected {
         return Err("small frames' GPU bytes diverged after 256 MiB spike".into());
     }
-    let (chunks, staged_cap, ops_cap) = device.belt_retained();
+    let (chunks, ops_cap) = device.belt_retained();
     eprintln!(
-        "BELT_RETENTION keep_all={keep_all} after 256 MiB + 10 small: chunks={chunks} (max {BELT_MAX_CHUNKS}), staged_cap={staged_cap} (max {BELT_MAX_STAGED}), ops_cap={ops_cap} (max {BELT_MAX_OPS}), steady_allocs={steady_allocs}"
+        "BELT_RETENTION keep_all={keep_all} after 256 MiB + 10 small: chunks={chunks} (max {BELT_MAX_CHUNKS}), ops_cap={ops_cap} (max {BELT_MAX_OPS}), steady_allocs={steady_allocs}"
     );
     if chunks > BELT_MAX_CHUNKS {
         return Err(format!(
             "retained chunks {chunks} exceeded ceiling {BELT_MAX_CHUNKS}"
-        ));
-    }
-    if staged_cap > BELT_MAX_STAGED {
-        return Err(format!(
-            "retained staged capacity {staged_cap} exceeded ceiling {BELT_MAX_STAGED}"
         ));
     }
     if ops_cap > BELT_MAX_OPS {

@@ -90,6 +90,8 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
         width: f32::INFINITY,
         min_content: false,
         slider: false,
+        #[cfg(exact_host_appkit)]
+        control: None,
     };
     let [w_single, _, _] = f(&single);
     assert_eq!(w_single, 40.0);

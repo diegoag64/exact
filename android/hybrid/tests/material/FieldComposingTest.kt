@@ -1,9 +1,13 @@
 package exact.android
 
 import android.app.Activity
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Looper
 import android.text.Editable
+import android.text.Spanned
+import android.text.method.DigitsKeyListener
+import android.text.style.StyleSpan
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -30,6 +34,8 @@ import org.robolectric.util.ReflectionHelpers
 class Restarts : ShadowInputMethodManager() {
     val restarted = mutableListOf<View>()
     @Implementation override fun restartInput(view: View) { restarted += view }
+    /** What `setText` calls since API 33. It too drops the letters on their way. */
+    @Implementation(minSdk = 33) fun invalidateInput(view: View) { restarted += view }
 }
 
 /** A bound field while a keyboard marks the word it writes: what the app hears, and when its answer applies. */
@@ -167,6 +173,13 @@ class FieldComposingTest {
         fields.endComposition()
         assertTrue(!marked)
         heard()
+        write("")
+        assertEquals("", edit.text.toString())
+        heard()
+    }
+
+    @Test fun theAppHearsNothingOfTheConnectionThatSetTextCloses() {
+        val keyboard = keyboard("yes")
         // Android restarts the input inside setText, which closes the connection on the old text.
         edit.setEditableFactory(object : Editable.Factory() {
             override fun newEditable(source: CharSequence): Editable {
@@ -174,9 +187,36 @@ class FieldComposingTest {
                 return super.newEditable(source)
             }
         })
-        write("")
-        assertEquals("", edit.text.toString())
+        write("YES")
+        assertEquals("YES", edit.text.toString())
         heard()
+    }
+
+    @Test @Config(shadows = [Restarts::class]) fun theConnectionOutlivesAValueThatMovesTheCaret() {
+        val keyboard = keyboard()
+        val restarted = Shadow.extract<Restarts>(edit.context.getSystemService(InputMethodManager::class.java)).restarted
+        keyboard.commitText("hello", 1)
+        restarted.clear()
+        write("")
+        assertEquals("A restart drops the letters on their way", emptyList<View>(), restarted)
+        keyboard.commitText("t", 1)
+        assertEquals("t", edit.text.toString())
+        heard("hello", "t")
+        // The caret stays, so only a restart tells the keyboard that the text is another.
+        write("T")
+        assertEquals(listOf<View>(edit), restarted)
+    }
+
+    @Test fun aValueThatMovesTheCaretKeepsNoPastedStyleAndNoRuleOfTheKeyboard() {
+        keyboard("ab")
+        edit.text!!.setSpan(StyleSpan(Typeface.BOLD), 0, 2, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        edit.keyListener = DigitsKeyListener.getInstance("0123456789")
+        write("\$1,200")
+        assertEquals("\$1,200", edit.text.toString())
+        assertEquals(6, edit.selectionEnd)
+        assertEquals(0, edit.text!!.getSpans(0, 6, StyleSpan::class.java).size)
+        edit.append("x3")
+        assertEquals("\$1,2003", edit.text.toString())
     }
 
     @Test @Config(shadows = [Restarts::class]) fun theKeyboardForgetsTheWordThatASubmitEnds() {

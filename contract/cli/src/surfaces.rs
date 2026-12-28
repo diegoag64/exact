@@ -57,6 +57,16 @@ pub fn declare(
     Ok(())
 }
 
+/// Why a build refuses `color(…)` on a canvas that a game, a shader or a 2D drawer draws.
+pub fn takes_no_colour(name: &str) -> String {
+    format!("surface {name:?} takes no color(…). Only a Rust type under \"surfaces\" in app.json gets a colour.")
+}
+
+/// Why a build refuses arguments on the canvas of a game, which hears the app by messages alone.
+pub fn game_arguments(name: &str) -> String {
+    format!("surface {name:?} is a game, which takes no arguments. Write surface={name}(), and send each value with postMessage(text, {name:?}).")
+}
+
 /// Why a build refuses a canvas that nothing draws.
 pub fn undrawn(name: &str) -> String {
     format!("surface {name:?} has no drawer. Name its Rust type under \"surfaces\" in app.json.")

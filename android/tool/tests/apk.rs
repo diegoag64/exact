@@ -16,9 +16,10 @@ use std::{fs, path::PathBuf, time::Instant};
 const CHECKED_ROUTER: &str = "exact_core_engine::routing::checked";
 const FORMATTING: &str = "exact_core_eval::format";
 /// Hello needs no pictures, motion or component calls, even with delivery.
-const REFUSED: [&str; 9] = [
+const REFUSED: [&str; 10] = [
     "gimli::",
     "exact_core_plan::kinds::",
+    "exact_core_plan::inspection::selected::",
     "exact_canvas::",
     "exact_vector::",
     "cssparser::",
@@ -609,7 +610,7 @@ fn hourly_builds_and_verifies_both_apks() {
             &cache,
             &sdk.clang,
             plan,
-            fixed_text,
+            if fixed_text { &build::FIXED_TEXT } else { &[] },
         )
         .unwrap();
         // These fixtures bypass staging to exercise Cargo's handling of the plan path.
@@ -690,13 +691,18 @@ fn hourly_refuses_another_plan_in_hellos_session() {
     let workspace = workspace().unwrap();
     let plans = tempfile::tempdir().unwrap();
     let stage = |name: &str, plan: &exact_plan::Plan| {
-        assert_eq!(plan::is_fixed_text(plan), name == "hello", "{name}");
+        assert_eq!(
+            plan::is_fixed_text(plan),
+            matches!(name, "hello" | "replacement"),
+            "{name}"
+        );
         let path = plans.path().join(name).with_extension("plan");
         fs::write(&path, plan.encode()).unwrap();
         path
     };
     let app = |body: &str| contract::compile(&format!("component App:\n{body}")).unwrap();
     for (name, body) in [
+        ("replacement", "  view:\n    text \"Replacement\"\n"),
         ("state", "  state n = 1\n  view:\n    text `${n}`\n"),
         ("container", "  view:\n    column:\n      text \"x\"\n"),
         ("styled", "  view:\n    text \"x\" font-size=20\n"),
@@ -707,12 +713,12 @@ fn hourly_refuses_another_plan_in_hellos_session() {
     let hello = stage("hello", &hello);
     // Settings for a named target stay out of the build scripts.
     let command = ["test", "--locked", "--target", "host-tuple"];
-    let build = |plan: &Path, code: Option<&str>| {
+    let build = |plan: &Path, code: Option<&str>, flags: &[&str]| {
         let mut cargo = std::process::Command::new(env!("CARGO"));
         cargo
             .current_dir(&workspace)
             .env("EXACT_ANDROID_PLAN", plan)
-            .env("CARGO_ENCODED_RUSTFLAGS", build::FIXED_TEXT.join("\u{1f}"))
+            .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"))
             .env_remove("EXACT_ORIGIN_CODE")
             .envs(code.map(|code| ("EXACT_ORIGIN_CODE", code)))
             .args(command)
@@ -743,7 +749,7 @@ fn hourly_refuses_another_plan_in_hellos_session() {
             shared,
         ),
     ] {
-        let refused = build(&stage(name, &app(body)), given);
+        let refused = build(&stage(name, &app(body)), given, &build::FIXED_TEXT);
         let error = String::from_utf8_lossy(&refused.stderr);
         assert!(!refused.status.success() && error.contains(fix), "{error}");
     }
@@ -761,11 +767,13 @@ fn hourly_refuses_another_plan_in_hellos_session() {
         !refused.status.success() && error.contains("Set EXACT_ORIGIN_CODE to `paged+defaults`"),
         "{error}"
     );
-    let output = build(&hello, Some("paged"));
-    let shown = String::from_utf8_lossy(&output.stdout);
-    println!("{shown}{}", String::from_utf8_lossy(&output.stderr));
-    // Without its settings the file holds no test.
-    assert!(output.status.success() && shown.contains("test result: ok. 1 passed"));
+    for flags in [&build::FIXED_TEXT[..], &build::TEXT_ADMISSION[..]] {
+        let output = build(&hello, Some("paged"), flags);
+        let shown = String::from_utf8_lossy(&output.stdout);
+        println!("{shown}{}", String::from_utf8_lossy(&output.stderr));
+        // Without its settings the file holds no test.
+        assert!(output.status.success() && shown.contains("test result: ok. 1 passed"));
+    }
 }
 
 /// Links the old Hello example, which reads no plan. It reports the staged plan, as Hello's
@@ -897,21 +905,34 @@ fn a_latest_value_stream_is_shared_only_if_the_app_reads_it() {
     ] {
         fs::write(app.join(path), text).unwrap();
     }
-    for (call, shares) in [("count", false), ("steps", false), ("level", true)] {
-        let source = format!("use {call} from \"local/meter\"\ncomponent App:\n  resource value = {call}() as shape number\n  view:\n    text `${{value}}`\n");
+    for (call, task) in [
+        ("count", true),
+        ("steps", false),
+        ("steps", true),
+        ("level", true),
+    ] {
+        let shares = call == "level";
+        let change = if task {
+            "  state total = 0\n  task collect when current(value) key=value:\n    change(add)\n  action add:\n    total = total + value\n"
+        } else {
+            ""
+        };
+        let source = format!("use {call} from \"local/meter\"\ncomponent App:\n  resource value = {call}() as shape number\n{change}  view:\n    text `${{value}}`\n");
         fs::write(app.join("app.contract"), source).unwrap();
         let plan = contract::compile_path(&app.join("app.contract")).unwrap();
         let file = tmp.path().join("app.plan");
         fs::write(&file, plan.encode()).unwrap();
         let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-android-tool"))
             .arg("stage-native-views")
-            .args([&file, &app, &tmp.path().join(call)])
+            .args([&file, &app, &tmp.path().join(format!("{call}-{task}"))])
             .output()
             .unwrap();
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(result.status.success(), "{error}");
+        let changes = format!("lossless_changes={}", u8::from(task && call == "steps"));
         let flag = format!("shared_streams={}", u8::from(shares));
         let flags = String::from_utf8(result.stdout).unwrap();
+        assert!(flags.lines().any(|line| line == changes), "{call}: {flags}");
         assert!(flags.lines().any(|line| line == flag), "{call}: {flags}");
     }
 }
@@ -980,4 +1001,150 @@ fn viewport_scheme_selection_matches_the_plan_and_the_packaged_bridge() {
         let stub = ["exact.android.WindowSchemeStubKt".to_owned()].into();
         assert!(plan::check_scene_wire(&plan, &stub, "").is_err());
     }
+}
+
+#[test]
+#[ignore = "requires the Android SDK, NDK, Kotlin and JDK"]
+fn hourly_hybrid_offline_permissions() {
+    let root = workspace().unwrap();
+    let sdk = sdk::Sdk::resolve(&root, false).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::copy(root.join("apps/hello/app.json"), app.join("app.json")).unwrap();
+    let apk = scratch.path().join("app.apk");
+    let build = |offline: bool| {
+        let mut cmd = std::process::Command::new(root.join("android/hybrid/build.sh"));
+        cmd.arg(&app)
+            .args(["--profile", "release", "--out"])
+            .arg(&apk);
+        if offline {
+            cmd.arg("--offline");
+        }
+        sdk::run(&mut cmd, "build hybrid APK")
+    };
+    let check = |network: bool| {
+        let permissions = sdk::run(
+            sdk.command(&sdk.aapt2)
+                .args(["dump", "permissions"])
+                .arg(&apk),
+            "read packaged permissions",
+        )
+        .unwrap();
+        for name in ["INTERNET", "ACCESS_NETWORK_STATE"] {
+            assert_eq!(
+                permissions.contains(&format!("android.permission.{name}")),
+                network,
+                "{permissions}"
+            );
+        }
+    };
+    let source = app.join("app.contract");
+    fs::copy(root.join("apps/hello/app.contract"), &source).unwrap();
+    build(true).unwrap();
+    check(false);
+    fs::write(source, "component App:\n  view:\n    image \"https://cdn.invalid/card.png\" width=96 height=48 alt=\"\"\n").unwrap();
+    let error = build(true).unwrap_err();
+    assert!(
+        error.contains("--offline") && error.contains("image"),
+        "{error}"
+    );
+    build(false).unwrap();
+    check(true);
+}
+
+#[test]
+fn offline_build_refuses_conflicting_inputs_before_compiling() {
+    let root = workspace().unwrap();
+    let app = tempfile::tempdir().unwrap();
+    let check = |args: &[&str], reason: &str| {
+        let out = std::process::Command::new(root.join("android/hybrid/build.sh"))
+            .arg(app.path())
+            .arg("--offline")
+            .args(args)
+            .env("EXACT_ANDROID_TOOLS", "/usr/bin/false")
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{message}");
+        assert!(
+            message.contains("--offline") && message.contains(reason),
+            "{message}"
+        );
+    };
+    for flag in ["--allow-cleartext", "--all-features"] {
+        check(&[flag], flag);
+    }
+    check(&["--play-input", "play"], "--play-input");
+    fs::write(
+        app.path().join("delivery.json"),
+        r#"{"target":"android-arm64"}"#,
+    )
+    .unwrap();
+    check(&[], "delivery.json");
+}
+
+#[test]
+fn offline_build_checks_event_streams_and_signed_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = workspace().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("aapt2");
+    fs::write(
+        &tool,
+        r#"#!/bin/sh
+[ "$*" = "dump permissions ./signed.apk" ] || exit 3
+echo "uses-permission: name='$permission'"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let probe = |script: &str, permission: &str, reason: Option<&str>| {
+        let out = std::process::Command::new("sh")
+            .current_dir(dir.path())
+            .env("root", &root)
+            .env("permission", permission)
+            .args(["-ec", script])
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), reason.is_none(), "{message}");
+        if let Some(reason) = reason {
+            assert!(
+                message.contains(reason) && message.contains("--offline"),
+                "{message}"
+            );
+        }
+    };
+    let setup = r#"offline=1 stage=. app_dir=. build_tools=. allow_cleartext=0 all_features=0 play_input=
+. "$root/android/hybrid/offline.sh""#;
+    probe(
+        &format!("{setup}\nhost_tool() {{ echo stream; }}\nstage_event_streams"),
+        "",
+        Some("event_streams"),
+    );
+    // Run the verification step after signing, through the handoff to the host verifier.
+    let package = include_str!("../../hybrid/package-apk.sh");
+    let verify = package
+        .split_once("[6/6]")
+        .unwrap()
+        .1
+        .split_once('\n')
+        .unwrap()
+        .1
+        .split_once("host_tool exact-android-tool")
+        .unwrap()
+        .0;
+    let check = format!("{setup}\n{verify}");
+    for name in [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+    ] {
+        probe(&check, name, Some("signed APK"));
+    }
+    probe(
+        &check,
+        "com.example.android.permission.INTERNET_EXTRA",
+        None,
+    );
 }

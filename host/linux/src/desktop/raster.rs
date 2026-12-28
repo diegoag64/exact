@@ -61,7 +61,8 @@ const KEPT: usize = 32 * 1024 * 1024;
 pub(super) struct Outcome {
     pub row: ImageNodeRow,
     pub generation: u32,
-    pub loaded: Result<(), String>,
+    /// The natural size of the picture, or why there is none.
+    pub loaded: Result<(f32, f32), String>,
 }
 
 pub(super) fn deliver(
@@ -69,7 +70,11 @@ pub(super) fn deliver(
     results: Vec<Outcome>,
 ) -> Result<(), String> {
     for event in results {
-        let loaded = event.loaded.as_ref().map(|_| ()).map_err(String::as_str);
+        let loaded = event
+            .loaded
+            .as_ref()
+            .map(|size| *size)
+            .map_err(String::as_str);
         engine.terminal_image_result(&event.row, event.generation, loaded)?;
     }
     Ok(())
@@ -146,16 +151,20 @@ impl Opening {
         // A second use can need the original at another size immediately.
         let image =
             |b: &BindingsRow| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16;
+        let stand_in = |b: &BindingsRow| {
+            b.kind == BindingKind::Prop && b.id == PropId::ImagePlaceholder as u16
+        };
         let path = |b: BindingsRow| Some(plan.str(StrId(direct(plan.code(b.expr), Opcode::Str)?)));
         let mut seen = std::collections::HashSet::new();
         let repeated = plan.regions.iter().any(|r| r.kind == RegionKind::Each);
-        let unique =
-            single
-                && !repeated
-                && opening.aliases.is_empty()
-                && plan.bindings.iter().filter(image).all(|b| {
-                    path(b).is_some_and(|p| inputs.files.contains_key(p) && seen.insert(p))
-                });
+        let unique = single
+            && !repeated
+            && opening.aliases.is_empty()
+            && plan
+                .bindings
+                .iter()
+                .filter(|b| image(b) || stand_in(b))
+                .all(|b| path(b).is_some_and(|p| inputs.files.contains_key(p) && seen.insert(p)));
 
         // The paint can still get a different allocation, scale, transform or fit.
         let thumbnail = |node: exact_plan::NodesRow| {
@@ -227,6 +236,12 @@ fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a 
     aliases.get(source).map_or(source, String::as_str)
 }
 
+/// The source that `row` shows until its own picture is ready, or an empty one.
+fn stand_in<'a>(scene: &'a exact_scene::Snapshot, row: &ImageNodeRow) -> &'a str {
+    let row = scene.row::<exact_scene::ImageStandIn>(row.node);
+    row.map_or("", |(_, source)| source)
+}
+
 impl Cache {
     pub fn new(inputs: impl Into<Opening>, events: Sender<Action>) -> Self {
         Self {
@@ -289,6 +304,7 @@ impl Cache {
         scene: &exact_scene::Snapshot,
         rows: &[ImageNodeRow],
         drawings: &HashMap<u32, vector::Graphic>,
+        symbol: f32,
     ) -> Vec<Outcome> {
         let mut next = HashMap::new();
         let mut changes = Vec::new();
@@ -299,13 +315,13 @@ impl Cache {
             let generation = item.node.generation;
             let loaded = if row.kind == 2 {
                 match drawings.contains_key(&row.node) {
-                    true => Ok(()),
+                    true => Ok((symbol, symbol)),
                     false => Err(UNREAD.to_owned()),
                 }
             } else {
                 let source = self.opening.source(row);
                 match self.current.get(raster_key(&self.opening.aliases, &source)) {
-                    Some(State::Ready(_)) => Ok(()),
+                    Some(State::Ready(image)) => Ok(image.dimensions()),
                     Some(State::Failed(e) | State::Undecoded(e)) => Err(e.clone()),
                     _ => continue,
                 }
@@ -535,6 +551,13 @@ impl Cache {
         self.current.insert(key.to_owned(), state);
     }
 
+    /// Whether the picture of `row` itself is ready.
+    fn shows(&self, row: &ImageNodeRow) -> bool {
+        let source = self.opening.source(row);
+        let key = raster_key(&self.opening.aliases, &source);
+        matches!(self.current.get(key), Some(State::Ready(_)))
+    }
+
     pub fn resolve(
         &mut self,
         http: &impl Http,
@@ -557,6 +580,9 @@ impl Cache {
                 .item(node)
                 .is_some_and(|it| it.node.generation == generation)
         });
+        for row in rows.iter().filter(|row| !self.shows(row)) {
+            held.insert(raster_key(&self.opening.aliases, stand_in(scene, row)).into());
+        }
         held.extend(self.displayed.values().map(|url| Name::from(url.as_str())));
         self.current.retain(|url, _| held.contains(url.as_str()));
         self.small.retain(|url, _| held.contains(url.as_str()));
@@ -577,6 +603,10 @@ impl Cache {
                 let size = (device(item.node.width), device(item.node.height));
                 let cover = needed(row.fit, size);
                 self.start(http, &source, cover, &mut scratch);
+                let stand_in = stand_in(scene, row);
+                if !stand_in.is_empty() && !self.shows(row) {
+                    self.start(http, stand_in, cover, &mut scratch);
+                }
                 let source = raster_key(&self.opening.aliases, &source);
                 let state = self.current.get(source);
                 let key = (row.node, item.node.generation);
@@ -589,7 +619,9 @@ impl Cache {
                     displayed.insert(key, url.to_owned());
                     Some(image.clone())
                 };
-                let asset = ready(source).or_else(|| ready(self.displayed.get(&key)?));
+                let asset = ready(source)
+                    .or_else(|| ready(raster_key(&self.opening.aliases, stand_in)))
+                    .or_else(|| ready(self.displayed.get(&key)?));
                 photos.insert(
                     row.node,
                     Photo {

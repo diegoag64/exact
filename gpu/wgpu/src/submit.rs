@@ -42,6 +42,11 @@ fn buffer_kind(usage: BufferUsage) -> &'static str {
     .find_map(|(flag, kind)| usage.contains(flag).then_some(kind))
     .unwrap_or("buffer")
 }
+fn outside_core(format: Format) -> String {
+    format!(
+        "{format:?} storage textures are outside core WebGPU; fix: use Rgba16Float, Rgba8Unorm, R32Float or R32Uint"
+    )
+}
 impl WgpuDevice {
     #[cfg(not(target_arch = "wasm32"))]
     fn has_window(&self, surface: &SurfaceId) -> bool {
@@ -56,6 +61,31 @@ impl WgpuDevice {
         let mut textures = BTreeMap::new();
         for (index, c) in frame.commands.iter().enumerate() {
             let refused = match c {
+                #[cfg(not(target_arch = "wasm32"))]
+                Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _) if d.format.is_atomic_image() => Some("R64Uint requires native Vulkan; fix: keep the keys in a storage buffer".into()),
+                #[cfg(not(target_arch = "wasm32"))]
+                Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::StorageTextureAtomicR64Uint) =>
+                    Some("64-bit image atomics require native Vulkan; fix: keep the keys in a storage buffer".into()),
+                Command::CreateTexture(_,d) | Command::CreateMipTexture(_,d,_)
+                    if d.usage.contains(TextureUsage::STORAGE_BINDING) && !self.supports_storage_write(d.format) =>
+                    Some(outside_core(d.format)),
+                Command::CreateBindGroupLayout(_, entries) if entries.iter().any(|b| b.kind == BindingKind::TextureHeap) =>
+                    Some("texture heaps require native Metal or Vulkan; fix: bind each texture array on its own".into()),
+                Command::CreateBindGroupLayout(_, entries) => entries.iter()
+                    .filter_map(|b| b.kind.storage_format())
+                    .find(|&f| !self.supports_storage_write(f))
+                    .map(outside_core),
+                // Native storage grants enable adapter-specific format features globally.
+                // Keep color attachments within the browser contract.
+                Command::CreateRenderPipeline(_, d) if d.targets.iter().any(|t|
+                    t.blend.is_some() && matches!(t.format, Format::R32Float | Format::R32Uint)) =>
+                    Some("unsupported color blending; fix: disable blending or choose a blendable format".into()),
+                Command::CreateRenderPipeline(_, d) if d.samples == SampleCount::Four
+                    && d.targets.iter().any(|t| t.format == Format::R32Uint) =>
+                    Some("R32Uint multisampling; fix: use a single sample".into()),
+                Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _)
+                    if d.format == Format::R32Uint && d.samples == SampleCount::Four =>
+                    Some("R32Uint multisampling; fix: use a single sample".into()),
                 Command::CreateBuffer(_, d) => (d.size > max_bytes).then(|| {
                     format!(
                         "{} of {} bytes exceeds the device's limit of {max_bytes} bytes; fix: put at most {max_bytes} bytes in one buffer, counting everything that shares it",
@@ -71,7 +101,7 @@ impl WgpuDevice {
                 Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
                     textures.insert(h.index, d);
                     let limit = limits.max_texture_array_layers;
-                    if d.layers > limit {
+                    if d.array_layers() > limit {
                         return Err(Refusal {
                             command_index: index as u32,
                             reason: format!(
@@ -94,8 +124,8 @@ impl WgpuDevice {
                         });
                     }
                     let Size { width, height } = d.size;
-                    let side = limits.max_texture_dimension_2d;
-                    (width.max(height) > side).then(|| {
+                    let side = if d.shape()==TextureShape::Volume {limits.max_texture_dimension_3d} else {limits.max_texture_dimension_2d};
+                    (width.max(height).max(d.depth(0)) > side).then(|| {
                         format!(
                             "texture of {width}x{height} pixels exceeds the device's limit of {side} pixels per side; fix: make each side at most {side} pixels"
                         )
@@ -345,6 +375,7 @@ impl WgpuDevice {
     fn submit_pass_encoder(&mut self, start: u32, encoder: wgpu::CommandEncoder) {
         let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
         self.queue.submit([encoder.finish()]);
+        self.uploads.submitted();
         self.errors
             .push((self.current, start, Box::pin(scope.pop())));
         #[cfg(debug_assertions)]
@@ -380,6 +411,74 @@ impl WgpuDevice {
         } else {
             *encoder = Some((batch_start, enc));
         }
+    }
+    /// Records a run of buffer writes ahead of the passes that follow it. Commands of one
+    /// encoder run in order, so a write after a pass needs no submission of its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_run(
+        &mut self,
+        frame: &Frame,
+        run: std::ops::Range<usize>,
+        encoder: &mut Option<(u32, wgpu::CommandEncoder)>,
+    ) {
+        let start = run.start as u32;
+        #[cfg(debug_assertions)]
+        if self.uploads.stats.unpacked && run.len() > 1 {
+            for i in run {
+                if matches!(frame.commands[i], Command::WriteBuffer { .. }) {
+                    self.write_run(frame, i..i + 1, encoder);
+                    let (start, enc) = encoder.take().expect("the write's encoder");
+                    self.submit_pass_encoder(start, enc);
+                }
+            }
+            return;
+        }
+        let (batch_start, mut enc) = self.open_pass_encoder(encoder, start);
+        let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
+        let writes = frame.commands[run].iter().filter_map(|c| match c {
+            Command::WriteBuffer {
+                buffer,
+                offset,
+                bytes,
+            } => {
+                let data = arena(frame, *bytes).expect("validated range");
+                Some((buffer.index, *offset, data))
+            }
+            _ => None,
+        });
+        self.uploads
+            .record(&self.raw, &mut enc, &self.resources.buffers, writes);
+        self.errors
+            .push((self.current, start, Box::pin(scope.pop())));
+        *encoder = Some((batch_start, enc));
+    }
+    /// The queue writes at its next submission, so the passes before a write go first.
+    #[cfg(target_arch = "wasm32")]
+    fn write_run(
+        &mut self,
+        frame: &Frame,
+        run: std::ops::Range<usize>,
+        encoder: &mut Option<(u32, wgpu::CommandEncoder)>,
+    ) {
+        if let Some((batch_start, enc)) = encoder.take() {
+            self.submit_pass_encoder(batch_start, enc);
+        }
+        let start = run.start as u32;
+        let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
+        for c in &frame.commands[run] {
+            if let Command::WriteBuffer {
+                buffer,
+                offset,
+                bytes,
+            } = c
+            {
+                let data = arena(frame, *bytes).expect("validated range");
+                let target = &self.resources.buffers[&buffer.index];
+                self.uploads.write(&self.queue, target, *offset, data);
+            }
+        }
+        self.errors
+            .push((self.current, start, Box::pin(scope.pop())));
     }
     fn finish(&mut self, frame: &Frame, changes: ResourceChanges, refusal: Option<Refusal>) {
         if let Some(refusal) = refusal {
@@ -455,6 +554,29 @@ impl WgpuDevice {
                     .push((self.current, start as u32, Box::pin(scope.pop())));
                 self.park_pass_encoder(&mut encoder, batch_start, enc);
                 i += len + 1;
+            } else if matches!(
+                frame.commands[i],
+                Command::CopyBlocks { .. } | Command::CopyBlockRegion { .. }
+            ) {
+                // Buffer copies are ordered in the encoder. Queue writes still
+                // flush the batch before changing any source data.
+                let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
+                let (batch_start, mut enc) = self.open_pass_encoder(&mut encoder, start as u32);
+                // One recording scope for the run, plus the existing scope around
+                // finish() for errors deferred by native encoders.
+                loop {
+                    self.copy_blocks(&mut enc, &frame.commands[i]);
+                    if !matches!(
+                        frame.commands.get(i + 1),
+                        Some(Command::CopyBlocks { .. } | Command::CopyBlockRegion { .. })
+                    ) {
+                        break;
+                    }
+                    i += 1;
+                }
+                self.errors
+                    .push((self.current, start as u32, Box::pin(scope.pop())));
+                self.park_pass_encoder(&mut encoder, batch_start, enc);
             } else if matches!(frame.commands[i], Command::Destroy(_, _)) {
                 // Resources::remove drops wgpu handles without calling Buffer::destroy or
                 // Texture::destroy; recorded passes retain references until submit. If remove
@@ -464,37 +586,14 @@ impl WgpuDevice {
                 self.errors
                     .push((self.current, start as u32, Box::pin(scope.pop())));
             } else if matches!(frame.commands[i], Command::WriteBuffer { .. }) {
-                if let Some((batch_start, enc)) = encoder.take() {
-                    self.submit_pass_encoder(batch_start, enc);
-                }
-                let scope = self.raw.push_error_scope(wgpu::ErrorFilter::Validation);
-                let mut end = i;
-                while let Some(c) = frame.commands.get(end) {
-                    if let Command::WriteBuffer {
-                        buffer,
-                        offset,
-                        bytes,
-                    } = c
-                    {
-                        let data = arena(frame, *bytes).expect("validated range");
-                        let dst = &self.resources.buffers[&buffer.index];
-                        self.uploads
-                            .write(&self.queue, buffer.index, dst, *offset, data);
-                        #[cfg(debug_assertions)]
-                        if self.uploads.stats.unpacked {
-                            self.uploads
-                                .flush(&self.raw, &self.queue, &self.resources.buffers);
-                        }
-                    } else if create_key(c).is_none() {
-                        break;
-                    }
-                    end += 1;
-                }
-                self.uploads
-                    .flush(&self.raw, &self.queue, &self.resources.buffers);
-                self.errors
-                    .push((self.current, start as u32, Box::pin(scope.pop())));
-                i = end - 1;
+                let run = frame.commands[i..]
+                    .iter()
+                    .position(|c| {
+                        !matches!(c, Command::WriteBuffer { .. }) && create_key(c).is_none()
+                    })
+                    .map_or(frame.commands.len(), |n| i + n);
+                self.write_run(frame, i..run, &mut encoder);
+                i = run - 1;
             } else {
                 if let Some((batch_start, enc)) = encoder.take() {
                     self.submit_pass_encoder(batch_start, enc);

@@ -123,6 +123,10 @@ fn a_shelf_reports_the_id_and_the_loop_key_of_its_element() {
     assert_eq!(app.rest_on("2001"), ":2001 none");
     assert_eq!(app.rest_on("last"), "last:none none");
     let shelf = app.node("shelf");
+    assert_eq!(
+        app.scene.nodes[&shelf.0].flags & exact_android::FLAG_SCROLL_DRAGS,
+        0
+    );
     assert!(app.send(shelf, "0,0,0,0"));
     assert_eq!(app.heard(), "none:none none");
     app.press("insert");

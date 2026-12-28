@@ -35,7 +35,7 @@ function regionFragment(event){
 }
 function regionCapture(event){
   const entry=navigation.currentEntry,state=entry.getState();
-  regionState.entry=location.pathname+location.search;
+  regionState.entry=(location.pathname+location.search).replace(/^([^?]+)\/(?=\?|$)/,'$1');
   const depart=regionState.depart={key:entry.key,state};
   const {scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}=state||{};
   const compatible=typeof scope==='string'&&scope.startsWith(scopeKey);

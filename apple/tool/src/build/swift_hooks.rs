@@ -84,6 +84,8 @@ mod host_hooks;
 #[path = "row_raster.rs"]
 mod row_raster;
 pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
+#[path = "page_ground.rs"]
+mod page_ground;
 #[path = "window_hooks.rs"]
 pub(super) mod window_hooks;
 pub(super) use window_hooks::owner_policy;
@@ -152,9 +154,10 @@ pub fn emit_image_loader_hooks(source: &mut String) {
 
 impl SwiftHooks {
     fn emit_image_loader(&self, out: &mut String) {
-        out.push_str(&super::image_loader_swift(
+        out.push_str(&super::images::image_readers(
             self.image_data,
             self.image_cache_only,
+            self.source_pictures,
         ));
         out.push_str("extension SceneImageView {\n");
         methods! { out, "@inline(__always) ";
@@ -227,6 +230,22 @@ pub(super) enum DeliveryHooks {
 pub(super) struct LayoutPan {
     axis: bool,
     selection: bool,
+}
+
+pub(super) fn multiple_ports(plan: &exact_plan::Plan) -> bool {
+    use exact_schema::NodeType;
+    selection::textarea(plan)
+        || plan
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::List | NodeType::ScrollView)
+                )
+            })
+            .nth(1)
+            .is_some()
 }
 
 // The alternatives of a region share one position in the parent. A loop can
@@ -353,6 +372,7 @@ pub(super) struct SwiftHooks {
     pub inline_controls: bool,
     pub text_controls: bool,
     pub button: bool,
+    pub destructive_button: bool,
     pub radio_segments: bool,
     pub field: bool,
     pub header_search: bool,
@@ -369,6 +389,7 @@ pub(super) struct SwiftHooks {
     pub undo_button: bool,
     pub pad_buttons: bool,
     pub press_detail: bool,
+    pub press_activation: bool,
     pub key_target: bool,
     pub press_pointer: bool,
     pub key_caps: bool,
@@ -383,9 +404,12 @@ pub(super) struct SwiftHooks {
     pub icon_rows: bool,
     /// `host.ios.infoPlist` gives that menu items of its own.
     pub icon_items: bool,
+    pub local_collection: bool,
     pub button_hints: bool,
     pub access_options: bool,
+    pub accessibility_actions: bool,
     pub access_focus: bool,
+    pub access_disabled: bool,
     pub textarea: bool,
     pub field_selection: bool,
     pub smart_typing: bool,
@@ -410,6 +434,7 @@ pub(super) struct SwiftHooks {
     pub measured_checks: bool,
     /// A label can own the selection of its paragraph.
     pub selected_labels: bool,
+    pub vertical_input: bool,
     pub growing_textarea: bool,
     pub markdown: bool,
     pub native_hints: bool,
@@ -435,9 +460,12 @@ pub(super) struct SwiftHooks {
     pub image_events: super::images::ImageEvents,
     pub later_rows: bool,
     pub image_data: bool,
+    pub source_pictures: bool,
     pub image_cache_only: bool,
     pub image_edges: bool,
     pub symbol_paint: bool,
+    pub symbol_replace: bool,
+    pub symbol_value: bool,
     pub reader: Option<super::reader::Reader>,
     pub video: bool,
     pub playback: crate::admit::Playback,
@@ -447,6 +475,7 @@ pub(super) struct SwiftHooks {
     pub background_calls: bool,
     pub menu_interactions: bool,
     pub select_control: bool,
+    pub sized_select: bool,
     pub live_options: bool,
     pub option_groups: bool,
     pub option_lines: bool,
@@ -459,6 +488,8 @@ pub(super) struct SwiftHooks {
     pub slider_thumbless: bool,
     pub select_wheel: bool,
     pub slider_limits: bool,
+    pub keyboard_context: bool,
+    pub slider_marks: bool,
     pub suggestions: bool,
     pub date_suggestions: bool,
     pub switch_control: bool,
@@ -478,20 +509,28 @@ pub(super) struct SwiftHooks {
     pub scroll_edge: bool,
     pub refresh: bool,
     pub motion: bool,
+    pub shared_press: bool,
     pub scroll_timelines: bool,
     pub view_timelines: bool,
     pub drag_timelines: bool,
     pub native_tab_bar: bool,
+    pub tab_placement: bool,
     pub remote_tab_icons: bool,
     pub custom_fonts: bool,
     pub font_lines: bool,
+    pub numerals: bool,
     pub face_options: bool,
+    pub inset_clip: bool,
+    /// A subtree stops the reader's text size from growing.
+    pub text_size_limit: bool,
     pub symbol_variants: bool,
     pub app_fonts: Vec<String>,
     pub app_accent: Option<[u32; 2]>,
+    pub accent_follows_dial: bool,
     pub window_tint: bool,
     pub hover: bool,
     pub pointer_events: bool,
+    pub pointer_samples: bool,
     pub context_events: bool,
     pub visual_effects: bool,
     pub snap: bool,
@@ -520,6 +559,8 @@ pub(super) struct SwiftHooks {
     pub chrome_readouts: bool,
     pub chrome_prominence: bool,
     pub header_default: bool,
+    pub bar_axis: bool,
+    pub back_display: bool,
     pub viewport: bool,
     pub fold_env: bool,
     pub keyboard_geometry: bool,
@@ -533,7 +574,7 @@ pub(super) struct SwiftHooks {
     pub canvas: bool,
     pub worlds: bool,
     pub world_selector: String,
-    pub contact_surfaces: Vec<String>,
+    pub contact_surfaces: Vec<(String, u8)>,
     pub surfaces: bool,
     pub surface_events: bool,
     pub sdui: bool,
@@ -592,14 +633,19 @@ pub(super) struct SwiftHooks {
     pub route_splits: Vec<(u32, u32, u32, u32)>,
     pub route_sheet_sizes: Vec<(exact_plan::RoutesId, bool, Option<f64>)>,
     pub route_detents: Vec<(u32, Vec<String>)>,
+    pub page_detents: Vec<(u32, Vec<String>)>,
+    pub report_stop: bool,
     pub selected_stop: bool,
     pub route_grabber: bool,
+    /// A page chooses among the stops of its sheet route.
+    pub sheet_stops: bool,
+    pub sheet_placements: Vec<(u32, String)>,
     pub sheet_options: Vec<(exact_plan::RouteSheetOptionsRow, Option<String>)>,
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
     pub tier2_stress_lab: bool,
-    /// Whether the canonical renderer draws the pages (LLP 1172.023.007).
-    pub canonical: bool,
+    /// Whether the uniform renderer draws the pages (LLP 1172.023.007).
+    pub uniform: bool,
 }
 
 // A resident session keeps its turn records inside the constructor.
@@ -724,6 +770,12 @@ impl SwiftHooks {
     pub(super) fn emit(&self, out: &mut String) {
         out.reserve(8192);
         self.emit_scroll_links(out);
+        if self.scroll
+            && !self.canvas
+            && (self.owner.sibling_scrolls || self.owner.status_bar_ports || self.owner.reloadable)
+        {
+            out.push_str(include_str!("../../../scroll/StatusBar.swift"));
+        }
         let universal = self.universal_readers();
         let mut scroll = swift(self.scroll_touch, "SceneTapScroll", "UIScrollView");
         if self.scroll && !self.canvas && (self.owner.sibling_scrolls || self.owner.reloadable) {
@@ -735,26 +787,34 @@ impl SwiftHooks {
             let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
             scroll = "ViewportScroll";
         }
-        if self.scroll && !self.canvas && self.owner.scroll_geometry {
+        let geometry = self.scroll && !self.canvas && self.owner.scroll_geometry;
+        if geometry {
             let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
+            out.when(
+                self.owner.scroll_phase,
+                include_str!("../../../scroll/ScrollPhase.swift"),
+            );
             scroll = "GeometryScroll";
         }
         if self.snap {
             let _ = writeln!(out, "typealias SnapScrollBase = {scroll}");
             scroll = "SnapScroll";
         }
-        if self.scroll
+        let row_reveal = self.owner.smooth_row || self.owner.reloadable;
+        let end_reveal =
+            self.scroll && self.owner.element_scroll && (self.owner.smooth_end || row_reveal);
+        let resize = self.scroll
             && self.owner.element_scroll
-            && (self.owner.resize_end || self.owner.reloadable)
-        {
+            && (self.owner.resize_end || self.owner.reloadable);
+        if !end_reveal && (resize || (geometry && self.owner.scroll_phase)) {
+            *out += "private func endRevealActive(_: UIScrollView) -> Bool { false }\n";
+        }
+        if resize {
             let _ = writeln!(out, "typealias ResizeScrollBase = {scroll}");
             out.push_str(include_str!("../../../reveal/ResizeScroll.swift"));
             scroll = "ResizeScroll";
         }
-        let row_reveal = self.owner.smooth_row || self.owner.reloadable;
-        let end_reveal =
-            self.scroll && self.owner.element_scroll && (self.owner.smooth_end || row_reveal);
         if end_reveal {
             let _ = writeln!(out, "typealias EndRevealScrollBase = {scroll}");
             out.push_str(include_str!("../../../reveal/EndReveal.swift"));
@@ -782,7 +842,9 @@ impl SwiftHooks {
             scroll = "DragScroll";
         }
         let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
-        if self.row_recycle && (self.owner.scroll_completion || universal) {
+        if self.row_recycle
+            && (self.owner.scroll_completion || self.owner.scroll_phase || universal)
+        {
             scroll = "CompletionScroll";
         } else if self.row_recycle && self.owner.scroll_changes {
             scroll = "ReportingScroll";
@@ -791,7 +853,7 @@ impl SwiftHooks {
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
-            swift(self.press_detail && !self.appearance, "PressControl", swift(self.appearance, "SceneControl", self.plain_control())),
+            swift(self.press_activation && !self.appearance, "PressControl", swift(self.appearance, "SceneControl", self.plain_control())),
             swift(self.appearance, "SceneScroll", scroll),
             swift(self.appearance, "SceneBox", "UIView"),
             swift(self.typography, "TypographyLabel", label)
@@ -824,15 +886,35 @@ struct HistoryPop {
             !self.scroll_touch && !self.hrefs => ["typealias SceneControlBase = UIControl\n"];
             !self.scroll_touch && self.button => ["typealias SceneButtonBase = UIButton\n"];
             !self.row_recycle => ["typealias RowRecyclePlan = Void\ntypealias RecycledViews = Void\n"];
+            !self.text_size_limit => ["@inline(__always) func limitedBody(_: SessionView, _: UInt32, _ body: UIFont) -> UIFont { body }\n\
+                 @inline(__always) func withTextSizeLimits<T>(_ nodes: T, _: Revision) -> T { nodes }\n"];
             self.sdui => ["typealias ExactSduiHostRef = ExactSduiSessionBridge\n"]
                 else "typealias ExactSduiHostRef = Void\n";
         }
+        out.when(
+            self.pointer_events && !self.pointer_samples,
+            r#"
+@MainActor struct PointerSamples {
+  @inline(__always) static func location(_ touch: UITouch, in view: UIView?) -> CGPoint {
+    touch.location(in: view)
+  }
+  @inline(__always) static func history(_: UIEvent, _: UITouch) -> [UITouch]? { nil }
+  @inline(__always) var full: Bool { false }
+  @inline(__always) func append(_: CGPoint, _: UITouch) {}
+  @inline(__always) func take() -> String { "" }
+}
+"#,
+        );
         out.when(!self.pointer_events, "@inline(__always) func applyPointer(_: SessionView, _: Snapshot, _: UIView, _: UInt32, _: Bool) {}\n");
         out.push_str("extension SessionView {\n");
         let field = [
             (self.field, "fieldFace(id);"),
             (
                 self.field_decorations,
+                " (views[id] as? UITextField)?.applyDecorations();",
+            ),
+            (
+                self.field_decorations && self.textarea,
                 " (views[id] as? DecoratedTextArea)?.applyDecorations();",
             ),
             (
@@ -847,7 +929,9 @@ struct HistoryPop {
             (true, false) => "buttonFace(id)",
             _ => "",
         };
-        let face = format!("{field} {button}");
+        // A control draws with the limit that this sets on its view.
+        let limit = swift(self.text_size_limit, "limitTextSize(id); ", "");
+        let face = format!("{limit}{field} {button}");
         out.method("@inline(__always) ", "controlFace(_ id: UInt32)", &face);
         if !self.text_styles {
             // NSString compares UTF-16 code units literally and keeps the UTF-8 iterator out of Hello.
@@ -874,6 +958,10 @@ struct HistoryPop {
             out.when(
                 self.pointer_events,
                 "    if hasPointer(view) { return false }\n",
+            );
+            out.when(
+                self.selected_labels,
+                "    if showsSelection(view) { return false }\n",
             );
             out.when(controls, "    if view is InlineLabel { return false }\n");
             let interactive = swift(menu_interactions, "!hasMenuInteraction(view)", "true");
@@ -1014,6 +1102,7 @@ struct HistoryPop {
                 self.line_field().0
             );
             out.when(!self.padded_fields, "  @inline(__always) func applyFieldInsets(_ field: UITextField, _ id: UInt32) {}\n  @inline(__always) func fieldContentInsets(_ id: UInt32) -> UIEdgeInsets { .zero }\n");
+            out.when(self.field_decorations, "  func retireDecorations(_ input: TextInputView) { FieldPaintCompletion.cancel(input) }\n");
             let listens = self.field_input
                 || self.development
                 || self.navigation_acceptance

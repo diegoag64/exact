@@ -6,7 +6,9 @@ protocol AccountWindow: AnyObject {
   /// The page it shows; nil without one, or once that page is going.
   var page: SessionView? { get }
   /// Puts a page that shows `raw` from `url` on, or nothing, in the place of the one before.
-  func replace(at url: String, with raw: UnsafeMutableRawPointer?)
+  func replace(
+    at url: String, with raw: UnsafeMutableRawPointer?, pictures: ((AnyObject) -> Void)?
+  )
   /// The login changed: its page goes in this turn with all that it presents. `opened` is false
   /// for a window that has shown no mount yet.
   func leave(opened: Bool)
@@ -103,7 +105,8 @@ class AccountWindows: NSObject {
       windows[id]?.mount = mount
       if mount != 0 { windows[id]?.opened = true }
       window.replace(
-        at: shown.url, with: mount == 0 ? nil : exact_account_origin_window_view(origin, id))
+        at: shown.url, with: mount == 0 ? nil : exact_account_origin_window_view(origin, id),
+        pictures: host?.entries.showPictures)
     }
   }
 

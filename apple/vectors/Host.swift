@@ -182,6 +182,7 @@ extension SessionView {
       (view.vector, view.site, vector.frame) = (vector, row.site, view.bounds)
     }
     guard let vector = view.vector else { return }
+    updateVectorAnimation(self, vector)
     #if VECTOR_ACCEPTANCE
       if seeded("vector-extra-work") {
         vector.textColor = .magenta
@@ -321,3 +322,5 @@ extension SessionView {
     }
   }
 #endif
+
+@inline(__always) private func updateVectorAnimation(_: some UIView, _: VectorView) {}

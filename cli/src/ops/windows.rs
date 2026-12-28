@@ -45,6 +45,16 @@ fn platform() -> Result<(), String> {
 fn probe(runner: api::Runner, release: bool) -> Result<PathBuf, String> {
     let program = runner.program();
     let (path, answer) = stage::installed(&format!("{program}{}", std::env::consts::EXE_SUFFIX));
+    verify_runner(runner, release, path, answer)
+}
+
+fn verify_runner(
+    runner: api::Runner,
+    release: bool,
+    path: PathBuf,
+    answer: Option<String>,
+) -> Result<PathBuf, String> {
+    let program = runner.program();
     let protocol = api::protocol(runner);
     let fix = || {
         let features = match runner {
@@ -108,12 +118,14 @@ pub(super) fn check(root: &Path, map: &contract::SourceMap, plan: &Plan) -> Vec<
     let mut refusals = match api::admit(plan, &app) {
         Ok(_) => {
             let script = exact_core_plan::has_app_sources(plan);
-            let script = script.then(|| functions(map, plan, false));
+            let script =
+                script.then(|| functions(map, plan, false).map(|bytes| app.module = bytes));
             let modules = providers::collect(root, plan, &mut app).err();
             let errors = script
                 .and_then(Result::err)
                 .into_iter()
                 .chain(modules)
+                .chain(app.check_id(plan).err())
                 .chain(surfaces(map, plan).err());
             errors.map(api::Refusal::from).collect()
         }
@@ -622,6 +634,76 @@ fn watch(root: &Path) -> InputWatch {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn seeded_a_download_needs_an_app_id_at_check_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("app.contract");
+        fs::write(
+            &path,
+            r#"component App:
+  mutation photo as shape string
+  action show:
+    send photo = ask("first")
+  view:
+    button "Show" press=show
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("app.ts"),
+            r#"import { fetch } from "exact:http";
+export const grants = `net.fetch https://photos.example.com
+fs.write app:/data/photos`;
+export function ask(token: string): string {
+  const reply = fetch("https://photos.example.com/thumbs/1", {
+    headers: { Authorization: "Bearer " + token },
+    exactBodyTo: "app:/data/photos/7/1.png"
+  });
+  if (!reply.exactBodyTo) throw new Error("Could not load the thumbnail");
+  return reply.exactBodyTo.path;
+}
+"#,
+        )
+        .unwrap();
+        let compiled = contract::CompileSession::new()
+            .compile_path_ported_for_target(&path, "windows")
+            .unwrap_or_else(|errors| panic!("{}", contract::format_compile_errors(&errors)));
+        let contract::PortCompiled::Ordinary(plan, map) = compiled else {
+            panic!()
+        };
+        let found = check(root, &map, &plan);
+        assert!(
+            found.iter().any(|r| r.message.contains("Set app.id")),
+            "{found:?}"
+        );
+        fs::write(
+            root.join("app.json"),
+            r#"{"app":{"id":"org.example.photos","name":"Photos"}}"#,
+        )
+        .unwrap();
+        let found = check(root, &map, &plan);
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn seeded_a_runner_missing_pictures_or_dialog_backdrops_needs_a_rebuild() {
+        let runner = api::Runner::Script;
+        let path = PathBuf::from(runner.program());
+        for old in [
+            "exact-windows/0.1.0/script/763870ce53f5b7d4",
+            "exact-windows/0.1.0/script/ae220522f665294a",
+        ] {
+            let error = verify_runner(runner, false, path.clone(), Some(old.into())).unwrap_err();
+            assert!(error.contains("from another version"), "{error}");
+            assert!(error.contains("cargo build --release -p exact-windows-app --bin exact-windows-script --features script"), "{error}");
+        }
+        assert_eq!(
+            verify_runner(runner, false, path.clone(), Some(api::protocol(runner))),
+            Ok(path)
+        );
+    }
 
     fn folder(root: &Path, name: &str, text: &str) -> PathBuf {
         let dir = root.join(name);

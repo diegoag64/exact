@@ -1,4 +1,4 @@
-//! Strict zero-dependency `no_std`-compatible RFC 8259 JSON 4-tuple parser for
+//! Strict zero-dependency `no_std`-compatible RFC 8259 JSON tuple parser for
 //! `NativeEvent::ReorderDrop` payloads (`LLP 1215.004` D2, P9, P13).
 
 use alloc::string::String;
@@ -11,6 +11,8 @@ pub const REORDER_DROP_MAX_PAYLOAD_BYTES: usize = 1024;
 pub struct ReorderDropPayload {
     /// Raw item string key (decoded, without `"s:"` prefix).
     pub item_key: String,
+    /// Only a copy carries a fifth element.
+    pub copy: bool,
     /// Optional insertion-before raw string key (`None` = logical end).
     pub before_key: Option<String>,
     /// Authored `id` of the source list (non-empty).
@@ -19,7 +21,7 @@ pub struct ReorderDropPayload {
     pub to_list_id: String,
 }
 
-/// Parses a strict JSON 4-tuple `[item_key, before_key_or_null, from_list_id, to_list_id]`
+/// Parses a strict JSON tuple `[item_key, before_key_or_null, from_list_id, to_list_id, "copy"?]`
 /// enforcing the 1024-byte cap, non-empty list IDs, and `before_key != Some(item_key)`.
 pub fn parse_reorder_drop_payload(raw: &str) -> Option<ReorderDropPayload> {
     if raw.len() > REORDER_DROP_MAX_PAYLOAD_BYTES {
@@ -54,6 +56,15 @@ pub fn parse_reorder_drop_payload(raw: &str) -> Option<ReorderDropPayload> {
     let to_list_id = parse_json_string(bytes, &mut i)?;
 
     skip_ws(bytes, &mut i);
+    let copy = bytes.get(i) == Some(&b',');
+    if copy {
+        expect_comma(bytes, &mut i)?;
+        skip_ws(bytes, &mut i);
+        if parse_json_string(bytes, &mut i)? != "copy" || from_list_id != to_list_id {
+            return None;
+        }
+        skip_ws(bytes, &mut i);
+    }
     if bytes.get(i).copied() != Some(b']') {
         return None;
     }
@@ -68,7 +79,7 @@ pub fn parse_reorder_drop_payload(raw: &str) -> Option<ReorderDropPayload> {
     if before_key.as_deref() == Some(item_key.as_str()) {
         return None;
     }
-    Some(ReorderDropPayload { item_key, before_key, from_list_id, to_list_id })
+    Some(ReorderDropPayload { copy, item_key, before_key, from_list_id, to_list_id })
 }
 
 fn skip_ws(b: &[u8], i: &mut usize) {
@@ -179,6 +190,10 @@ mod tests {
 
         let end = parse_reorder_drop_payload(r#"["card-1",null,"todo","todo"]"#).unwrap();
         assert_eq!(end.before_key, None);
+        assert!(!end.copy);
+        assert!(parse_reorder_drop_payload(r#"["b","c","a","a","copy"]"#).unwrap().copy);
+        assert!(parse_reorder_drop_payload(r#"["b","c","a","a","link"]"#).is_none());
+        assert!(parse_reorder_drop_payload(r#"["b","c","a","d","copy"]"#).is_none());
 
         // Self-before, empty list ID, trailing garbage, > 1024 B all refused.
         assert!(parse_reorder_drop_payload(r#"["x","x","a","a"]"#).is_none());

@@ -18,7 +18,7 @@ Verbs:
   cache            Inspect and prune native development products.
   governs          Print the LLPs, properties, decisions and checks that govern a path.
   open             Open a URL. Start a session if needed.
-  press            Press the node with a test id, as one turn.
+  press            Press by test id.
   type             Set a field's text, as one turn.
   back             Go Back, as the platform's Back does.
   show             Read screen or node text.
@@ -66,7 +66,7 @@ Verbs:
   symbolicate      Resolve a release fault record offline against a sidecar symbol archive.
   migrate          Inspect an Exact 2 project or migrate one Contract file.
   feedback         Capture, audit, stage, and submit Authoring Diaries v2 feedback.
-  module           Manage app-owned modules.
+  module           Manage modules.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -1191,19 +1191,18 @@ Its result, when it passes:
 ```text
 exact dev: Preview the app with live reload and platform shortcuts.
 
-Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
+Usage: exact dev [host] [--port <integer>] [--preview <string>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
 
-Reloads the app in this directory on edits. The web preview uses loopback
-HTTP by default. In a terminal, press w for web, i for iOS Simulator,
-Shift+I to pick a simulator, m for macOS, r to rebuild, l for logs or q
-to quit. The macOS host starts its web server only when you press w. Linux and
-Windows restart the native window on valid edits and keep development
-data separate.
+Reload on save. Keys open web (w), iOS (i), the Simulator picker (Shift+I)
+or macOS (m). Press r to rebuild, l for logs or q to quit. Web uses loopback.
+On Mac, w starts the server. Linux and Windows restart on valid edits with
+separate development data.
 
 Hosts: web, ios, macos, linux, windows; optional (with none, serves the app interactively).
 Target: none.
 Arguments:
-  --port <integer>  optional. HTTP port. Use 0 for an ephemeral port or omit the flag to scan 8765..=8864.
+  --port <integer>  optional. HTTP port (0 for ephemeral, default scans 8765–8864).
+  --preview <string>  optional. Open a named Contract preview using the Mac window’s settings.
   --sim <string>  optional. iOS Simulator UDID, exact name, or unambiguous iOS substring.
 Flags:
   --pick            Choose an iOS Simulator before launch.
@@ -1299,22 +1298,31 @@ Its result, when it passes:
 ### `module`
 
 ```text
-exact module: Manage app-owned modules.
+exact module: Manage modules.
 
 Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
-`new NAME` creates modules/NAME and updates app.json.
-`install NAME` adds Apple camera, contacts, reminders, scanner or speech,
-Apple/Android storage, Android documents, web camera, maps or reading-text,
-Windows global-shortcuts or screen-capture, Linux process, Mac/Windows
-desktop-window or window-capture, Android/web microphone, audio or midi
-there and on standalone iOS, or speech-synthesis also on macOS.
-`inspect ios` lists members and grants.
+`new NAME` adds modules/NAME and updates app.json.
+`install NAME` providers
+Apple camera, contacts, live-text, reminders, scanner, speech, window-resize
+iOS scenes
+Android documents
+Web camera, maps
+Windows global-shortcuts, screen-capture
+Linux process
+Mac desktop-accessibility, shortcut-holds, system-audio
+Mac/Windows desktop-window, window-capture
+Apple/Android storage
+Android/web microphone
+iOS/Android/web audio, midi
+Apple/web gamepad, reading-text
+Apple/Android/web speech-synthesis
+`inspect HOST` lists members and grants.
 
 Hosts: none; it takes no host.
 Target: <action>, required. Use new, install or inspect.
 Arguments:
-  <name>  required. Module name, or ios, android, macos or web for inspect.
+  <name>  required. Name or host (ios, android, macos, web).
   --receipt <string>  optional. New file for inspect's push candidate.
   --app <string>  optional. The app directory.
 Global flags: --json, --strict, --help.
@@ -1435,7 +1443,7 @@ Arguments:
   --host-pack <string>  optional. Host pack that has to hold the app.
   --stdin-as <string>  optional. Virtual path for relative imports.
 Flags:
-  --release             Check dataActor release eligibility.
+  --release             Check release requirements for data providers, streams and packaging. Compile app.ts in release mode.
   --unsigned            Check an unsigned device build.
   --stdin               Read Contract from stdin.
   --overlays-stdin      Read web editor buffers as JSON from stdin.
@@ -1864,15 +1872,16 @@ Its result, when it passes:
 ### `press`
 
 ```text
-exact press: Press the node with a test id, as one turn.
+exact press: Press by test id.
 
-Usage: exact press [host] <test-id>
+Usage: exact press [host] <test-id> [--action <string>]
 
-Presses the first node carrying the test id, and reports what its turn
-released and cancelled.
+Reports released and cancelled work. A named action keeps focus.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, required. The node's test id.
+Target: <test-id>, required. The first matching node.
+Arguments:
+  --action <string>  optional. The name a screen reader speaks.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -5278,7 +5287,7 @@ Its result, when it passes:
 ```text
 exact build: Build Web, Mac, Linux or Windows, stamp iOS, or export mobile packages.
 
-Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--link-resources] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
+Usage: exact build [host] [--abis <string>] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--link-resources] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
 
 For play or app-store use --release, --store-input, --expect and a fresh --out.
 --plan checks offline without signing and exits zero even if blocked.
@@ -5289,6 +5298,7 @@ Xcode links Swift modules. Share IPA or APK: --profile app-drop.
 Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
 Target: none.
 Arguments:
+  --abis <string>  optional. Android APK ABIs, comma-separated.
   --store-input <string>  optional. Play module or App Store archive directory.
   --expect <string>  optional. Independently approved input.json SHA-256.
   --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
@@ -5351,6 +5361,12 @@ Its result, when it passes:
       ]
     },
     "cohort_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "compiler_work": {
       "type": [
         "string",
         "null"

@@ -1,18 +1,18 @@
 import UIKit
 
 final class SceneSlider: UISlider {
-  fileprivate weak var host: SessionView?
-  fileprivate var identity: (node: UInt32, generation: UInt32) = (0, 0)
+  weak var host: SessionView?
+  var identity: (node: UInt32, generation: UInt32) = (0, 0)
   fileprivate var steps: RangeSteps?
   private var step: Float { steps.map { Float($0.step) } ?? 0 }
   fileprivate var lastValue: Float = 0
 
-  fileprivate struct Drag {
+  struct Drag {
     let start: Float
     var sentInput = false
     var deferred = false
   }
-  fileprivate var drag: Drag?
+  var drag: Drag?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -73,7 +73,7 @@ final class SceneSlider: UISlider {
     // A slider whose configuration goes away takes no value from then on.
     guard part != trackConfiguration?.neutralValue ?? 0 else { return }
     trackConfiguration = TrackConfiguration(
-      allowsTickValuesOnly: false, neutralValue: part, ticks: [])
+      allowsTickValuesOnly: false, neutralValue: part, ticks: trackConfiguration?.ticks ?? [])
     redrawTrack()
   }
 
@@ -84,7 +84,7 @@ final class SceneSlider: UISlider {
   }
 
   /// A slider on screen keeps its old fill until its style or its size changes.
-  private func redrawTrack() {
+  func redrawTrack() {
     guard #available(iOS 26, *) else { return }
     let style: UISlider.Style = linksSliderThumbless() ? sliderStyle : .default
     sliderStyle = style == .thumbless ? .default : .thumbless
@@ -109,6 +109,7 @@ final class SceneSlider: UISlider {
     {
       syncThumb(form)
     }
+    host?.refreshSliderMarks(identity.node)
     return ended
   }
 
@@ -142,6 +143,12 @@ final class SceneSlider: UISlider {
     } else if ended.deferred && !ended.sentInput {
       host?.syncSliderFace(identity.node)
     }
+  }
+
+  override func cancelTracking(with event: UIEvent?) {
+    // The pointer observer can interrupt tracking before UIKit sends touchCancel.
+    cancel()
+    super.cancelTracking(with: event)
   }
 
   @objc private func cancel() {
@@ -179,6 +186,7 @@ extension SessionView {
     slider.maximumValue = form.max
     slider.steps = form.step > 0 ? RangeSteps(form) : nil
     if linksSliderNeutral(), #available(iOS 26, *) { slider.fill(form) }
+    refreshSliderMarks(id)
     slider.value = form.value
     slider.lastValue = form.step > 0 ? form.value : slider.value
   }

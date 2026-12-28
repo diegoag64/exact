@@ -573,17 +573,27 @@ fn a_slider_without_a_height_fits_its_thumb_in_a_real_window() {
 #[ignore = "requires an isolated X11 display with xdotool"]
 fn a_slider_without_a_height_fits_its_thumb_beside_a_collection() {
     let name = "forms::tests::a_slider_without_a_height_fits_its_thumb_beside_a_collection";
-    let plan = contract::compile(LEVELS).unwrap();
-    in_app(name, plan, fit_thumbs(), |shown, _| {
+    beside_a_collection(name, LEVELS, fit_thumbs());
+}
+
+/// Run `source` in a window that also lists a collection.
+#[cfg(feature = "origin")]
+fn beside_a_collection(
+    name: &str,
+    source: &str,
+    hand: impl std::future::Future<Output = ()> + 'static,
+) {
+    let plan = contract::compile(source).unwrap();
+    in_app(name, plan, hand, |shown, _| {
         let root = tempfile::tempdir().unwrap();
         let notes = "type Note = {\n  id: string,\n}\ncollection notes: Note key id origin:\n  order (id)\n";
         let list = "      list virtualized=true height=48 estimated-item-height=48:\n        for n in notes:\n          text n.id\n";
-        let source = format!("{notes}{LEVELS}{list}");
+        let source = format!("{notes}{source}{list}");
         let (app, envelope) = origin::tests::compiled(root.path(), &source);
         let options = Options::collection(&app.id, true, envelope.plan(), false);
         let store = root.path().join("data");
         window(shown.name, options, move |font, channels| {
-            origin::run(
+            origin::run::<false>(
                 store,
                 app,
                 envelope,
@@ -591,7 +601,7 @@ fn a_slider_without_a_height_fits_its_thumb_beside_a_collection() {
                 font,
                 channels,
                 false,
-                #[cfg(any(feature = "script", feature = "notifications"))]
+                #[cfg(any(feature = "script", feature = "providers"))]
                 None,
             )
         })
@@ -773,4 +783,337 @@ async fn press_in_turn() {
 fn a_press_names_its_element_its_pointer_and_caps_lock_in_a_real_window() {
     let name = "forms::tests::a_press_names_its_element_its_pointer_and_caps_lock_in_a_real_window";
     in_window(name, contract::compile(PRESSES).unwrap(), press_in_turn());
+}
+
+const IMPORT: &str = r#"component App:
+  state log = ""
+  state there = true
+  state marks = 0
+  state waits = false
+  state tag = ""
+  state late = false
+  state asked = 0
+  state reveals = false
+  task later when waits:
+    after(20, choose)
+  action choose:
+    showPicker("docs")
+  action receive(files: Picked[]):
+    log = log + " " + files.map(f => f.name).join("+")
+  action stopped:
+    log = log + " cancel"
+  action remove:
+    there = false
+  action restore:
+    there = true
+    showPicker("docs")
+  action open(id: string):
+    asked = asked + 1
+    showPicker(id)
+  action renew:
+    tag = "new"
+    showPicker("docs")
+  action order:
+    late = true
+    showPicker("late")
+    showPicker("docs")
+  action skip:
+    late = false
+    showPicker("other")
+    showPicker("docs")
+  action cover:
+    showModal("card")
+  action leave:
+    close("card")
+    showPicker("docs")
+  action reveal:
+    reveals = !reveals
+  action wait:
+    waits = true
+  action mark:
+    marks = marks + 1
+  view:
+    column width=400 height=600 align-items="flex-start":
+      button "Import" press=choose
+      button "More" popovertarget="tools"
+      column id="tools" popover="auto" role="menu" position="absolute":
+        button "From menu" role="menuitem" press=choose popovertarget="tools" popovertargetaction="hide"
+      button "Reveal" press=reveal
+      button "Remove" press=remove
+      button "Restore" press=restore
+      button "Attach" press=open("shown")
+      button "Kinds" press=open("kind")
+      button "Day" press=open("day")
+      button "Hour" press=open("hour")
+      button "Tint" press=open("tint")
+      button "Renew" press=renew
+      button "Order" press=order
+      button "Skip" press=skip
+      button "Cover" press=cover
+      button "Mark" press=mark
+      button "Later" press=wait
+      if there:
+        input id="docs" type="file" value=tag accept=".txt" multiple change=receive cancel=stopped display=(reveals ? "flex" : "none") aria-label="Import document"
+      if late:
+        input id="late" type="file" display="none" aria-label="Late document"
+      input id="other" type="file" disabled=!late display="none" aria-label="Other document"
+      input id="day" type="date" aria-label="Day"
+      input id="hour" type="time" aria-label="Hour"
+      input id="tint" type="color" aria-label="Tint"
+      input id="shown" type="file" cancel=stopped aria-label="Shown document"
+      select id="kind" value="tea" aria-label="Kind":
+        option "Tea" value="tea"
+        option "Rice" value="rice"
+      text `Heard${log}`
+      text `Marks ${marks}`
+      dialog id="card" aria-label="Card":
+        button "Kinds behind" press=open("kind")
+        button "Sizes" press=open("size")
+        select id="size" value="s" aria-label="Size":
+          option "Small" value="s"
+          option "Large" value="l"
+        button "Docs behind" press=choose
+        button "Within" press=open("within")
+        input id="within" type="file" display="none" aria-label="Document within"
+        button "Leave" press=leave
+"#;
+
+#[allow(deprecated)]
+async fn use_hidden_file_input() {
+    use gtk4::prelude::{DialogExt, FileChooserExt};
+    use gtk4::{gio, ResponseType};
+    let hand = Hand::opened("Heard").await;
+    hand.0.settings().set_gtk_recent_files_enabled(false);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("one.txt");
+    std::fs::write(&file, "1").unwrap();
+    let dialogs = &|| {
+        let all = Window::list_toplevels().into_iter();
+        let open = all.filter_map(|w| w.downcast::<gtk4::FileChooserDialog>().ok());
+        open.filter(|w| w.is_visible()).collect::<Vec<_>>()
+    };
+    let opened = async |title: &str| {
+        until("the file dialog opens", || !dialogs().is_empty()).await;
+        let [dialog] = &dialogs()[..] else {
+            panic!("more than one dialog")
+        };
+        assert_eq!(dialog.title().unwrap(), title);
+        dialog.clone()
+    };
+    let closed = async || {
+        until("the file dialog closes", || dialogs().is_empty()).await;
+    };
+    let press = |text: &str| {
+        let label = labelled(hand.0.upcast_ref(), text).unwrap();
+        let button = label.ancestor(Button::static_type());
+        button.and_downcast::<Button>().unwrap().emit_clicked();
+    };
+    let marks = Cell::new(0);
+    // The window has done what the earlier presses asked once it shows two later ones.
+    let done = async || {
+        for _ in 0..2 {
+            press("Mark");
+            marks.set(marks.get() + 1);
+            hand.shows(&format!("Marks {}", marks.get())).await;
+        }
+    };
+
+    hand.click("1", "Import").await;
+    let dialog = opened("Import document").await;
+    assert!(labelled(hand.0.upcast_ref(), "Import document").is_none());
+    assert!(dialog.selects_multiple());
+    assert_eq!(dialog.filter().unwrap().name().unwrap(), ".txt");
+    // Another command finds the dialog open.
+    press("Import");
+    done().await;
+    assert_eq!(dialogs(), [dialog.clone()]);
+    dialog.set_file(&gio::File::for_path(&file)).unwrap();
+    until("the dialog selects the file", || {
+        dialog.files().n_items() == 1
+    })
+    .await;
+    dialog.response(ResponseType::Accept);
+    hand.shows("Heard one.txt").await;
+    closed().await;
+    hand.focused("Import").await;
+
+    // Without a window manager, X gives the keyboard to no window after a dialog.
+    hand.run(&["windowfocus", "--sync", "%1"]).await;
+    hand.key("Return").await;
+    opened("Import document")
+        .await
+        .response(ResponseType::Cancel);
+    hand.shows("Heard one.txt cancel").await;
+    closed().await;
+    hand.focused("Import").await;
+
+    // The focus returns to the button that presented a menu.
+    hand.run(&["windowfocus", "--sync", "%1"]).await;
+    hand.click("1", "More").await;
+    hand.focused("From menu").await;
+    hand.key("Return").await;
+    opened("Import document")
+        .await
+        .response(ResponseType::Cancel);
+    hand.shows("Heard one.txt cancel cancel").await;
+    closed().await;
+    hand.focused("More").await;
+
+    // The input leaves while its dialog is open, and comes back with the command.
+    press("Import");
+    opened("Import document").await;
+    press("Remove");
+    closed().await;
+    press("Import");
+    done().await;
+    assert!(dialogs().is_empty());
+    press("Restore");
+    let again = opened("Import document").await;
+    hand.shows("Heard one.txt cancel cancel").await;
+    again.response(ResponseType::Cancel);
+    hand.shows("Heard one.txt cancel cancel cancel").await;
+    closed().await;
+
+    // A shown input opens its own dialog, and a second command does not cancel it.
+    press("Attach");
+    let own = opened("Shown document").await;
+    hand.shows("Cancel selection").await;
+    press("Attach");
+    done().await;
+    assert_eq!(dialogs(), [own.clone()]);
+    own.response(ResponseType::Cancel);
+    hand.shows("Heard one.txt cancel cancel cancel cancel")
+        .await;
+    closed().await;
+
+    press("Kinds");
+    hand.shows("Rice").await;
+    hand.key("Escape").await;
+
+    // A timer opens the dialog for the press that started it.
+    press("Later");
+    opened("Import document")
+        .await
+        .response(ResponseType::Cancel);
+    hand.shows("Heard one.txt cancel cancel cancel cancel cancel")
+        .await;
+    closed().await;
+
+    for (name, title) in [
+        ("Day", Some("Choose date")),
+        ("Hour", Some("Choose time")),
+        ("Tint", None),
+    ] {
+        let others = || {
+            let all = Window::list_toplevels().into_iter();
+            let all = all.filter_map(|w| w.downcast::<Window>().ok());
+            // GTK reports a folder that it was still reading when a file dialog closed.
+            all.filter(|w| *w != hand.0 && w.is_visible() && !w.is::<gtk4::MessageDialog>())
+                .collect::<Vec<_>>()
+        };
+        press(name);
+        until("the picker opens", || others().len() == 1).await;
+        let picker = others().remove(0);
+        assert!(title.is_none_or(|title| picker.title().unwrap() == title));
+        picker.close();
+        until("the picker closes", || others().is_empty()).await;
+    }
+
+    // The input takes another value while its dialog is open, so a new dialog replaces the old one.
+    press("Import");
+    let old = opened("Import document").await;
+    press("Renew");
+    until("the old dialog closes", || !old.is_visible()).await;
+    opened("Import document")
+        .await
+        .response(ResponseType::Cancel);
+    hand.shows("Heard one.txt cancel cancel cancel cancel cancel cancel")
+        .await;
+    closed().await;
+
+    // The first command opens the input that its own action mounts.
+    press("Order");
+    opened("Late document").await.response(ResponseType::Cancel);
+    closed().await;
+    // An input that the action disables leaves the press to the next command.
+    press("Skip");
+    opened("Import document")
+        .await
+        .response(ResponseType::Cancel);
+    closed().await;
+
+    // An input that comes into view has a dialog of its own, so the one without a button closes.
+    press("Import");
+    let old = opened("Import document").await;
+    press("Reveal");
+    press("Import");
+    until("the old dialog closes", || !old.is_visible()).await;
+    let own = opened("Import document").await;
+    hand.shows("Cancel selection").await;
+    own.set_file(&gio::File::for_path(&file)).unwrap();
+    until("the dialog selects the file", || own.files().n_items() == 1).await;
+    own.response(ResponseType::Accept);
+    let cancels = " cancel".repeat(7);
+    hand.shows(&format!("Heard one.txt{cancels} one.txt")).await;
+    closed().await;
+    press("Reveal");
+
+    // A command cannot open the list of a select behind a dialog.
+    let select = first::<gtk4::DropDown>(hand.0.upcast_ref()).unwrap();
+    let list = part(select.upcast_ref(), "popover").unwrap();
+    let list = list.downcast::<gtk4::Popover>().unwrap();
+    list.popdown();
+    press("Cover");
+    hand.shows("Kinds behind").await;
+    let opens = Rc::new(Cell::new(false));
+    let seen = opens.clone();
+    list.connect_map(move |_| seen.set(true));
+    press("Kinds behind");
+    // GTK shows a list some time after the command. This one comes later and shows.
+    press("Sizes");
+    let size = labelled(hand.0.upcast_ref(), "Small").unwrap();
+    let size = size.ancestor(gtk4::DropDown::static_type()).unwrap();
+    let sizes = part(&size, "popover").unwrap();
+    until("the list in the dialog opens", || sizes.is_mapped()).await;
+    assert!(!opens.get());
+    // Nor the dialog of a hidden input there. One in the dialog opens.
+    press("Docs behind");
+    press("Within");
+    opened("Document within")
+        .await
+        .response(ResponseType::Cancel);
+    closed().await;
+    press("Leave");
+    opened("Import document")
+        .await
+        .response(ResponseType::Cancel);
+    closed().await;
+    until("the card closes", || {
+        labelled(hand.0.upcast_ref(), "Leave").is_none()
+    })
+    .await;
+
+    // The window closes with the dialog open.
+    press("Import");
+    opened("Import document").await;
+    hand.0.close();
+}
+
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn a_button_opens_the_dialog_of_a_hidden_file_input_in_a_real_window() {
+    let name = "forms::tests::a_button_opens_the_dialog_of_a_hidden_file_input_in_a_real_window";
+    in_window(
+        name,
+        contract::compile(IMPORT).unwrap(),
+        use_hidden_file_input(),
+    );
+}
+
+#[cfg(feature = "origin")]
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn a_button_opens_the_dialog_of_a_hidden_file_input_beside_a_collection() {
+    let name = "forms::tests::a_button_opens_the_dialog_of_a_hidden_file_input_beside_a_collection";
+    beside_a_collection(name, IMPORT, use_hidden_file_input());
 }

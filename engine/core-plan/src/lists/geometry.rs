@@ -509,7 +509,8 @@ pub(super) fn box_shape<const COMPONENTS: bool>(
             }
             AlignContent
                 if !every_value(p, &b, |v| {
-                    !matches!(v.as_str(), Some("center" | "end" | "flex-end"))
+                    let position = v.as_str().and_then(|v| v.rsplit(' ').next());
+                    !matches!(position, Some("center" | "end" | "flex-end"))
                 }) =>
             {
                 "list.content-alignment"
@@ -591,6 +592,18 @@ fn full_strip_height(
     false
 }
 
+/// Whether an expression spells a percentage. A computed number does not.
+pub fn names_share(p: &Plan, b: &BindingsRow) -> bool {
+    spells(p, b, "%")
+}
+
+/// Whether a text in an expression contains `part`.
+pub fn spells(p: &Plan, b: &BindingsRow, part: &str) -> bool {
+    Scan::instructions(&p.code_at(b.expr)).any(|i| {
+        i.op == exact_plan::Opcode::Str && p.str(exact_plan::StrId(i.args[0] as u32)).contains(part)
+    })
+}
+
 /// Both the flow of eager siblings and the measured index add each row's extent.
 /// Resolve authored nodes through region arms so conditional descendants count too.
 pub(super) fn row_geometry<const COMPONENTS: bool>(
@@ -602,6 +615,7 @@ pub(super) fn row_geometry<const COMPONENTS: bool>(
     fixed_children: &impl Fn(usize, usize) -> bool,
     count: &mut impl FnMut(String, AdmissionSite),
 ) {
+    let across = window && runs_across(p, port);
     for i in 0..p.nodes.len() {
         let id = NodesId(i as u32);
         if !ancestors(p, id).any(|n| n == port) {
@@ -663,6 +677,24 @@ pub(super) fn row_geometry<const COMPONENTS: bool>(
                         && !every_value(p, &b, |v| fixed(v).is_some_and(|n| n >= 0.)) =>
                 {
                     "list.row-margin"
+                }
+                MarginLeft | MarginRight | MarginInlineStart | MarginInlineEnd
+                    if root
+                        && across
+                        && !every_value(p, &b, |v| fixed(v).is_some_and(|n| n >= 0.)) =>
+                {
+                    "list.row-margin"
+                }
+                // The wrapper of an item fits its content, so a share of it is a circle.
+                Width | MinWidth | MaxWidth
+                    if root
+                        && across
+                        && !(key == Width
+                            && unthemed_literal(p, &b)
+                                .is_some_and(|v| v.as_str() == Some("100%")))
+                        && names_share(p, &b) =>
+                {
+                    "list.row-percentage-width"
                 }
                 FlexBasis
                     if root && window && !every_value(p, &b, |v| v.as_str() == Some("auto")) =>

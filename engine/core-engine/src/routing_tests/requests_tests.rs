@@ -93,3 +93,41 @@ fn a_request_that_reads_the_viewport_follows_a_resize() {
         assert_eq!(shown(&h).modal_group != 0, sheet, "{width}");
     }
 }
+
+#[cfg(all(exact_native, not(any(exact_android_canvas, exact_host_appkit))))]
+#[test]
+fn keyed_modal_page_measures_its_own_detent_inside_the_sheet() {
+    for (stop, height) in [("fit-content", 140.), ("large", 700.)] {
+        let source = PAGES
+            .replace("ROOT", r#"navigationBack="back""#)
+            .replace(
+                r#"(REQUEST ? "modal" : "push")"#,
+                &format!(r#""modal" navigationDetent="{stop}" position="absolute" inset=0"#),
+            )
+            .replace("button \"Turn\"", "button \"Turn\" height=60")
+            .replace("button \"Note\"", "button \"Note\" height=80")
+            .replace("state noted = true", "state noted = false");
+        let plan = contract::compile(&source).unwrap();
+        let (mut h, _) = host(&plan);
+        h.apply(&Op::Press("open"));
+        h.apply(&Op::Present);
+        let entry = shown(&h);
+        assert_eq!(entry.presentation, Presentation::Sheet as u32);
+        let site = h.scene.row::<exact_scene::Site>(entry.node).unwrap().0.site;
+        assert_eq!(
+            exact_core_plan::literal_text(
+                &plan,
+                &plan.node(exact_plan::NodesId(site)),
+                exact_schema::PropId::NavigationDetent
+            ),
+            Some(stop)
+        );
+        for width in [320., 360.] {
+            h.engine
+                .set_modal_container_bounds(entry.modal_group, width, 700.);
+            h.apply(&Op::Present);
+            let page = h.scene.item(entry.node).unwrap().node;
+            assert_eq!((page.width, page.height), (width, height), "{stop}");
+        }
+    }
+}

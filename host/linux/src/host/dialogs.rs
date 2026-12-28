@@ -35,7 +35,7 @@ impl<
             return;
         }
         let mut dialogs = self.dialogs.take().unwrap_or_default();
-        let row = top.and_then(|id| self.snapshot.item(self.find(id)?));
+        let row = top.and_then(|id| self.snapshot.item(dialog(&self.companion, id)?));
         dialogs.actions = row.and_then(|item| {
             let last = self.snapshot.item(*item.children.last()?)?.node;
             let [_, part] = self.engine.dialog_facts(last.node, last.generation);
@@ -70,7 +70,7 @@ impl<
                 before: focus,
                 serial: dialogs.serial,
             });
-            focus = self.find(id).and_then(|dialog| self.first_stop(dialog));
+            focus = dialog(&self.companion, id).and_then(|dialog| self.first_stop(dialog));
         }
         self.dialogs = Some(dialogs);
         if focus != self.focus {
@@ -99,7 +99,7 @@ impl<
             return false;
         }
         if let Some(id) = open.last() {
-            let dialog = self.find(id);
+            let dialog = dialog(&self.companion, id);
             if dialog.is_none_or(|dialog| node != dialog && !self.inside(node, dialog)) {
                 // A dialog that has just opened returns the focus to `node`.
                 return self
@@ -135,6 +135,11 @@ impl<
         }
     }
 
+    /// Resolve a dialog by its authored id, ignoring any matching testId.
+    pub fn dialog_node(&self, id: &str) -> Option<u32> {
+        dialog(&self.companion, id)
+    }
+
     /// A dialog can close and reopen without replacing its scene node.
     pub fn dialog_openings(&self) -> impl Iterator<Item = (&str, u64)> {
         self.dialogs
@@ -153,7 +158,7 @@ impl<
             return Ok(());
         };
         if top.serial == opening
-            && self.find(&top.id) == Some(node)
+            && self.dialog_node(&top.id) == Some(node)
             && self.companion.open_modals.last() == Some(&top.id)
         {
             self.back()?;
@@ -189,7 +194,7 @@ impl<
     /// Whether `closedby` lets a person close the dialog by `way`, which is
     /// `any` for a press outside it and `closerequest` for Escape.
     pub(super) fn dismissible(&self, id: &str, way: &str) -> bool {
-        let row = self.find(id).and_then(|node| self.snapshot.item(node));
+        let row = dialog(&self.companion, id).and_then(|node| self.snapshot.item(node));
         let rule = row.and_then(|item| {
             let node = item.node;
             let [rule, _] = self.engine.dialog_facts(node.node, node.generation);

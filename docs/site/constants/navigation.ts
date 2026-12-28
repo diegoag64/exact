@@ -87,7 +87,7 @@ export const sections: NavSection[] = [
         route: 'packages',
         path: '/docs/packages',
         source: '@main/modules/PACKAGES.md',
-        description: 'Add a standard @exact package to an app and call its operations from Contract.',
+        description: 'Call standard packages from Contract and follow changes such as the angle of a folding screen.',
       },
       {
         route: 'builtins',
@@ -104,9 +104,11 @@ export const sections: NavSection[] = [
         sectionDescriptions: {
           'use-one-module-in-several-apps': 'Link one module folder from each app of an npm workspace, and reload every app that uses it after a change.',
           'install-a-device-module': 'Add the ready-made camera, contacts, reminders, scanner, speech or storage provider, with the grants and Apple purpose keys each one needs.',
+          'read-a-heart-rate-strap': 'Scan for a Bluetooth LE strap on iOS or Android, collect its measurements during a video and request stored readings.',
           'run-a-command-line-tool': 'Start git, a build or another program from a Linux app, show each line as it is written, write to its input and stop the program with everything it started.',
           'highlight-the-spoken-text': 'Use the UTF-16 range reported by the voice to highlight the text being read aloud and clear the highlight when speech stops.',
           'put-readings-above-a-sentence': 'Show furigana or pinyin over a Japanese or Chinese sentence on the web, reveal the readings word by word and act on a press of one part.',
+          'select-text-in-a-photo': 'Add the live-text module, so that a person can select the words in a photo and copy them or look them up.',
           'port-a-label-scanner': 'Read the text in a label photo on an iPhone, iPad or Mac with the scanner module, and tune recognition for serial numbers or prose.',
           'keep-files-between-launches': "Write durable and cached files from app.ts, separate each account's files on iOS and import the files an Exact 2 app left behind.",
           'edit-documents-in-place-on-android': 'Let a person pick files or a folder on Android, save changes where the files are and list the kept documents at the next launch.',
@@ -120,7 +122,7 @@ export const sections: NavSection[] = [
           'give-a-module-a-server-address': 'Set the address in .env, read it in app.ts and hand it to the module, on the web, iOS, Android and macOS.',
           'reuse-a-swift-package-result': "Convert a Swift package's own type to the type Exact generates, and keep SQLiteData inside a static framework.",
           'build-for-a-phone': 'Build an unsigned IPA or a test-signed APK for a preview, and sign a development build for your own iPhone.',
-          'build-a-widget': 'Give each host a native view with the same props and events, open a SwiftUI Settings scene on a Mac, show a hosted page on iOS and fit an HTML note.',
+          'build-a-widget': 'Build a native view, put an AirPlay button beside a player on iPhone, open SwiftUI Settings on Mac, show a camera prompt on iPhone Duo and fit an HTML note.',
           'ask-for-access': 'Declare a capability, approve its grant, request permission from a foreground action and record a route on iOS.',
           'open-a-link-in-the-app': 'Give a custom URL scheme a route in app.json, and read the original link when that route opens.',
           'rebuild-after-a-native-edit': 'See which Swift, Kotlin and provider edits can reuse the built host, and which changes need a fresh build.',
@@ -285,7 +287,7 @@ export const sections: NavSection[] = [
         route: 'rustData',
         path: '/docs/learn/rust-data',
         source: 'site/pages/rust-data.md',
-        description: 'Answer a resource from a Rust crate, with answers saved before the build or a live query on Linux.',
+        description: 'Answer a resource from a Rust crate, with answers saved before the build or live queries while the app runs.',
       },
       {
         route: 'serverDrivenUi',
@@ -489,13 +491,13 @@ export const sections: NavSection[] = [
         route: 'twoFinger',
         path: '/docs/learn/two-finger-input',
         source: '@main/game/guide/TWO-FINGER.md',
-        description: 'Let a game read every finger on Android and the web, or two on iOS, so one thumb steers while the other jumps.',
+        description: 'Track independent taps and drags on iOS, Android and the web with one slot per finger.',
       },
       {
         route: 'gamesWeb',
         path: '/docs/learn/games-web',
         source: '@main/game/guide/WEB.md',
-        description: 'Publish a game as static files, put its canvas on your page and check the release in Chromium.',
+        description: 'Publish a game as static files, load pixels before registering a producer and check the release in Chromium.',
       },
       {
         route: 'gamesPlaytest',
@@ -574,7 +576,7 @@ export const sections: NavSection[] = [
         split: true,
         sectionDescriptions: {
           'identity-and-install': "Set the app's identity, name, icons, launch colors, appearance and store categories in app.json.",
-          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, Live Activities and in-app purchases. Add Edit Widget menus or embed a SwiftUI WidgetBundle on iOS.',
+          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases. Add Edit Widget menus or embed a SwiftUI WidgetBundle on iOS.',
           'packages-and-modules': 'Name the packages and native modules an app links, their settings, hatch words and data attributes.',
           'module-capabilities': 'Grant a module capability such as the camera, the clipboard or push notifications in app.json.',
           'grant-lines': 'Check which grants work in named TypeScript sources and look up the syntax for data module grants.',
@@ -825,7 +827,7 @@ export const homeCards: { route: string; path: string; title: string; descriptio
     route: 'packages',
     path: '/docs/packages',
     title: 'Standard packages',
-    description: 'Add a standard @exact package to an app and call its operations from Contract.',
+    description: 'Call standard packages from Contract and follow changes such as the angle of a folding screen.',
     icon: 'symbol:icon.package',
   },
   {

@@ -232,3 +232,33 @@ fn a_column_is_as_wide_as_an_image_that_its_height_shrinks() {
         }
     }
 }
+
+/// A flex basis of zero makes the height of a row in a column definite, though it is that of the
+/// row's content. An image that the row shrinks is then at least as wide as that height and its
+/// ratio make it, up to the width that its style gives. The boxes are Chromium's and Firefox's.
+#[test]
+fn an_image_in_a_row_from_a_basis_of_zero_follows_the_height_of_the_row() {
+    let mut given = style(Display::Block);
+    given.size[0] = px(44.);
+    for (basis, words, image) in [(px(0.), 166., 44.), (LengthValue::Auto, 170., 40.)] {
+        let mut row = style(Display::Flex);
+        row.flex_basis = basis;
+        let content = node(style(Display::Block), vec![text(style(Display::Block))]);
+        let row = node(row, vec![content, host_image(given.clone())]);
+        let mut column = style(Display::Flex);
+        column.flex_direction = FlexDirection::Column;
+        column.size[0] = px(210.);
+        let line = [0., 0., words, 32.];
+        assert_boxes(
+            node(style(Display::Block), vec![node(column, vec![row])]),
+            &[
+                [0., 0., 320., 32.],
+                [0., 0., 210., 32.],
+                [0., 0., 210., 32.],
+                line,
+                line,
+                [words, 0., image, 32.],
+            ],
+        );
+    }
+}

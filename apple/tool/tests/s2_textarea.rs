@@ -121,6 +121,20 @@ fn seeded_sources(
         "selection followed focus into a newer scene",
     );
     seed(
+        "late-range",
+        "FieldRangeUIKit.swift",
+        "!unsettled.contains(id)",
+        "$active || !unsettled.contains(id)",
+        "selection for the text before the last key",
+    );
+    seed(
+        "lost-caret",
+        "Field.swift",
+        "guard isFirstResponder, let range else { return }",
+        "guard !$active, isFirstResponder, let range else { return }",
+        "caret after the app wrote かa🌊z",
+    );
+    seed(
         "skip-acknowledgement",
         "FieldCommands.swift",
         "if var ack {",
@@ -260,8 +274,8 @@ fn seeded_sources(
     seed(
         "silent-assignment",
         "Field.swift",
-        "if let observer, before != input.textInputSelection",
-        "if !$active, let observer, before != input.textInputSelection",
+        "if let observer = selectionObserver(input), before != input.textInputSelection",
+        "if !$active, let observer = selectionObserver(input), before != input.textInputSelection",
         "plain must report the replacement caret once with edits=false",
     );
     seed(
@@ -734,6 +748,10 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         }
         args.extend(sources.iter().map(|path| path.display().to_string()));
         args.extend([
+            harness
+                .with_file_name("FieldScene.swift")
+                .display()
+                .to_string(),
             harness.display().to_string(),
             "-o".to_owned(),
             bin.display().to_string(),

@@ -258,7 +258,7 @@ fn seeded_linux_admission_precedes_output() {
     }
     let remote: Files = &[(
         "app.contract",
-        b"component App:\n  view:\n    image \"https://image.example/logo.png\"\n",
+        b"component App:\n  view:\n    image \"https://image.example/logo.png\" alt=\"\"\n",
     )];
     assert_eq!(
         run("exact check linux", remote).0.verdict,
@@ -266,7 +266,7 @@ fn seeded_linux_admission_precedes_output() {
     );
     let unsupported: Files = &[(
         "app.contract",
-        b"component App:\n  view:\n    image \"http://image.example/logo.png\"\n",
+        b"component App:\n  view:\n    image \"http://image.example/logo.png\" alt=\"\"\n",
     )];
     for verb in ["check linux", "build linux --plan", "dev linux --once"] {
         let (answer, dir) = run(&format!("exact {verb}"), unsupported);
@@ -293,8 +293,8 @@ fn seeded_linux_admission_precedes_output() {
 fn seeded_linux_theme_icons_require_the_svg_loader() {
     for (element, themed) in [
         ("text \"Ready\"", false),
-        ("image \"https://image.example/logo.png\"", false),
-        ("image \"symbol:sf/star.fill\"", true),
+        ("image \"https://image.example/logo.png\" alt=\"\"", false),
+        ("image \"symbol:sf/star.fill\" alt=\"\"", true),
     ] {
         let source = format!("component App:\n  view:\n    {element}\n");
         let files: Files = &[("app.contract", source.as_bytes())];
@@ -532,4 +532,58 @@ fn seeded_linux_rust_answers_require_the_current_inputs() {
     files[0].1 = contract.as_bytes();
     files[3].1 = br#"compile_error!("must not compile");"#;
     refuse(&files);
+}
+
+#[test]
+fn seeded_linux_drag_refusals_name_the_list_or_the_collection() {
+    let list = r#"component App:
+  action took:
+    preventDefault()
+  view:
+    column dropAccept="x-exact/card, x-exact/other" drop=took:
+      text "Here"
+"#;
+    let collection = r#"type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
+  order (id)
+component Notes:
+  view:
+    column:
+      list virtualized=true height=200 estimated-item-height=48:
+        for n in notes:
+          link href="/" draggable=true dataTransfer=DataTransfer(text=n.title):
+            text n.title
+"#;
+    let app = br#"{"app":{"id":"org.example.board","name":"Board"}}"#;
+    let refused = |source: &str| {
+        let files: Files = &[("app.contract", source.as_bytes()), ("app.json", app)];
+        let (out, _) = run("exact check linux", files);
+        let [found] = &out.findings[..] else {
+            panic!("{:?}", out.findings)
+        };
+        let range = found.range.as_ref().expect("a place in the source");
+        assert!(range.file.ends_with("app.contract"), "{range:?}");
+        let repair = found.expected.clone().unwrap_or_default();
+        (
+            source[range.start..range.end].to_owned(),
+            found.message.clone() + &repair,
+        )
+    };
+    let (place, message) = refused(list);
+    assert_eq!(place, "dropAccept");
+    assert!(
+        message.contains("one type of your app, such as `x-exact/card`"),
+        "{message}"
+    );
+
+    let (place, message) = refused(collection);
+    assert_eq!(place, "collection");
+    assert!(
+        message.contains("`notes`") && message.contains("button"),
+        "{message}"
+    );
+    assert!(!message.contains("http"), "{message}");
 }

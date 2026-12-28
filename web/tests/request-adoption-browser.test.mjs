@@ -10,7 +10,7 @@ import {suiteBrowser} from '../../tools/browser/launch.mjs';
 
 const root = resolve(import.meta.dir, '../..'), same = html => html;
 const TEXT = 'a</script><!--<script>\u2028b & "c" \\ d', LONG = 'long '.repeat(110000);
-let work, api, site, asked = [], name = 'Lamp 7', kind = 'component', served = 'answered', edit = same;
+let work, api, site, asked = [], left = 3, held = [], name = 'Lamp 7', kind = 'component', served = 'answered', edit = same;
 const listen = async handler => {
   const server = createServer(handler);
   await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -21,24 +21,27 @@ const listen = async handler => {
 function policy(html) {
   const scripts = html.matchAll(/<script(?![^>]*application\/json)[^>]*>([^]*?)<\/script>/g);
   const digest = text => `'sha256-${createHash('sha256').update(text).digest('base64')}'`;
-  return "script-src 'self' blob: " + Array.from(scripts, ([, text]) => digest(text)).join(' ');
+  return "script-src 'self' blob: 'wasm-unsafe-eval' " + Array.from(scripts, ([, text]) => digest(text)).join(' ');
 }
 
 beforeAll(async () => {
   work = realpathSync(mkdtempSync(join(tmpdir(), 'exact-request-adoption-')));
   api = await listen((request, response) => {
     if (request.method !== 'OPTIONS') asked.push(request.url);
-    const [, , what, id] = request.url.split('/');
-    const value = {product: {name: id > 2 ? name : id, price: 40}, stock: {left: 3}, access: {open: true}, cart: {count: 1}}[what];
-    response.writeHead(200, {'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*'}).end(JSON.stringify(value));
+    const [, , what, id, cursor] = request.url.split('/');
+    // The server holds an ask for the stock until the stock is not what the page has.
+    if (request.headers['if-none-match'] === `"${left}"` && request.headers.prefer) return void held.push([request, response]);
+    const value = {product: {name: id > 2 ? name : id, price: 40}, stock: {left}, reviews: cursor === 'two' ? {items: [{text: 'Heavy'}], next: null} : {items: [], next: null}, access: {open: true}, cart: {count: 1}}[what];
+    response.writeHead(200, {'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-expose-headers': '*', etag: `"${left}"`}).end(JSON.stringify(value));
   });
   const env = {...process.env, EXACT_REQUEST_ADOPTION_OUT: work, EXACT_REQUEST_ADOPTION_ORIGIN: api.origin};
   const build = Bun.spawnSync(['cargo', 'test', '--locked', '-q', '-p', 'exact-static-web', '--test', 'request_adoption'], {cwd: root, env, stdout: 'pipe', stderr: 'pipe'});
   assert.equal(build.exitCode, 0, build.stdout.toString() + build.stderr.toString());
   site = await listen(({url}, response) => {
     const {pathname} = new URL(url, 'http://site');
-    if (pathname.startsWith('/regions/')) return void response.writeHead(200, {'content-type': 'text/javascript'}).end(edit(readFileSync(join(work, kind, pathname), 'utf8')));
-    const [file, published] = pathname === '/' ? [kind + '/index.html', 'index.html'] : pathname.startsWith('/products/') ? [kind + '-' + served + '.html', 'routes/1.html'] : [];
+    if (pathname.endsWith('.wasm')) return void response.writeHead(200, {'content-type': 'application/wasm'}).end(readFileSync(join(work, kind, pathname)));
+    if (/^\/(regions|assets)\//.test(pathname)) return void response.writeHead(200, {'content-type': 'text/javascript'}).end(edit(readFileSync(join(work, kind, pathname), 'utf8')));
+    const [file, published] = pathname === '/' ? [kind + '/index.html', 'index.html'] : pathname.startsWith('/products/') ? [kind + '-' + served + '.html', kind.startsWith('shell') ? 'index.html' : 'routes/1.html'] : [];
     if (!file) return void response.writeHead(404).end();
     const read = name => edit(readFileSync(join(work, name), 'utf8'));
     response.writeHead(200, {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': policy(read(join(kind, published)))}).end(read(file));
@@ -50,8 +53,8 @@ afterAll(() => {
   if (work) rmSync(work, {recursive: true, force: true});
 });
 
-async function visit(check, {session = 'component', page: document = 'answered', seed = same, address = '/products/7'} = {}) {
-  const context = await (await suiteBrowser(process.env.EXACT_REQUEST_ADOPTION_BROWSER ?? 'chromium')).newContext();
+async function visit(check, {scripts = true, session = 'component', page: document = 'answered', seed = same, address = '/products/7'} = {}) {
+  const context = await (await suiteBrowser(process.env.EXACT_REQUEST_ADOPTION_BROWSER ?? 'chromium')).newContext({javaScriptEnabled: scripts});
   [kind, served, edit, asked, name] = [session, document, seed, [], 'Lamp 7'];
   try {
     const page = await context.newPage(), errors = [];
@@ -85,7 +88,7 @@ async function opens(page, reads) {
 }
 
 const again = ['/api/product/7', '/api/stock/7'];
-for (const [session, asks] of Object.entries({component: again, root: again, lazy: again, shared: again, split: again, told: again, guarded: ['/api/product/1', '/api/product/2', ...again]})) {
+for (const [session, asks] of Object.entries({component: again, root: again, lazy: again, shared: again, split: again, told: again, shell: again, 'shell-split': again, 'shell-guarded-split': again, 'shell-guarded': ['/api/product/1', '/api/product/2', ...again], guarded: ['/api/product/1', '/api/product/2', ...again]})) {
   test(session + ': a press works on the page that arrived, and a link leads away and back', () => visit(async (page, reads) => {
     await opens(page, reads);
     await page.locator('[data-testid="back"]').click();
@@ -130,6 +133,46 @@ test('a page starts with the window, the clock, kept state and a timer of its re
   assert.deepEqual(asked.toSorted(), ['/api/stock/1280', '/api/stock/USD', '/api/stock/large', '/api/stock/rest', '/api/stock/wide'], 'the browser asks for the units that it stored');
 }, {session: 'platform'}), 30000);
 
+for (const session of ['paged', 'shell-paged']) test('a list opens with the first page of the document, and a press asks for the next one: ' + session, () => visit(async (page, reads) => {
+  await opens(page, reads);
+  await reads('count', '2 reviews');
+  await reads('more', 'More');
+  await page.locator('[data-testid="more"]').click();
+  await reads('count', '3 reviews');
+  await reads('more', 'End');
+  await page.locator('[data-testid="more"]').click();
+  await reads('count', '3 reviews');
+  assert.deepEqual(asked, ['/api/reviews/7/two']);
+}, {session}), 30000);
+
+for (const session of ['live', 'shell-live']) test('a live read shows the answer of the document, and its next ask waits for another one: ' + session, () => visit(async (page, reads) => {
+  try {
+    await reads('left', '3 left');
+    for (let i = 0; i < 100 && !held.length; i++) await Bun.sleep(50);
+    assert.deepEqual(asked, ['/api/stock/7'], 'one ask, which the server holds');
+    left = 2;
+    for (const [, response] of held.splice(0)) response.writeHead(200, {'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-expose-headers': '*', etag: '"2"'}).end('{"left":2}');
+    await reads('left', '2 left');
+    assert.ok(await page.evaluate(() => window.first.heading === document.querySelector('h1')), 'the page keeps its nodes');
+  } finally {
+    left = 3;
+    held = [];
+  }
+}, {session}), 30000);
+
+test('Markdown from the document is drawn without another request', () => visit(async (page, reads) => {
+  await reads('name', '**Lamp** 7');
+  await reads('marked', 'Lamp 7');
+  assert.equal(await page.locator('[data-testid="marked"] *').first().evaluate(node => getComputedStyle(node).fontWeight), '700');
+  assert.deepEqual(asked, []);
+}, {session: 'markdown'}), 30000);
+
+for (const scripts of [false, true]) test('only the images that the page shows are preloaded, with scripts: ' + scripts, () => visit(async page => {
+  const links = page.locator('head link[rel="preload"][as="image"]');
+  assert.deepEqual(await links.evaluateAll(all => all.map(link => new URL(link.href).pathname)), ['/sale.png', '/photo-40.png']);
+  assert.deepEqual(asked.toSorted(), ['/photo-40.png', '/sale.png']);
+}, {session: 'hero', scripts}), 30000);
+
 const stored = page => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('exact:kept:')).length);
 test('the next visit starts with an answer that the document gave', () => visit(async (page, reads) => {
   await opens(page, reads);
@@ -147,18 +190,18 @@ test('the browser stores no answer that its header forbids', () => visit(async (
   assert.equal(await stored(page), 0);
 }, {session: 'kept', page: 'private'}), 30000);
 
-test('a guarded page of another address stays out of sight until its guard is asked', () => visit(async (page, reads) => {
+for (const session of ['guarded', 'shell-guarded', 'shell-guarded-split']) test('a guarded page of another address stays out of sight until its guard is asked: ' + session, () => visit(async (page, reads) => {
   assert.equal(await page.evaluate(() => window.first.opacity), '0');
   await reads('name', 'Lamp 7');
   assert.ok(asked.includes('/api/product/8'), 'the browser asks for the page of its address');
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).opacity), '1');
-}, {session: 'guarded', address: '/products/8'}), 30000);
+}, {session, address: '/products/8'}), 30000);
 
-for (const [document, address] of [['answered', '/products/7'], ['bare', '/products/7?'], ['linked', '/products/7?utm_source=mail']]) {
-  test('a guarded page shows at its own address before any script of it runs: ' + address, () => visit(async (page, reads) => {
+for (const [document, address, session = 'guarded'] of [['answered', '/products/7'], ['bare', '/products/7?'], ['linked', '/products/7?utm_source=mail'], ['answered', '/products/7', 'shell-guarded'], ['answered', '/products/7', 'shell-guarded-split']]) {
+  test('a guarded page shows at its own address before any script of it runs: ' + session + ' ' + address, () => visit(async (page, reads) => {
     assert.equal(await page.evaluate(() => window.first.opacity), '1');
     await opens(page, reads);
-  }, {session: 'guarded', page: document, address}), 30000);
+  }, {session, page: document, address}), 30000);
 }
 
 test('a guard has its answer at any length', () => visit(opens, {session: 'guarded', page: 'wide'}), 30000);
@@ -192,7 +235,7 @@ test('an answer arrives unchanged', () => visit(async page => {
   assert.equal(await page.locator('h1').evaluate(node => node.textContent), TEXT);
 }, {page: 'text'}), 30000);
 
-for (const session of ['component', 'lazy', 'shared', 'split']) test('the browser asks for an answer that is too long to send twice: ' + session, () => {
+for (const session of ['component', 'lazy', 'shared', 'split', 'shell', 'shell-split']) test('the browser asks for an answer that is too long to send twice: ' + session, () => {
   return visit(async (page, reads) => {
     await reads('left', '3 left');
     assert.deepEqual(asked, ['/api/product/7']);
@@ -220,6 +263,9 @@ for (const [what, seed, address, session] of [
   ['another plan in a split script', stale, undefined, 'split'],
   ['another address in a shared script', same, '/products/8', 'shared'],
   ['another address in a split script', same, '/products/8', 'split'],
+  ['another plan in a client shell', stale, undefined, 'shell'],
+  ['another address in a client shell', same, '/products/8', 'shell'],
+  ['another address in a split client shell', same, '/products/8', 'shell-split'],
 ]) {
   test('a page with the answers of ' + what + ' starts as a client page', () => visit(async (page, reads) => {
     name = 'Lamp 9';

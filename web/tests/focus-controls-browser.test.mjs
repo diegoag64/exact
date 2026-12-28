@@ -437,7 +437,7 @@ test('an app without focus commands publishes no focus helper', async () => {
 for (const mode of modes) {
   test(`${mode} focus finds a literal id in its calling keyed row`, async () => {
     const source = literalRowSource({inside:true, copies:2});
-    const lookup = 'const nodes=focusRowTargets(group.rows,key)||group.nodes;';
+    const lookup = 'const nodes=focusRowTargets(group.rows,key,group.nodes)||group.nodes;';
     for (const seeded of [false,true]) await page(mode, source, async p => {
       for (const item of [1, 0]) {
         await press(p, `[data-testid=move${item}]`);
@@ -453,7 +453,33 @@ for (const mode of modes) {
         await press(p, `[data-testid=move-${shelf}]`);
         expect(await activeTestId(p)).toBe((seeded ? 'move-' : 'entry-') + shelf);
       }
-    }, {seed:seeded ? patch('while(path.length>1){', 'while(false){') : undefined});
+    }, {seed:seeded ? patch('focusRowTargets(group.rows,key,group.nodes)||group.nodes', 'group.nodes') : undefined});
+  });
+
+  test(`${mode} a keyed action reaches the nested field with the longest common path`, async () => {
+    const source = app + '  state seen = ""\n' +
+      '  action look:\n    seen = langOf("entry")\n    focus("entry")\n' + column +
+      '      for lang in ["de","fr"] key=lang:\n        column lang=lang:\n' +
+      '          for part in ["a","b"] key=part:\n' +
+      '            input id="entry" testId=`entry-${lang}-${part}` aria-label="Entry"\n' +
+      '          button "Look" testId=`look-${lang}` press=look\n      text seen testId="seen"\n';
+    await page(mode, source, async p => {
+      await press(p, '[data-testid=look-fr]');
+      expect(await activeTestId(p)).toBe('entry-fr-a');
+      expect(await p.evaluate('document.querySelector("[data-testid=seen]").textContent')).toBe('fr');
+    });
+  });
+
+  test(`${mode} a keyed action prefers an open field to its inert row copy`, async () => {
+    const source = app + '  action look:\n    focus("entry")\n' + column +
+      '      for tag in ["de","fr"] key=tag:\n        column:\n' +
+      '          input id="entry" inert=true aria-label="Covered"\n' +
+      '          button "Look" testId=`look-${tag}` press=look\n' +
+      '      input id="entry" testId="open" aria-label="Open"\n';
+    await page(mode, source, async p => {
+      await press(p, '[data-testid=look-fr]');
+      expect(await activeTestId(p)).toBe('open');
+    });
   });
 
   test(`${mode} outside commands focus the only mounted copy of each field`, async () => {

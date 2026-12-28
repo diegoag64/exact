@@ -3,6 +3,9 @@ use ready, recognize from "local/voice"
 component App:
   resource peak = audioLevel() as shape number
   state watching = false
+  state playing = false
+  action heard:
+    playing = true
   resource second = audioLevel() when watching as shape number else empty()
   resource armed = ready() as shape bool
   state failures = 0
@@ -42,5 +45,8 @@ component App:
       match transcript:
         some(value):
           text value
+          if peak > 0:
+            audio src="app:/tmp/previous.m4a" paused=false playbackRate=1.25 playing=heard
+            text (playing ? "Playing" : "Starting")
         none:
           text "Pending"

@@ -1,5 +1,5 @@
 use super::*;
-use exact_core::style_ir::Language;
+use exact_core::style_ir::{Language, TextFace};
 
 /// Numbers the languages it is asked for, as a platform's shaper does, and keeps what it shapes.
 #[derive(Default)]
@@ -7,6 +7,7 @@ struct Languages {
     inner: DeterministicShaper,
     tags: Vec<String>,
     shaped: Rc<RefCell<Vec<(String, String)>>>,
+    features: Rc<RefCell<Vec<(String, FeatureSetId)>>>,
 }
 
 impl Shaper for Languages {
@@ -16,6 +17,9 @@ impl Shaper for Languages {
             n => self.tags[n as usize - 1].clone(),
         };
         let text = req.paragraph[req.target.clone()].to_owned();
+        self.features
+            .borrow_mut()
+            .push((text.clone(), req.features));
         self.shaped.borrow_mut().push((text, tag));
         self.inner.shape(req)
     }
@@ -68,4 +72,56 @@ fn a_paragraph_and_each_of_its_runs_are_shaped_in_their_language() {
     let runs = seen();
     assert!(runs.contains(&pair("one", "ja")), "{runs:?}");
     assert!(runs.contains(&pair("two", "zh-Hans")), "{runs:?}");
+}
+
+#[test]
+fn a_text_is_shaped_with_the_features_that_its_style_asks_for() {
+    let features = Rc::default();
+    let (mut session, root) = label_session_with(Languages {
+        features: Rc::clone(&features),
+        ..Default::default()
+    });
+    let seen = |text: &str, set| {
+        let mut asked = std::mem::take(&mut *features.borrow_mut());
+        asked.retain(|(shaped, _)| shaped == text);
+        assert!(!asked.is_empty(), "{text} was not shaped");
+        assert!(asked.iter().all(|(_, asked)| *asked == set), "{asked:?}");
+    };
+    let spacing = |px: f32| {
+        (
+            StylePropId::LETTER_SPACING,
+            StyleValue::Factor(px.to_bits()),
+        )
+    };
+    label(&mut session, root, "office", [spacing(0.)]);
+    seen("office", FeatureSetId(0));
+    let text = label(&mut session, root, "efficient", [spacing(-0.25)]);
+    seen("efficient", FeatureSetId::SPACED);
+    let tabular = (StylePropId::FONT_VARIANT_NUMERIC, StyleValue::Keyword(1));
+    let both = FeatureSetId::SPACED.with(FeatureSetId::TABULAR);
+    label(&mut session, root, "0123", [spacing(1.), tabular]);
+    seen("0123", both);
+
+    // A run has its own spacing and digits, whatever the paragraph around it has.
+    for (word, letter_spacing, numeric, set) in [
+        ("plain", 0., 0, FeatureSetId(0)),
+        ("wide", 3., 0, FeatureSetId::SPACED),
+        ("4567", 0., 1, FeatureSetId::TABULAR),
+    ] {
+        let run = OwnedTextRun {
+            text: word.into(),
+            size: 16.,
+            weight: 400,
+            letter_spacing,
+            face: TextFace {
+                numeric,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        session
+            .turn(|t| t.set_text_runs(text, Some(Box::new([run]))))
+            .unwrap();
+        seen(word, set);
+    }
 }

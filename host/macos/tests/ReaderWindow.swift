@@ -55,8 +55,12 @@ extension ExactMacAppDelegate {
       "document.querySelector('a').click(); true", in: nil, in: .defaultClient
     ) { reply in clicked = (try? reply.get() as? Bool) == true }
     waitFor("link activation") { clicked }
-    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    precondition(web.url?.fragment == nil, "guest was allowed to navigate")
+    waitFor("link inside the message") { web.url?.absoluteString == "about:blank#jump" }
+    text = nil
+    web.evaluateJavaScript("document.body.innerText", in: nil, in: .defaultClient) { reply in
+      text = try? reply.get() as? String
+    }
+    waitFor("the link replaced the message") { text == "Local message" }
     let inlineID = host.testIds.first(where: { $0.value == "inline" })!.key
     // Each size changes the layout of the same guest without replacing its document.
     for (width, height): (CGFloat, Float) in [
@@ -142,6 +146,8 @@ extension ExactMacAppDelegate {
     }
     waitFor("replacement delivered one load") { host.snapshot?.text(loads) == "2" }
     precondition(firstGate.detached && firstGate.waiting.isEmpty)
+    // The process of the message before ends late.
+    firstGate.webViewWebContentProcessDidTerminate(first)
     precondition(opened == ["https://example.com/"])
     precondition(host.views[inlineID] === inline && first.superview == nil)
     if macCoreOffMain {
@@ -190,6 +196,17 @@ extension ExactMacAppDelegate {
     precondition(replacement !== reader)
     // Simulate a full queue. A newer body must cancel retries for the first one.
     waitFor("only the final document finished") { host.snapshot?.text(loads) == "3" }
+    let losses = host.testIds.first(where: { $0.value == "losses" })!.key
+    precondition(host.snapshot?.text(losses) == "", "a document that was replaced reported a loss")
+    let ended = inline.content!
+    let endedGate = ended.navigationDelegate!
+    endedGate.webViewWebContentProcessDidTerminate?(ended)
+    endedGate.webViewWebContentProcessDidTerminate?(ended)
+    waitFor("the lost process") { host.snapshot?.text(losses) == "crashed false|" }
+    precondition(inline.subviews.isEmpty)
+    press("retry")
+    waitFor("the message again") { host.snapshot?.text(loads) == "4" }
+    precondition(host.snapshot?.text(losses) == "crashed false|" && inline.content !== ended)
     let probe = ExactWebViewReader(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
     func busy(_ body: String, _ receive: @escaping @MainActor (Float, Float) -> Bool) {
       probe.present(

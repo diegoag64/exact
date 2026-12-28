@@ -80,7 +80,9 @@ const root = new Elem('div');
 const cur = new Elem('script');
 root.appendChild(cur);
 globalThis.document = {
-  currentScript: cur,
+  // A script can remove itself, and the next one is in the root again.
+  get currentScript() { if (!cur.parentElement) root.appendChild(cur); return cur; },
+  head: new Elem('head'),
   createElement: t => new Elem(t),
   createElementNS: (_, t) => new Elem(t),
   querySelectorAll: () => [],
@@ -90,6 +92,7 @@ globalThis.document = {
 // `detach()` takes the page's root out of the document and hides the page.
 const listeners = new Map();
 globalThis.addEventListener = (type, f) => listeners.set(type, [...(listeners.get(type) || []), f]);
+globalThis.removeEventListener = (type, f) => listeners.set(type, (listeners.get(type) || []).filter(g => g !== f));
 globalThis.detach = () => {
   root.detached = true;
   for (const f of listeners.get('pagehide') || []) f({ persisted: false });
@@ -126,6 +129,8 @@ globalThis.advance = to => {
 };
 globalThis.window = globalThis;
 globalThis.self = globalThis;
+globalThis.innerWidth = 390;
+globalThis.location = { search: '', hash: '' };
 globalThis.scrollTo = () => {};
 globalThis.structuredClone = globalThis.structuredClone || (v => new Map([...v].map(([k, val]) => [k, { ...val }])));
 // Run activation script with cold-adopt turned into a full initial patch onto `root`.

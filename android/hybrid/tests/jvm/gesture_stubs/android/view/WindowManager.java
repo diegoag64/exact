@@ -1,6 +1,8 @@
 package android.view;
 
 public interface WindowManager {
+    Display getDefaultDisplay();
+
     class LayoutParams extends ViewGroup.LayoutParams {
         public static final int FLAG_BLUR_BEHIND = 0x4;
         public int flags;

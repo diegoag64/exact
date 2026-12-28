@@ -4,9 +4,7 @@ import android.app.AlarmManager
 import android.app.NotificationManager
 import android.net.Uri
 
-class PackageManager {
-    fun getLaunchIntentForPackage(name: String): Intent? = Intent("main:$name")
-}
+class PackageManager
 
 class ApplicationInfo {
     fun loadLabel(packages: PackageManager): CharSequence = "Ring"
@@ -80,7 +78,10 @@ open class Context {
 
 class Intent(var action: String) {
     companion object {
+        const val ACTION_MAIN = "main"
         const val ACTION_VIEW = "view"
+        const val CATEGORY_LAUNCHER = "launcher"
+        const val FLAG_ACTIVITY_NEW_TASK = 4
         const val FLAG_ACTIVITY_SINGLE_TOP = 1
         const val FLAG_ACTIVITY_CLEAR_TOP = 2
     }
@@ -91,8 +92,11 @@ class Intent(var action: String) {
     var data: Uri? = null
     var flags = 0
     var identifier: String? = null
+    var activity: String? = null
     var target: String? = null
     private val extras = mutableMapOf<String, Array<String>>()
+    fun addCategory(category: String) = apply { check(action == ACTION_MAIN && category == CATEGORY_LAUNCHER) }
+    fun setClassName(context: Context, name: String) = apply { activity = name }
     fun setPackage(name: String) = apply { target = name }
     fun putExtra(name: String, value: Array<String>) = apply { extras[name] = value }
     fun getStringArrayExtra(name: String): Array<String>? = extras[name]

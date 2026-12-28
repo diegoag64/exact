@@ -148,9 +148,12 @@ pub fn operations() -> Vec<Operation> {
         colour_roles: _,
         row_templates: _,
         text_languages: _,
+        text_size_limits: _,
+        text_line_inks: _,
         scroll_clips: _,
         hover_feedback: _,
         scroll_zooms: _,
+        image_stand_ins: _,
         runtime_vectors: _,
         vector_hit_targets: _,
     } = sparse.take();

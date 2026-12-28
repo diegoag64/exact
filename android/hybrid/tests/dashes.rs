@@ -99,6 +99,10 @@ fn write(dir: &Path) {
     let offset = ("offset ", "state offset = 0.5", "state offset = ");
     of_pages(strokes, "large", LARGE_UNITS, offset);
     save("large-0".into(), &bake(LARGE_UNITS));
+    // More dashes than a host cuts.
+    let many = "component App:\n  state d = \"M-3000 90H3000\"\n  view:\n    svg width=240 height=180 viewBox=\"0 0 240 180\" fill=\"none\" stroke=\"#000000\" stroke-width=10:\n      path d=d stroke-dasharray=\"6 4\"\n";
+    save("many-0".into(), &bake(many));
+    save("many-tail0".into(), &tails(many, &[])[0]);
     let timing = "stroke-dashoffset 1s cubic-bezier(0.333333, 1, 0.666667, 0.444444) 200ms";
     let moving = format!("transition=\"{timing}\" stroke-dashoffset=(");
     let moving = change(DRAWING, "stroke-dashoffset=(", &moving);
@@ -156,6 +160,10 @@ fn android_draws_dashes_that_follow_state_as_the_browser_does() {
         ("now?.lengths ?: NONE", "NONE"),
         ("now?.offset ?: 0f", "0f"),
         ("offset % period", "0f"),
+        (
+            "const val MAX_DASHES = 1_000f",
+            "const val MAX_DASHES = 1e9f",
+        ),
         ("timing.curve?.getInterpolation(part) ?: part", "part"),
         ("running.to, running.back()", "running.to, 1f"),
         (

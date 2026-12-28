@@ -81,7 +81,8 @@ struct MacRangeCommits {
     }
     guard let editor,
       let edit = commit.edit(
-        text, selected: draft.sourceSelection(editor), singleLine: area == nil)
+        text, selected: draft.sourceSelection(editor),
+        singleLine: node.flags & SceneFlag.fieldMultiline == 0)
     else { return "readonly" }
     edit.replaceFocused(host, field, editor)
     return commit.applied(edit, text, draft.draftText, textName(draft))

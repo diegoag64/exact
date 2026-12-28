@@ -18,7 +18,7 @@ private final class Probe: DragScroll {
 }
 
 struct ExactSceneScrollExtent {
-  let drag_start: UInt32 = 1
+  let scroll_events: UInt32 = 1
 }
 enum Row { case scrollextent }
 extension Snapshot {

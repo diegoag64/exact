@@ -10,6 +10,8 @@ pub const VIDEO_REFUSAL: &str = "The Linux host has no video player.";
 
 pub const HIDE_REPAIR: &str = "To hide the window, put -exact-menu=\"status\" on a button, so that the person can bring it back.";
 
+pub const DROP_REPAIR: &str = "On Linux, `dropAccept` is one type of your app, such as `x-exact/card`. It takes no list. Give a drag source in the same app that type. A window takes no files, text or links from other apps.";
+
 /// These windows take only the commands of their game or their activities.
 pub(super) fn refuse_close(plan: &Plan) -> Result<(), String> {
     if exact_core_link::plan_closes_window(plan) {
@@ -18,12 +20,23 @@ pub(super) fn refuse_close(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) const POINTER_REFUSAL: &str = "This Linux window sends no pointer events. An app has none with Rust modules or queries, live activities, signed updates, server regions or a game. Remove `pointerdown`, `pointermove`, `pointerup` and `pointercancel` from its Linux entry. Use `press` for a tap.";
+
+/// Whether an element handles a pointer event.
+pub(super) fn hears_pointer(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use exact_plan::EventKind::{Pointercancel, Pointerdown, Pointermove, Pointerup};
+    let mut events = node.handlers.iter().map(|id| plan.handler(id).event);
+    events.any(|e| matches!(e, Pointerdown | Pointermove | Pointerup | Pointercancel))
+}
+
 pub(super) const STATUS_REFUSAL: &str = "This Linux window has no status item. An app has none with Rust queries, live activities, signed updates, server regions or a game. Remove -exact-menu=\"status\" from its Linux entry.";
 
 /// Ends the protocol of a presenter that links status items.
 pub const TRAY: &str = "+tray";
 
 pub(super) const ANSWERS_REFUSAL: &str = "A Linux window that shows a collection cannot say what a field has selected or where it draws its text. Remove `then=` from `setSelectionRange`, and `rangeFrame`, in this entry.";
+
+pub(super) const SCROLL_BY_REFUSAL: &str = "A Linux window that shows a collection cannot run `scrollBy` yet. Remove it from this entry. Its scrollers still answer `scrollMetrics` and send `scroll`.";
 
 pub const TRAY_REPAIR: &str = "This presenter was built without status items. Install it again with the `tray` Cargo feature.";
 
@@ -66,9 +79,9 @@ pub fn unsupported(plan: &Plan, missing: &BTreeMap<String, usize>) -> String {
     let mut advice = format!("Remove {names} from the Linux entry");
     lists::repair::<{ u32::MAX }>(missing, &mut advice);
     for hint in missing.keys().filter_map(|key| match key.as_str() {
-        "select.options" => Some("Use fixed options or put a button for each choice in a column."),
         "handlers.event.compositionend" => Some("Use submit instead."),
         "command.hideWindow" => Some(HIDE_REPAIR),
+        "value.prop.dropAccept" => Some(DROP_REPAIR),
         "command.motion" => Some(exact_core_link::MOTION_REPAIR),
         "command.motion.then" => Some(exact_core_link::MOTION_THEN_REPAIR),
         _ => None,
@@ -86,6 +99,10 @@ pub fn unsupported(plan: &Plan, missing: &BTreeMap<String, usize>) -> String {
 pub(super) struct Commands {
     pub editor: bool,
     pub open_window: bool,
+}
+
+pub(super) fn shows_picker(plan: &Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == "showPicker")
 }
 
 /// Whether an action hears from the window's own editors.
@@ -135,6 +152,12 @@ pub(super) fn package_protocol(app: &App, plan: &Plan) -> String {
     if super::motion::used(plan) {
         protocol.push_str("-moves");
     }
+    if exact_core_plan::pointer_events(plan) {
+        protocol.push_str("-pointers");
+    }
+    if shows_picker(plan) {
+        protocol.push_str("-picker");
+    }
     if clock(app, plan) {
         protocol.push_str("-clock");
     }
@@ -181,6 +204,8 @@ pub fn field_groups(plan: &Plan) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionWindow {
     Commands,
+    /// A device-local collection, whose boxes move without a gesture.
+    Origin,
     Local,
     Reads,
     Sends,
@@ -199,6 +224,11 @@ impl MotionWindow {
                 Provider::Commands,
                 "commands-motion-v4",
                 "exact-linux-commands-motion",
+            ),
+            Self::Origin => (
+                Provider::OriginCommands,
+                "origin-motion-v1",
+                "exact-linux-origin-motion",
             ),
             Self::Local => (
                 Provider::LocalCommands,
@@ -251,6 +281,8 @@ pub enum DataWindow {
     Local,
     Reads,
     Sends,
+    #[cfg(feature = "script")]
+    Script,
     /// An app.ts that sends requests, whose replies can be files of the app.
     #[cfg(feature = "script")]
     ScriptHttp,
@@ -273,6 +305,12 @@ impl DataWindow {
                 MotionWindow::Sends,
                 "sends-transfer-v3",
                 "exact-linux-sends-transfer",
+            ),
+            #[cfg(feature = "script")]
+            Self::Script => (
+                MotionWindow::Script,
+                "script-transfer-v1",
+                "exact-linux-script-transfer",
             ),
             #[cfg(feature = "script")]
             Self::ScriptHttp => (
@@ -391,6 +429,18 @@ impl Provider {
         }
         match self.base() {
             Self::Commands => true,
+            #[cfg(feature = "script")]
+            Self::Script | Self::Documents => true,
+            base => base.data_commands(),
+        }
+    }
+
+    /// Whether this presenter links the pointer events.
+    pub(super) fn sends_pointers(self) -> bool {
+        match self.base() {
+            Self::Commands => true,
+            #[cfg(feature = "wall-clock")]
+            _ if self == Self::TimedCommands => true,
             #[cfg(feature = "script")]
             Self::Script | Self::Documents => true,
             base => base.data_commands(),
@@ -587,11 +637,12 @@ impl App {
             #[cfg(feature = "script")]
             Some(Payload::Script(module)) => {
                 let motion = interactions(plan, false).motion;
-                if !super::script::sends(module) {
-                    return MotionWindow::Script.presenter(motion);
-                }
+                let window = match super::script::sends(module) {
+                    true => DataWindow::ScriptHttp,
+                    false => DataWindow::Script,
+                };
                 let transfer = exact_core_plan::native_tables::plan_uses_transfers(plan);
-                return DataWindow::ScriptHttp.presenter(motion, transfer);
+                return window.presenter(motion, transfer);
             }
             #[cfg(feature = "script")]
             Some(Payload::Documents(..)) => {
@@ -604,6 +655,9 @@ impl App {
                     false => Provider::OriginScript,
                 }
             }
+            Some(Payload::Device(_)) if super::motion::used(plan) => {
+                return MotionWindow::Origin.presenter(true)
+            }
             Some(Payload::Device(_)) => return Provider::origin(super::origin::window(plan)),
             #[cfg(all(feature = "account", feature = "script"))]
             Some(Payload::Account(a)) if a.module.is_some() => return Provider::AccountScript,
@@ -615,6 +669,7 @@ impl App {
             motion,
             collection_commands,
             other_commands,
+            ..
         } = interactions(plan, false);
         let window = collection_commands
             || other_commands
@@ -666,16 +721,6 @@ impl App {
 }
 
 #[test]
-fn changing_select_options_suggest_fixed_choices() {
-    let missing = &[("select.options".to_owned(), 1)].into();
-    let error = unsupported(&Plan::default(), missing);
-    assert!(
-        error.contains("select.options") && error.contains("Use fixed options"),
-        "{error}"
-    );
-}
-
-#[test]
 fn a_select_takes_headings_and_second_lines_and_a_textarea_no_rows() {
     let root = tempfile::tempdir().unwrap();
     let manifest = r#"{"app":{"id":"org.example.types","name":"Types"}}"#;
@@ -691,6 +736,40 @@ fn a_select_takes_headings_and_second_lines_and_a_textarea_no_rows() {
             text "Audio on front"
 "#;
     assert_eq!(check(select), Ok(()));
+    let live = r#"      select bind=kind aria-label="Type":
+        for id in ["a", "b"] key=id:
+          option id value=id
+"#;
+    assert_eq!(check(live), Ok(()));
     let field = "      textarea bind=kind rows=3 aria-label=\"Notes\"\n";
     assert!(check(field).unwrap_err().contains("Rows"));
+}
+
+#[test]
+fn a_command_that_opens_a_picker_selects_the_window_that_runs_it() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = r#"{"app":{"id":"org.example.import","name":"Import"}}"#;
+    std::fs::write(root.path().join("app.json"), manifest).unwrap();
+    let windows = ["showPicker(chosen ? \"docs\" : \"day\")", "chosen = true"].map(|command| {
+        let source = format!(
+            r#"component App:
+  state chosen = false
+  action choose:
+    {command}
+  view:
+    column:
+      text chosen.toString()
+      button "Import" press=choose
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let app = crate::describe(root.path(), &plan, false).unwrap();
+        (
+            interactions(&plan, false).collection_commands,
+            package_protocol(&app, &plan),
+        )
+    });
+    let [(runs, protocol), (without, plain)] = windows;
+    assert!(runs && protocol.contains("-picker"), "{protocol}");
+    assert!(!without && !plain.contains("-picker"), "{plain}");
 }

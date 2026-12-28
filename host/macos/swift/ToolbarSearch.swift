@@ -77,6 +77,7 @@
   if macFieldHasValue(flags), macFieldSettled(host, node) {
     field.applyControlledValue(scene.text(spec.nodeId))
   }
+  paintMacLine(field, owner: host)
   return item
 }
 
@@ -152,6 +153,7 @@ final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine
     clearVisit()
     // Revise ownership before aborting. AppKit can synchronously call the delegate
     // while this item is still in the toolbar and the node remains valid inline.
+    paintMacLine(self, owner: owner, clear: true)
     if detaching { owner = nil }
     if currentEditor() != nil { _ = abortEditing() }
   }

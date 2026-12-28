@@ -943,3 +943,39 @@ fn an_item_as_wide_as_its_flexible_columns_holds_them() {
     ];
     assert_boxes(node(grid, items), &expected.map(|b| b.map(|v| v / 64.)));
 }
+
+/// The browsers' boxes. Without a height of the grid, a `fit-content()` row of a percentage has no
+/// limit. It still does not stretch to a minimum height, which another row then takes.
+#[test]
+fn a_row_that_fits_a_percentage_does_not_stretch() {
+    use GridTrackSize::{Auto, FitContent, Fr};
+    let fit = || FitContent(LengthValue::Percent(0.5));
+    let sized = |edit: fn(&mut BoxStyle)| {
+        let mut s = style(Display::Block);
+        edit(&mut s);
+        node(s, vec![])
+    };
+    let item = || {
+        let low = sized(|s| s.size[1] = px(30.));
+        node(style(Display::Block), vec![low])
+    };
+    let page = |rows: Vec<GridTrackSize>, items: Vec<Node>| {
+        let mut grid = style(Display::Grid);
+        grid.size[0] = px(40.);
+        grid.min_size[1] = px(200.);
+        grid.grid.rows = rows;
+        node(style(Display::Block), vec![node(grid, items)])
+    };
+    let around = [[0., 0., 320., 200.], [0., 0., 40., 200.]];
+    let first = [[0., 0., 40., 30.]; 2];
+    let boxes = [around, first].concat();
+    assert_boxes(page(vec![fit()], vec![item()]), &boxes);
+    let second = [[0., 30., 40., 170.], [0., 0., 40., 30.]];
+    let boxes = [around, first, second].concat();
+    for last in [Auto, Fr(1.)] {
+        assert_boxes(page(vec![fit(), last], vec![item(), item()]), &boxes);
+    }
+    let tall = sized(|s| s.aspect_ratio = Some(AspectRatio::new(1., 2.)));
+    let boxes = [&around[..], &[[0., 0., 40., 80.]]].concat();
+    assert_boxes(page(vec![fit()], vec![tall]), &boxes);
+}

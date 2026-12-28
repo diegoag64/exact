@@ -102,6 +102,8 @@ impl Answers for Process {
 pub struct World {
     /// Sources of calls left pending because nothing in this world answers them.
     pub(crate) unanswered: BTreeSet<String>,
+    /// Sources that native code answers. `answers` runs only the app's own functions.
+    pub(crate) module_sources: BTreeSet<String>,
     pub(crate) accounts: std::collections::HashMap<String, Reply>,
     answers: Option<Box<dyn Answers>>,
     /// By source, arguments and, where the reply depends on it, target.
@@ -333,19 +335,21 @@ impl World {
         if let Some(reply) = self.accounts.get(&call.source) {
             return Ok(Some(reply.clone()));
         }
+        let Some(answers) =
+            self.answers.as_mut().filter(|_| !self.module_sources.contains(&call.source))
+        else {
+            self.unanswered.insert(call.source.clone());
+            return Err(format!("no provider for `{}`", call.source));
+        };
         let issued = Issued { capability, target: call.target.clone() };
-        if !cache_stateful && self.answers.as_deref().is_some_and(|a| a.stateful(&call.source)) {
-            return Ok(self.answers.as_mut().unwrap().issued(issued, &call.source, &call.args));
+        if !cache_stateful && answers.stateful(&call.source) {
+            return Ok(answers.issued(issued, &call.source, &call.args));
         }
-        let target = self.answers.as_deref().is_some_and(Answers::reads_target);
+        let target = answers.reads_target();
         let asked = (call.source.clone(), call.args.clone(), target.then(|| call.target.clone()));
         if let Some(kept) = self.kept.get(&asked) {
             return Ok(kept.clone());
         }
-        let answers = self.answers.as_mut().ok_or_else(|| {
-            self.unanswered.insert(call.source.clone());
-            format!("the app called `{}`, and this world answers no call", call.source)
-        })?;
         let reply = answers.issued(issued, &call.source, &call.args);
         self.kept.insert(asked, reply.clone());
         Ok(reply)

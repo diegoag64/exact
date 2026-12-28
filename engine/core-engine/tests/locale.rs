@@ -336,16 +336,37 @@ fn the_week_starts_on_the_day_of_the_region_or_of_the_person() {
 }
 
 #[test]
+fn a_catalog_needs_no_explicit_language_attribute() {
+    let tables = [
+        ("en", r#"{"title":"Title"}"#),
+        ("ar", r#"{"title":"عنوان"}"#),
+    ];
+    let translated = compiled(&tables, "component App:\n  view:\n    text t(\"title\")\n");
+    assert!(exact_core_plan::text_language(&translated));
+    contract::check_plan_target(
+        &translated,
+        "windows",
+        None,
+        std::path::Path::new("app.contract"),
+    )
+    .unwrap();
+}
+
+#[test]
 fn direction_is_that_of_the_layout_and_turns_with_the_table() {
     let source = r#"component App:
   resource clock = exactTime()
   action english:
     setLocale("en")
+  action reset:
+    setLocale("")
   view:
     column:
       text clock.direction
-      text t("title")
+      text t("title") testId="greeting"
+      text "Example" lang="de" direction="ltr" testId="example"
       button "English" press=english
+      button "System" press=reset
 "#;
     let tables = [
         ("en", r#"{"title":"Title"}"#),
@@ -360,10 +381,39 @@ fn direction_is_that_of_the_layout_and_turns_with_the_table() {
             panic!("missing clock");
         };
         assert_eq!(clock.last(), Some(&Value::str(name)));
-        assert_eq!(session.locale().unwrap().1, layout);
+        let (tag, direction) = session.locale().unwrap();
+        assert_eq!(direction, layout);
+        let scene = session.reader();
+        for (id, expected, language) in [
+            ("greeting", layout, tag),
+            ("example", exact_core_plan::Direction::Ltr, "de"),
+        ] {
+            let slot = session.target(id).unwrap();
+            assert_eq!(
+                scene.get(slot).unwrap().layout.unwrap().direction(),
+                expected,
+                "{id}"
+            );
+            let bytes = scene.extended(slot).unwrap().typography.language.bytes();
+            assert_eq!(
+                bytes.split(|b| *b == 0).next().unwrap(),
+                language.as_bytes(),
+                "{id}"
+            );
+        }
     };
     read(&session, "rtl", exact_core_plan::Direction::Rtl);
     session.action(ActionsId(0), &[]).unwrap();
+    read(&session, "ltr", exact_core_plan::Direction::Ltr);
+
+    session.action(ActionsId(1), &[]).unwrap();
+    read(&session, "rtl", exact_core_plan::Direction::Rtl);
+    session
+        .update_host_facts(HostFacts {
+            locale: "en-GB".into(),
+            ..Default::default()
+        })
+        .unwrap();
     read(&session, "ltr", exact_core_plan::Direction::Ltr);
 
     // Without a table the layout runs from left to right in every language.
@@ -375,6 +425,52 @@ fn direction_is_that_of_the_layout_and_turns_with_the_table() {
         panic!("missing clock");
     };
     assert_eq!(clock.last(), Some(&Value::str("ltr")));
+}
+
+#[test]
+fn a_cleared_root_direction_follows_the_catalog_again() {
+    let tables = [("en", r#"{"hi":"Hello"}"#), ("ar", r#"{"hi":"مرحبا"}"#)];
+    let p = compiled(
+        &tables,
+        r#"component App:
+  state override = false
+  action flip:
+    override = !override
+  action english:
+    setLocale("en")
+  action arabic:
+    setLocale("ar")
+  action clear:
+    override = false
+    setLocale("ar")
+  view:
+    column direction=(override ? "ltr" : none):
+      text t("hi") testId="inherited"
+      button "Flip" press=flip
+      button "Clear" press=clear
+      button "English" press=english
+      button "Arabic" press=arabic
+"#,
+    );
+    let mut session = open(&p, 1, "ar", "");
+    let read = |s: &Session| {
+        let slot = s.target("inherited").unwrap();
+        s.reader().get(slot).unwrap().layout.unwrap().direction()
+    };
+    use exact_core_plan::Direction::{Ltr, Rtl};
+    assert_eq!(read(&session), Rtl);
+    for (action, direction) in [
+        (0, Ltr),
+        (1, Ltr),
+        (2, Ltr),
+        (0, Rtl),
+        (1, Ltr),
+        (0, Ltr),
+        (3, Rtl),
+    ] {
+        session.action(ActionsId(action), &[]).unwrap();
+        assert_eq!(read(&session), direction);
+    }
 }
 
 #[test]

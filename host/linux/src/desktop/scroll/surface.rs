@@ -113,6 +113,7 @@ fn plain(c: &Control) -> bool {
         && c.meta.opacity == 1.
         && !c.meta.mouse_press
         && !c.meta.has_hover
+        && !layers::hears_pointer(&c.meta)
         && inline::parts(c).is_none()
         && !layers::asks_context(&c.meta)
         && !c.meta.has_gesture
@@ -173,6 +174,7 @@ fn eligible(owner: Target, controls: &[Control]) -> bool {
             || !plain(button)
             || button.rect != crate::Rect::new(0, 0, w, h)
             || button.runs.len() != 1
+            || button.runs[0].decoration & text::COLOURED != 0
             || !native::plain_caption(button)
             || !native::solid(button).is_some_and(|rgba| rgba & 255 == 255)
         {

@@ -23,7 +23,7 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
   const BUTTONS = [0, 2, 1, 3, 4], point = (at, phase, e) => { const box = canvas.getBoundingClientRect(); device({ name: 'Pointer', 0: [...at, box.left, box.top, phase] }, e); };
   for (const [name, phase] of [['pointerdown', 0], ['pointermove', 1], ['pointerup', 2], ['pointercancel', 3], ['lostpointercapture', 3]]) {
     const handle = event => {
-      ${game.multiTouch ? 'contact(event, phase);\n      ' : ''}${game.touch ? 'if (options.touch && virtualTouch(event, phase)) return;\n      ' : ''}if (owner === null && !phase) { owner = event.pointerId; touch = event.pointerType === 'touch'; ${game.multiTouch ? '' : `canvas.focus(); ${game.pointerLock ? 'if (!owns()) ' : ''}canvas.setPointerCapture(event.pointerId); `}}
+      ${game.multiTouch ? 'if (!contact(event, phase, name)) return;\n      ' : ''}${game.touch ? 'if (options.touch && virtualTouch(event, phase)) return;\n      ' : ''}if (owner === null && !phase) { owner = event.pointerId; touch = event.pointerType === 'touch'; ${game.multiTouch ? '' : `canvas.focus(); ${game.pointerLock ? 'if (!owns()) ' : ''}canvas.setPointerCapture(event.pointerId); `}}
       else if (owner !== event.pointerId) { ${game.multiTouch ? '' : `if (${game.pointerLock ? '!owns() && ' : ''}owner === null && phase === 1) point([event.clientX, event.clientY], 1, event); `}return; }
       if (phase < 3) last = [event.clientX, event.clientY];
       ${game.pointerLock ? `if (!phase) absolute = !owns() && (!playing() || event.pointerType !== 'mouse');
@@ -40,22 +40,20 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
       ` : ''}if (event.target !== canvas && event.pointerId === owner && !absolute && !touch) handle(event);
     }, { signal: abort.signal, capture: true });` : ''}
   }`;
-// Each pointer keeps its slot, which `point` sends above the phase, until it ends. The
-// owner's buttons still press what the bindings give a mouse button.
+// The slot travels in the bits above the phase. Only the owner sends button changes.
 const CONTACTS_PAGE = `  const slots = Array(16).fill(null);
-  const contact = (event, phase) => {
+  const contact = (event, phase, name) => {
     let slot = slots.findIndex(held => held?.id === event.pointerId);
-    if (slot >= 0 && !phase) contact(event, 3), slot = -1; // Its end was lost.
-    if (slot < 0) {
-      if (phase) return;
+    if (!phase) {
+      if (slot >= 0) contact(event, 3); // Its end was lost.
       slot = slots.indexOf(null);
-      if (slot < 0) return report('a contact beyond 16 is ignored; fix: lift another first');
+      if (slot < 0) return void report('a contact beyond 16 is ignored; fix: lift another first');
       canvas.focus(); canvas.setPointerCapture(event.pointerId);
-      slots[slot] = {id: event.pointerId};
-    }
-    if (phase < 3) slots[slot].at = [event.clientX, event.clientY];
-    point(slots[slot].at, slot << 2 | phase, event);
-    if (phase > 1) slots[slot] = null;
+    } else if (slot < 0) return;
+    const at = [event.clientX, event.clientY];
+    point(phase < 3 || (name === 'pointercancel' && at.every(Number.isFinite)) ? at : slots[slot].at, slot << 2 | phase, event);
+    slots[slot] = phase > 1 ? null : {id: event.pointerId, at};
+    return true;
   };
   `;
 // Only a down can assign a finger. A null mapping there keeps the original
@@ -209,11 +207,10 @@ const orderedTime = (event, time) => {
 };`;
 const DEVICE_CASES = game => `case 'device': {
       const event = data.event, name = event.name${game.touch ? `;
-      if (event.touch && event.world !== world) return;
       const at = Number.isFinite(data.at) && !held ? orderedTime(event, data.at + originDelta) : NaN;` : ', at = Number.isFinite(data.at) && !held ? data.at + originDelta : NaN;'}
+      ${game.pointerLock ? 'if (event.touch && event.world !== world) return;' : ''}
       if (Object.hasOwn(physical, name)) {
         ${game.deviceSeed ? "if (name === 'Key') return;" : ''}
-        ${game.pointerLock && !game.touch ? 'if (event.touch && event.world !== world) return;' : ''}
         ${game.touch ? `const code = event[0], down = event[1];
         if (name === 'Action' && event.touch) {
           const fingers = (touched.get(code) ?? 0) + (down ? 1 : -1);
@@ -247,6 +244,10 @@ export function deviceSeams(sources, game) {
   assert(!game.touch || (game.devices && game.pointerLock), 'virtual controls require devices: true and export_devices!(bindings(), motion) or pointer');
   assert(!game.multiTouch || !game.pointerLock, 'multiTouch and captured look do not share a page; fix: remove multiTouch from page.mjs and map fingers with export_virtual_controls!(), or export devices without motion or pointer');
   const own = [];
+  if (game.multiTouch) own.push(['./host.mjs', "request('load', { bytes })", `request('load', { bytes }).then(state => {
+    ${game.devices ? 'slots.fill(null); owner = null; pressed = 0;' : 'contacts.clear(); slots.length = 0;'}
+    return state;
+  })`]);
   const whole = ([id, seam, text]) => [id, game.devices ? seam : sources[id].match(new RegExp(`^ *${seam.replaceAll('*', '\\*')}\\n`, 'm'))?.[0] ?? seam, text];
   if (game.touch) own.push(['./host.mjs', 'workerOptions.origin = performance.timeOrigin;', 'delete workerOptions.touch; workerOptions.origin = performance.timeOrigin;']);
   if (game.devices) {
@@ -274,7 +275,7 @@ const reportInput = error => {
   ${bridgeRestore}
   if (replaced) {
     ${game.touch ? 'touched.clear(); actionTimes.clear(); focusAt = latest = -Infinity;\n    ' : ''}// The replacement has happened: a press the new world refuses is dropped, and the call that replaced the world does not fail for it.
-    ${game.gamepad ? `const sample = {keys: [...physical.Key], actions: [...physical.Action], buttons: [...physical.Button], pads: [...pads].map(([id, pad]) => [id, pad.buttons])};
+    ${game.multiTouch ? "if (name === 'load') physical.Button.clear();\n    " : ''}${game.gamepad ? `const sample = {keys: [...physical.Key], actions: [...physical.Action], buttons: [...physical.Button], pads: [...pads].map(([id, pad]) => [id, pad.buttons])};
     put(encode(sample, gamepadShape));
     try { invoke('devices_pad_resume'); } catch (error) { reportInput(error); }
     for (const [id, pad] of pads) for (const [axis, value] of pad.axes.entries()) if (value) try { invoke('devices_pad_axis', id, axis, value); } catch (error) { reportInput(error); }` :

@@ -5,6 +5,15 @@ mod live_return;
 mod page;
 mod refusals;
 mod turn_retention;
+struct StyledFixed;
+impl exact_scene::text::StyledPlatform for StyledFixed {
+    fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+        let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
+        let size = r.runs[0].style.font_size;
+        Metrics::new((text.len() as f32) * (size / 2.), size, size * 0.75)
+    }
+}
+
 pub(crate) struct Measured;
 impl Platform for Measured {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
@@ -29,6 +38,15 @@ pub(crate) fn presented(session: &mut Session) -> Revision {
         Verdict::Accepted
     );
     revision
+}
+
+/// The words of a frame, without the names of their languages.
+pub(crate) fn drawn(revision: &Revision) -> String {
+    let words = revision.texts.iter().map(|row| {
+        let start = row.text_offset as usize;
+        &revision.utf8[start..start + row.text_count as usize]
+    });
+    String::from_utf8(words.flatten().copied().collect()).unwrap()
 }
 
 fn hello(id: u64) -> Session {
@@ -837,15 +855,6 @@ fn styled_selected_with_lists_registry_emits_row_pairs_while_without_lists_emits
         height: 240.,
         font: 16.,
     };
-    struct StyledFixed;
-    impl exact_scene::text::StyledPlatform for StyledFixed {
-        fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
-            let size = r.runs[0].style.font_size;
-            Metrics::new((text.len() as f32) * (size / 2.), size, size * 0.75)
-        }
-    }
-
     let run = |select_lists: bool| {
         let mut links = crate::links::Registry::core();
         if select_lists {
@@ -1222,10 +1231,7 @@ fn translations_use_the_device_place_without_exact_time() {
         Ok((0., 0.))
     });
     loaded.open("/").unwrap();
-    assert_eq!(
-        String::from_utf8_lossy(&presented(&mut session).utf8),
-        "Sans paramètres"
-    );
+    assert_eq!(drawn(&presented(&mut session)), "Sans paramètres");
     let engine = &mut session.engine().unwrap().engine;
     engine.set_wall_clock(|facts| {
         core_product::clock_place::apply(facts, ("UTC", "de_DE", 0));
@@ -1234,10 +1240,7 @@ fn translations_use_the_device_place_without_exact_time() {
     });
     engine.refresh_wall_clock().unwrap();
     assert!(session.run(), "{}", session.error);
-    assert_eq!(
-        String::from_utf8_lossy(&presented(&mut session).utf8),
-        "No placeholders"
-    );
+    assert_eq!(drawn(&presented(&mut session)), "No placeholders");
 }
 
 #[test]
@@ -1298,4 +1301,114 @@ fn resident_session_boots_a_split_reader() {
     let mut session =
         Session::boot::<true>(&plan.encode(), 1, 667., 375., 17., Box::new(Measured)).unwrap();
     presented(&mut session);
+}
+
+#[test]
+fn app_intent_returns_the_count_it_presents_once() {
+    let mut plan = contract::compile(
+        r#"component App:
+  state count = 0
+  state last = ""
+  tool addNote writes additive "Add a note by title." = addNote
+    returns count
+    fails when count == 2
+  action addNote(title: string):
+    count = count + 1
+    last = title
+    haptic("success")
+  view:
+    main:
+      text `${count} ${last}`
+"#,
+    )
+    .unwrap();
+    let tool = plan.tools.pop().unwrap();
+    let result = tool.returns.unwrap().0;
+    let mut session =
+        Session::boot::<true>(&plan.encode(), 5, 390., 700., 17., Box::new(Measured)).unwrap();
+    presented(&mut session);
+    let mut ignored = 0.;
+    let mut failed = false;
+    assert!(!unsafe {
+        core_product::exact_session_tool(
+            &mut session,
+            tool.action.0,
+            u32::MAX,
+            u32::MAX,
+            ptr::null(),
+            0,
+            &mut ignored,
+            &mut failed,
+        )
+    });
+    assert!(!session.error.is_empty());
+    for (n, title) in [(1, "First"), (2, "Été"), (3, "Third")] {
+        let mut answer = 0.;
+        assert!(unsafe {
+            core_product::exact_session_tool(
+                &mut session,
+                tool.action.0,
+                result,
+                tool.fails.unwrap().0,
+                title.as_ptr(),
+                title.len(),
+                &mut answer,
+                &mut failed,
+            )
+        });
+        assert_eq!(failed, n == 2);
+        assert!(session.error.is_empty());
+        session
+            .engine()
+            .unwrap()
+            .engine
+            .take_haptics(|_| panic!("tool played a haptic"));
+        assert_eq!(answer, n as f64);
+        assert_eq!(drawn(&presented(&mut session)), format!("{n} {title}"));
+    }
+}
+
+#[cfg(exact_inset_clip)]
+#[test]
+fn inset_clip_reaches_the_snapshot_reader() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      text "Today" clip-path="inset(2px 10% 3 4)"
+      button "Next" clip-path="inset(50%)"
+      button "Previous" appearance="none" clip-path="inset(50%)"
+      text "Clear" clip-path="none"
+"#,
+    )
+    .unwrap();
+    let host = exact_core_engine::HostInputs {
+        viewport: Viewport {
+            width: 390.,
+            height: 700.,
+            font: 17.,
+        },
+        platform: Box::new(StyledFixed),
+        column: exact_core_plan::StyleColumn::Ios,
+    };
+    let mut links = exact_core_link::dynamic(host.column);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut engine = exact_core_engine::CoreEngine::selected(&plan, 1, host, links).unwrap();
+    engine.open("/").unwrap();
+    let revision = engine.take_revision().unwrap().unwrap();
+    let mut held = snapshot::Held::default();
+    let raw = (&mut held as *mut snapshot::Held).cast();
+    assert!(unsafe { exact_snapshot_apply(raw, (&revision as *const Revision).cast()) });
+    let clips: Vec<_> = revision
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let row = unsafe { inset_clip::exact_snapshot_inset_clip(raw, node.node).as_ref() }?;
+            Some(([row.top, row.right, row.bottom, row.left], row.percent))
+        })
+        .collect();
+    assert_eq!(
+        clips,
+        [([2., 10., 3., 4.], 2), ([50.; 4], 15), ([50.; 4], 15)]
+    );
 }

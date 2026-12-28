@@ -268,3 +268,88 @@ fn a_least_width_that_was_not_asked_for_is_not_kept() {
         }
     }
 }
+
+/// The edit makes the row around its text wider. That row is in a grid's column of a given width,
+/// so the grid and what is around it are as wide as before. The climb ends below the grid, however
+/// many rows that has. In the other column, every box around the row follows it.
+#[test]
+fn an_edit_stops_below_a_box_that_does_not_follow_a_wider_one_inside() {
+    let words = |n| text(style(Display::Block), n);
+    let mut columns = style(Display::Grid);
+    columns.grid.columns = vec![GridTrackSize::Length(px(200.)), GridTrackSize::MinContent];
+    let mut fitted = flex(FlexDirection::Column);
+    fitted.align_items = AlignItems::FlexStart;
+    let mut centred = style(Display::Block);
+    centred.margin = [px(0.), LengthValue::Auto, px(0.), LengthValue::Auto];
+    let page = |rows: usize, column: usize| {
+        let mut items: Vec<_> = (0..2 * rows).map(|_| words(2)).collect();
+        items[column] = node(fitted.clone(), vec![row(vec![words(1)]), words(2)]);
+        let grid = node(columns.clone(), items);
+        node(
+            flex(FlexDirection::Column),
+            vec![node(centred.clone(), vec![grid])],
+        )
+    };
+    let work = |rows| assert_fresh(page(rows, 0), &[2, 3, 1, 4].map(|n| Edit::Text(5, n)));
+    let [few, many] = [2, 20].map(|rows| work(rows)[0][1..].to_vec());
+    assert_eq!(few, many);
+
+    let [long, short, middle] = wrapping_columns::ONE_WORD;
+    let edits = [long, short, middle, 3, long].map(|n| Edit::Text(6, n));
+    assert_fresh(page(2, 1), &edits);
+}
+
+/// A box with a limit that is a keyword is as wide as its own width says and its content allows.
+/// The boxes around it read both again after an edit of the content.
+#[test]
+fn an_edit_shows_beside_a_width_that_a_keyword_limits() {
+    let word = |keyword| LengthValue::Keyword(keyword);
+    let limited = |width, min, max| {
+        let mut s = flex(FlexDirection::Row);
+        (s.size[0], s.min_size[0], s.max_size[0]) = (px(width), min, max);
+        s
+    };
+    let boxes = [
+        limited(150., word(SizeKeyword::MaxContent), LengthValue::Auto),
+        limited(30., word(SizeKeyword::MinContent), LengthValue::Auto),
+        limited(60., LengthValue::Auto, word(SizeKeyword::MaxContent)),
+        limited(60., LengthValue::Auto, word(SizeKeyword::MinContent)),
+    ];
+    let mut fitted = style(Display::Block);
+    fitted.size[0] = word(SizeKeyword::FitContent);
+    let mut grid = grid(Display::Grid, 1);
+    grid.grid.columns = [GridTrackSize::Auto].into();
+    grid.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Start);
+    for outer in [fitted, grid] {
+        for limited in &boxes {
+            let words = block(vec![text(style(Display::Block), 2)]);
+            let inner = block(vec![node(limited.clone(), vec![words])]);
+            let tree = block(vec![node(outer.clone(), vec![inner])]);
+            assert_fresh(tree, &[1, 8, 3, 10, 2].map(|n| Edit::Text(5, n)));
+        }
+    }
+}
+
+/// A grid asks its items for the widths of their content alone, without their limits. A
+/// `max-content` minimum then does not stand for the narrowest width.
+#[test]
+fn a_grid_reads_the_narrowest_content_of_an_item_with_a_keyword_limit() {
+    let word = |keyword| LengthValue::Keyword(keyword);
+    let keywords = [SizeKeyword::MaxContent, SizeKeyword::MinContent];
+    for (min, max) in [
+        (word(keywords[0]), LengthValue::Auto),
+        (word(keywords[1]), LengthValue::Auto),
+        (LengthValue::Auto, word(keywords[0])),
+        (LengthValue::Auto, word(keywords[1])),
+    ] {
+        for display in [style(Display::Block), flex(FlexDirection::Row)] {
+            let mut grid = grid(Display::Grid, 1);
+            grid.grid.columns = [GridTrackSize::Length(px(200.))].into();
+            let mut limited = display;
+            (limited.min_size[0], limited.max_size[0]) = (min, max);
+            let item = node(limited, vec![text(style(Display::Block), -2)]);
+            let tree = block(vec![block(vec![node(grid, vec![item])])]);
+            assert_kept(&tree, &[-5, -1, -9].map(|n| Edit::Text(4, n)));
+        }
+    }
+}

@@ -107,6 +107,13 @@ is 592 lines.
 The build and embed tests read both the combined and shipped script
 limits from `runtimeCeilings`.
 
+The preview and page builders share path checks in `game/dev/place.mjs`
+and loader validation and worker generation in `game/dev/presentation.mjs`.
+These sources sit outside the line counts above. Only a page that declares
+`presentation` receives the loader and the generated handoff in its worker.
+The delivery measures both in the page's compressed bytes. The source
+checks for `host.mjs` and `worker.mjs` measure the templates before generation.
+
 | What the lines cover | Rust | Shipped JS | Build script |
 |---|---:|---:|---:|
 | Optional lazy pipeline hints after the first committed picture | 15 | 8 | 6 |

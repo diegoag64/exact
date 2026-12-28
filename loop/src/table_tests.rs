@@ -723,6 +723,8 @@ fn restored_blocking_checks_select_their_inputs() {
         ("contract/corpus/branch.contract", "semantic-recorded-gate"),
         ("plan/src/lib.rs", "semantic-recorded-gate"),
         ("motion/src/lib.rs", "semantic-recorded-gate"),
+        ("apple/tool/src/selection.rs", "macos-host"),
+        ("apple/tool/src/selection/access.rs", "macos-host"),
     ] {
         let selection = units.select(&[path.into()].into(), |_| false, false, None);
         assert!(

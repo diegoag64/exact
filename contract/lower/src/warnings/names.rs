@@ -21,7 +21,9 @@ use super::calls::Calls;
 use super::described::{Body, Described, Finding, Place};
 use super::BOXES;
 use crate::LowerError;
-use contract_syntax::{Attr, Binds, Component, Expanded, Expr, File, Node, Span, TemplatePart};
+use contract_syntax::{
+    Attr, Binding, Binds, Component, Expanded, Expr, File, Node, Span, TemplatePart,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -91,6 +93,13 @@ pub(super) fn classify<'a>(
         "summary" => ("disclosure", true),
         "option" => ("picker row", true),
         "textarea" => ("text field", false),
+        // The field and each token already have names. There is no separate picker.
+        "select"
+            if contract_syntax::select_multiple(tag, attrs)
+                && super::literal(attrs, "toolbarPlacement") == Some("search") =>
+        {
+            return Err(None)
+        }
         "select" => ("picker", false),
         // A hidden input is no control: nothing shows it or reads it.
         "input"
@@ -163,15 +172,25 @@ fn hidden_mark(tag: &str, attrs: &[Attr]) -> bool {
             })
 }
 
+/// How a text is blank.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Blank {
+    /// The empty string.
+    Empty,
+    /// Only white space.
+    Space,
+}
+
 /// What a call left unexpanded decides about the names in the body of its component.
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Call<'a> {
     /// The inputs and derives that are blank.
-    blank: BTreeSet<&'a str>,
+    blank: BTreeMap<&'a str, Blank>,
     /// Why the children give no name; `None` also when they are not known.
     fill: Option<Unnamed>,
     /// Whether the call stands in a `label`.
     labelled: bool,
+    in_header: bool,
     /// Whether the call stands in a hidden element.
     pub(super) hidden: bool,
     /// Whether the call stands in a control.
@@ -182,27 +201,50 @@ impl<'a> Call<'a> {
     /// The same call in a list below `node`, where `binds` can hold the name of an input.
     fn below(&self, node: &'a Node, binds: Binds<'_>) -> Self {
         let mut call = self.clone();
-        call.blank.retain(|name| !binds.contains(name));
+        call.blank.retain(|name, _| !binds.contains(name));
         if let Node::Let { name, value, .. } = node {
             call.blank
-                .extend(self.blank(value).then_some(name.as_str()));
+                .extend(self.blank(value).map(|blank| (name.as_str(), blank)));
         }
+        call.in_header |= matches!(node, Node::Element { tag, .. } if tag == "header");
         call.labelled |= matches!(node, Node::Element { tag, .. } if tag == "label");
         call
     }
 
-    /// Whether a value is the empty string, or only white space, as written.
-    fn blank(&self, value: &Expr) -> bool {
+    /// Adds the blank ones of a component's derives. One can read a later one.
+    fn derive(&mut self, derives: &'a [Binding]) {
+        loop {
+            let known = self.blank.len();
+            let blank: Vec<_> = (derives.iter())
+                .filter_map(|d| Some((d.name.as_str(), self.blank(&d.expr)?)))
+                .collect();
+            self.blank.extend(blank);
+            if self.blank.len() == known {
+                return;
+            }
+        }
+    }
+
+    /// How a value is blank, or `None` for one with other text or that the compiler cannot read.
+    pub(super) fn blank(&self, value: &Expr) -> Option<Blank> {
         self.blank_in(value, &mut Vec::new())
     }
 
     /// The same inside `lets`, the names bound around the value and whether each is blank.
-    fn blank_in<'e>(&self, value: &'e Expr, lets: &mut Vec<(&'e str, bool)>) -> bool {
+    fn blank_in<'e>(
+        &self,
+        value: &'e Expr,
+        lets: &mut Vec<(&'e str, Option<Blank>)>,
+    ) -> Option<Blank> {
+        let text = |v: &str| match v {
+            "" => Some(Blank::Empty),
+            v => v.trim().is_empty().then_some(Blank::Space),
+        };
         match value {
-            Expr::Str(v, _) => v.trim().is_empty(),
+            Expr::Str(v, _) => text(v),
             Expr::Ident(name, _) => match lets.iter().rev().find(|(bound, _)| bound == name) {
                 Some((_, blank)) => *blank,
-                None => self.blank.contains(name.as_str()),
+                None => self.blank.get(name.as_str()).copied(),
             },
             // The inliner gives an enum literal its type, and binds a derive that is read twice.
             Expr::Typed(value, ..) => self.blank_in(value, lets),
@@ -215,17 +257,21 @@ impl<'a> Call<'a> {
                 lets.pop();
                 blank
             }
-            Expr::Template(parts, _) => parts.iter().all(|p| match p {
-                TemplatePart::Text(t) => t.trim().is_empty(),
-                TemplatePart::Expr(e) => self.blank_in(e, lets),
+            Expr::Template(parts, _) => parts.iter().try_fold(Blank::Empty, |all, p| {
+                let part = match p {
+                    TemplatePart::Text(t) => text(t),
+                    TemplatePart::Expr(e) => self.blank_in(e, lets),
+                };
+                part.map(|part| all.max(part))
             }),
-            _ => false,
+            _ => None,
         }
     }
 
     /// Whether the last written `name` is there and not blank.
     pub(super) fn given(&self, attrs: &[Attr], name: &str) -> bool {
-        (attrs.iter().rev().find(|a| a.name == name)).is_some_and(|a| !self.blank(&a.value))
+        (attrs.iter().rev().find(|a| a.name == name))
+            .is_some_and(|a| self.blank(&a.value).is_none())
     }
 
     /// Whether an element names itself.
@@ -290,7 +336,9 @@ impl<'a> Names<'a> {
         if !expanded.unexpanded.is_empty() {
             names.drawing = file.child_renderers();
         }
-        names.walk(&expanded.root.view, &Call::default(), &(0, None));
+        let mut page = Call::default();
+        page.derive(&expanded.root.derives);
+        names.walk(&expanded.root.view, &page, &(0, None));
         names
     }
 
@@ -376,25 +424,17 @@ impl<'a> Names<'a> {
             return None;
         };
         let (c, fill) = self.calls.read(node)?;
-        let blank = args.iter().filter(|a| at.blank(&a.value));
+        let blank = (args.iter()).filter_map(|a| Some((a.name.as_str(), at.blank(&a.value)?)));
         let mut call = Call {
-            blank: blank.map(|a| a.name.as_str()).collect(),
+            blank: blank.collect(),
             fill: self.fill(fill, at),
             labelled: at.labelled,
+            in_header: at.in_header,
             hidden: at.hidden,
             control: at.control,
         };
-        // A derive can read a later one.
-        loop {
-            let known = call.blank.len();
-            let blank: Vec<_> = (c.derives.iter().filter(|d| call.blank(&d.expr)))
-                .map(|d| d.name.as_str())
-                .collect();
-            call.blank.extend(blank);
-            if call.blank.len() == known {
-                return Some((c, call, fill));
-            }
-        }
+        call.derive(&c.derives);
+        Some((c, call, fill))
     }
 
     /// What the children of a call give as content, read once however deep the calls nest.
@@ -440,7 +480,7 @@ impl<'a> Names<'a> {
             } => match tag.as_str() {
                 _ if at.own(attrs) => None,
                 "text" | "p" | "strong" | "em" | "tspan" => match positional.first() {
-                    Some(v) => at.blank(v).then_some(Unnamed::Nothing),
+                    Some(v) => at.blank(v).map(|_| Unnamed::Nothing),
                     None => self.content(children, in_svg, at),
                 },
                 "image" => (!at.given(attrs, "alt")).then_some(Unnamed::Image),
@@ -483,13 +523,13 @@ impl<'a> Names<'a> {
         // The host names a button that has a system role.
         if hidden(attrs)
             || (at.own(attrs) && !shown)
-            || super::has(attrs, crate::menus::BUTTON_ROLE)
+            || (at.in_header && super::has(attrs, crate::menus::BUTTON_ROLE))
         {
             return None;
         }
         let why = match positional.first() {
             _ if !from_content => Unnamed::Nothing,
-            Some(v) if !at.blank(v) => return None,
+            Some(v) if at.blank(v).is_none() => return None,
             _ => self.content(children, false, at)?,
         };
         Some(match why {

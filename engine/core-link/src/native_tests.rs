@@ -677,6 +677,13 @@ fn only_an_app_that_writes_or_shows_times_links_the_chosen_hours() {
         (clock, "clock.formatLocale", true),
     ] {
         let source = format!("component App:\n{state}  view:\n    text {text}\n");
+        // Without tables, only the tag needs the regional settings.
+        let plain = contract::compile(&source).unwrap();
+        assert_eq!(
+            exact_origin_state::time::reads_region(&plain),
+            text == "clock.formatLocale",
+            "{text}"
+        );
         let plan = contract::compile_path_source(&app, &source).unwrap();
         let mut links = emit_uikit(&plan, false, false, true, false).unwrap();
         assert_eq!(links.contains(FORMAT_HOURS), linked, "{text}");
@@ -891,16 +898,16 @@ component Inbox:
 }
 
 #[test]
-fn grouped_header_records_its_named_font_reader() {
+fn grouped_footer_records_its_named_font_reader() {
     let plan = contract::compile(
         r#"component App:
   view:
     list listStyle="inset-grouped":
       section:
-        header:
-          text "Card"
         row:
           text "Amount"
+        footer:
+          text "Card"
 "#,
     )
     .unwrap();
@@ -908,7 +915,7 @@ fn grouped_header_records_its_named_font_reader() {
     each_uikit_style(&plan, &mut |id, key| {
         if key == "named font" {
             let value = exact_core_plan::literal_value(&plan, &plan.binding(id)).unwrap();
-            named |= value.as_str() == Some("-exact-grouped-header-font");
+            named |= value.as_str() == Some("-exact-grouped-footer-font");
         }
     })
     .unwrap();
@@ -1228,24 +1235,36 @@ fn inline_sides_link_only_for_logical_edges_or_replacement_plans() {
 }
 
 #[test]
-fn a_plan_or_its_replacement_selects_the_row_and_order_readers_it_declares() {
-    use exact_plan::code_links::{GRID_ROWS, ITEM_ORDER};
+fn a_plan_or_its_replacement_selects_the_layout_readers_it_declares() {
+    use exact_plan::code_links::{FIXED_BOXES, GRID_ROWS, ITEM_ORDER, SAFE_ALIGNMENT};
     for (attrs, declared) in [
         (r#"grid-template-rows="1fr max-content""#, Some(GRID_ROWS)),
         (r#"grid-template-columns="1fr max-content""#, None),
         ("order=-1", Some(ITEM_ORDER)),
+        (r#"justify-content="safe center""#, Some(SAFE_ALIGNMENT)),
+        (r#"align-content="unsafe end""#, Some(SAFE_ALIGNMENT)),
+        (r#"align-items="safe end""#, Some(SAFE_ALIGNMENT)),
+        (r#"align-self="unsafe center""#, Some(SAFE_ALIGNMENT)),
+        (r#"justify-items="safe flex-end""#, Some(SAFE_ALIGNMENT)),
+        (r#"justify-items="SAFE CENTER""#, Some(SAFE_ALIGNMENT)),
+        (r#"justify-items="s\\61 fe center""#, Some(SAFE_ALIGNMENT)),
+        (
+            r#"justify-content=(tall ? "safe center" : "center")"#,
+            Some(SAFE_ALIGNMENT),
+        ),
+        (r#"justify-content=(tall ? "end" : "center")"#, None),
     ] {
         let plan = contract::compile(&format!(
-            "component App:\n  view:\n    view display=\"grid\" {attrs}\n"
+            "component App:\n  state tall = false\n  view:\n    view display=\"grid\" {attrs}\n"
         ))
         .unwrap();
         for emit in [emit_uikit, emit_appkit] {
             let mut links = emit(&plan, false, false, true, false).unwrap();
-            for marker in [GRID_ROWS, ITEM_ORDER] {
+            for marker in [FIXED_BOXES, GRID_ROWS, ITEM_ORDER, SAFE_ALIGNMENT] {
                 assert_eq!(links.contains(marker), declared == Some(marker), "{attrs}");
             }
             enable_plan_updates(&mut links);
-            for marker in [GRID_ROWS, ITEM_ORDER] {
+            for marker in [FIXED_BOXES, GRID_ROWS, ITEM_ORDER, SAFE_ALIGNMENT] {
                 assert_eq!(links.matches(marker).count(), 1, "{attrs}");
             }
         }

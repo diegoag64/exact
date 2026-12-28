@@ -484,3 +484,104 @@ fn an_item_of_a_basis_of_0px_gives_its_content_a_definite_height() {
         }
     }
 }
+
+/// `repeat(auto-fill)` and `repeat(auto-fit)` rows fill a definite height, and the boxes past them
+/// move down. A basis of `0px` makes the height of a column's item definite, one of `0%` does not,
+/// and a row always gives its height to the grid in it. The places are Chromium's; Firefox never
+/// repeats these rows.
+#[test]
+fn repeated_rows_fill_the_height_that_a_basis_of_0px_makes_definite() {
+    let around = |s: BoxStyle, inside: Node| node(s, vec![inside]);
+    let grid = |fit, width, basis| {
+        let mut s = rigid(style(Display::Grid));
+        (s.size[0], s.flex_basis) = (width, basis);
+        s.grid_container.auto_repeat[1] = Some(GridAutoRepeat {
+            at: 0,
+            tracks: vec![GridTrackSize::Length(px(20.))],
+            fit,
+        });
+        let kids = [30., 10., 10., 10.].map(|h| node(sized(LengthValue::Auto, px(h)), vec![]));
+        node(s, kids.into())
+    };
+    let bases = [px(0.), LengthValue::Percent(0.)];
+    let (fills, stays) = ([0, 20, 40, 50], [0, 20, 30, 40]);
+    // The box that is the item, if it is not the grid itself, and the places under each basis.
+    let cases = [
+        (None, [fills, stays]),
+        (Some(flex(FlexDirection::Column)), [fills, stays]),
+        (Some(flex(FlexDirection::Row)), [fills, fills]),
+        (Some(style(Display::Block)), [stays, stays]),
+    ];
+    let widths = [LengthValue::Auto, LengthValue::Percent(1.)];
+    for ((holder, expected), width, fit) in cases
+        .iter()
+        .flat_map(|case| widths.iter().map(move |width| (case, width)))
+        .flat_map(|(case, width)| [false, true].map(|fit| (case, width.clone(), fit)))
+    {
+        let item = |basis: LengthValue| match holder {
+            None => grid(fit, width.clone(), basis),
+            Some(s) => around(
+                BoxStyle {
+                    flex_basis: basis,
+                    ..s.clone()
+                },
+                grid(fit, width.clone(), LengthValue::Auto),
+            ),
+        };
+        let page = |basis: &LengthValue| {
+            let column = BoxStyle {
+                size: [px(300.), LengthValue::Auto],
+                ..flex(FlexDirection::Column)
+            };
+            around(column, item(basis.clone()))
+        };
+        let first = 2 + usize::from(holder.is_some());
+        for (basis, expected) in bases.iter().zip(expected) {
+            for how in [Lay::Fresh, Lay::FreshInSteps] {
+                let boxes = turns(&ConstraintSpace::default(), &page(basis), &[], how).0;
+                let found = [0, 1, 2, 3].map(|i| boxes[0][first + i].1.y);
+                assert_eq!(
+                    found,
+                    expected.map(units),
+                    "{holder:?} {width:?} {basis:?}, fit: {fit}"
+                );
+            }
+        }
+        let [to_px, to_percent] = bases.clone().map(|b| Edit::Style(1, item(b).0));
+        for (from, edits) in bases
+            .iter()
+            .zip([[to_percent.clone(), to_px.clone()], [to_px, to_percent]])
+        {
+            assert_fresh(page(from), &edits);
+        }
+    }
+}
+
+/// The last edit leaves the text on one line at the page's first width, and takes five of its six
+/// lines at the second.
+#[test]
+fn an_edit_of_a_text_is_read_at_the_width_that_it_has_now() {
+    let page = |width| BoxStyle {
+        size: [px(width), LengthValue::Auto],
+        ..style(Display::Block)
+    };
+    let mut edited = style(Display::Block);
+    edited.margin[0] = LengthValue::Auto;
+    let mut around = flex(FlexDirection::Column);
+    around.flex_basis = LengthValue::Percent(0.);
+    let mut screen = flex(FlexDirection::Column);
+    screen.size[1] = px(20.);
+    let texts = vec![text(edited, 6), text(style(Display::Block), 6)];
+    let inside = node(flex(FlexDirection::Column), texts);
+    let tree = node(
+        page(300.),
+        vec![node(screen, vec![node(around, vec![inside])])],
+    );
+    let edits = [
+        Edit::Style(0, page(70.)),
+        Edit::Text(5, 12),
+        Edit::Style(2, flex(FlexDirection::Column)),
+        Edit::Text(4, 1),
+    ];
+    assert_fresh(tree, &edits);
+}

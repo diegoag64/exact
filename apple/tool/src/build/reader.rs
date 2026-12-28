@@ -40,6 +40,7 @@ pub fn bundle(documents: &[(usize, String)], resources: &Path) -> std::result::R
 pub struct Reader {
     pub loads: Vec<usize>,
     pub navigations: Vec<usize>,
+    pub losses: Vec<usize>,
     pub messages: Vec<usize>,
     pub closes: Vec<usize>,
     pub scrolls: Vec<usize>,
@@ -63,6 +64,7 @@ impl Reader {
         exact_core_link::reader::selected(plan).then(|| Self {
             loads: on(EventKind::Load),
             navigations: on(EventKind::Navigate),
+            losses: on(EventKind::Navigateerror),
             messages: on(EventKind::Message),
             closes: on(EventKind::Close),
             scrolls: on(EventKind::Scroll),
@@ -77,6 +79,7 @@ impl Reader {
         let Self {
             loads,
             navigations,
+            losses,
             messages,
             closes,
             scrolls,
@@ -84,12 +87,13 @@ impl Reader {
             prepared,
         } = self;
         let Answers { live, post, resize } = answers;
-        let (loaded, linked, scripted) = (
+        let (loaded, linked, lost, scripted) = (
             !loads.is_empty(),
             !navigations.is_empty(),
+            !losses.is_empty(),
             !messages.is_empty(),
         );
-        swift_sources!(swift; loaded || scripted || linked || *place => [&format!(r#"  let send: @MainActor (SceneNativeEvent, [UInt32]?, String, UInt64) -> Bool = {{ [weak host, weak reader] kind, listeners, value, request in
+        swift_sources!(swift; loaded || scripted || linked || lost || *place => [&format!(r#"  let send: @MainActor (SceneNativeEvent, [UInt32]?, String, UInt64) -> Bool = {{ [weak host, weak reader] kind, listeners, value, request in
     guard let host, let reader, listeners?.contains(doc) != false,
       let current = host.session, {live}host.views[id] === reader,
       let shown = host.snapshot, shown.header.session == sessionID,
@@ -113,6 +117,11 @@ impl Reader {
     receive = nil
   }}
 "#, close())];
+            lost => [&format!(r#"  var lost: (@MainActor () -> Bool)?
+  if [UInt32]({losses:?}).contains(doc) {{
+    lost = {{ send(SceneNativeEvent.navigate, nil, "crashed", 0) }}
+  }}
+"#)];
             true => [&format!(r#"  reader.present(
     session: sessionID, node: id, generation: node.generation, document: doc,
     source: source, width: node.width,
@@ -128,6 +137,7 @@ impl Reader {
 "#)];
             loaded => [&format!("    loaded: {{ send(SceneNativeEvent.load, {loads:?}, \"\", 0) }},\n")];
             scripted && !loaded => ["    loaded: nil,\n"];
+            lost => ["    lost: lost,\n"];
             scripted => ["    receive: receive,\n"];
             linked && !place => ["    makeGate: { policy, height in\n"];
             *place => [&format!(r#"    makeGate: {{ [weak host, weak reader] policy, measured in

@@ -103,7 +103,7 @@ pub(super) fn draw(
     grid: Grid,
     bounds: Rect,
     clip: Clip,
-    (switch, on): (bool, bool),
+    (kind, on): (Kind, bool),
     (palette, alpha, flags): (Palette, u32, u32),
 ) {
     let disabled = flags & flag::DISABLED != 0;
@@ -117,9 +117,20 @@ pub(super) fn draw(
     let edge = faded(if disabled { quiet } else { edge }, alpha);
     let full = faded(if disabled { quiet } else { accent }, alpha);
     let mark = faded(mark, alpha);
-    let radius = match switch {
-        true => rect.h / 2,
-        false => (rect.h / 5).max(1),
+    let rect = if kind == Kind::Radio {
+        let side = rect.w.min(rect.h);
+        Rect::new(
+            rect.x + (rect.w - side) / 2,
+            rect.y + (rect.h - side) / 2,
+            side,
+            side,
+        )
+    } else {
+        rect
+    };
+    let radius = match kind {
+        Kind::Switch | Kind::Radio => rect.h / 2,
+        _ => (rect.h / 5).max(1),
     };
     let radii = [(radius, radius); 4];
     if on {
@@ -128,7 +139,12 @@ pub(super) fn draw(
         frame.fill(rect, radii, clip, faded(palette.canvas(), alpha));
         frame.border(rect, radii, line, [edge; 4], clip);
     }
-    if switch {
+    if kind == Kind::Radio && on {
+        let gap = rect.h / 4;
+        let side = rect.h - 2 * gap;
+        let dot = Rect::new(rect.x + gap, rect.y + gap, side, side);
+        frame.fill(dot, [(side / 2, side / 2); 4], clip, mark);
+    } else if kind == Kind::Switch {
         let gap = (rect.h / 5).max(2);
         let side = rect.h - 2 * gap;
         let x = match on {

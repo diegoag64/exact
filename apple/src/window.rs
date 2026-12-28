@@ -122,6 +122,7 @@ pub unsafe fn write_window_intent_out(
             url,
             target_id,
             reuse,
+            placement,
             issued_epoch,
         } => {
             io.intent_url = url;
@@ -134,7 +135,12 @@ pub unsafe fn write_window_intent_out(
             }
             set_out(flag_out, reuse);
             set_out(epoch_out, issued_epoch);
-            1
+            use exact_engine_api::WindowPlacement;
+            match placement {
+                WindowPlacement::Automatic => 1,
+                WindowPlacement::Tab => 3,
+                WindowPlacement::Separate => 4,
+            }
         }
         WindowIntent::Close {
             force,
@@ -483,13 +489,20 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
     };
     let mut parts = Vec::new();
     let first = match command {
+        #[cfg(any(not(exact_core_product), exact_share_results))]
+        HostCommand::ShareTicket(ticket) => {
+            fixed(110..=111, ticket as u32, &[(ticket >> 32) as u32])
+        }
         HostCommand::Share(None) => (15, 0),
         HostCommand::Share(Some(request)) => share::encode(*request, &mut parts),
         HostCommand::RevealInsets(node, values) => fixed(48..=52, node, &values.map(|v| v as u32)),
+        HostCommand::FlashScrollIndicators(node) => (106, node),
         HostCommand::ScrollBy(node, deltas) => fixed(54..=56, node, &deltas),
         HostCommand::SetPageZoom(bits) => fixed(74..=75, bits as u32, &[(bits >> 32) as u32]),
         #[cfg(any(not(exact_core_product), exact_reveal_results))]
         HostCommand::RevealTicket(ticket, target) => (kind_at(100..=101, target as u32), ticket),
+        #[cfg(exact_motion_transaction)]
+        HostCommand::StillTransitions => unreachable!("the revision owns its transition policy"),
         #[cfg(exact_motion_results)]
         HostCommand::AwaitMotion(..) => unreachable!("no Apple host admits `then=` of `motion`"),
         #[cfg(any(not(exact_core_product), exact_audio_reports))]
@@ -527,7 +540,7 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
         #[cfg(any(exact_show_picker, not(exact_core_product)))]
-        HostCommand::ShowPicker(node) => (104, node),
+        HostCommand::ShowPicker { id, opener, .. } => fixed(107..=109, id, &opener),
         HostCommand::RemoveAllRanges => (66, 0),
         HostCommand::TextRange(node, range) => {
             let words = [
@@ -933,7 +946,7 @@ macro_rules! window_entries {
 
         /// # Safety
         /// `raw` is a live exclusive `Session` pointer; out pointers are writable when non-null.
-        /// Drains one pending `WindowIntent`: returns `0` if empty, `1` for `Open`, `2` for `Close`.
+        /// Drains one pending `WindowIntent`: returns `0` if empty, `2` to close, or `1`, `3`, `4` to open automatically, in a tab or separately.
         #[cfg_attr($export, export_name = concat!($prefix, "take_window_intent"))]
         pub unsafe extern "C" fn exact_session_take_window_intent(
             raw: *mut c_void,

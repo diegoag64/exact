@@ -32,7 +32,7 @@ fn reveal(
 ) -> f64 {
     let (from, end) = s.window_position(id).unwrap();
     let key = Value::Number(row as f64);
-    let revealed = s.reveal_row("feed", &key, block, None, offset, false);
+    let revealed = s.reveal_row("feed", &key, [block; 2], None, offset, false);
     assert!(revealed.unwrap().is_some());
     drain(s);
     let top = row as f64 * height;
@@ -96,7 +96,7 @@ fn a_reveal_keeps_the_rows_when_they_do() {
         settle(&mut s, id, from + 20.);
         let (at, rows) = (s.window_position(id), mounted_rows(&s, id));
         let key = Value::Number(row as f64);
-        let revealed = s.reveal_row("feed", &key, block, None, None, smooth);
+        let revealed = s.reveal_row("feed", &key, [block; 2], None, None, smooth);
         assert!(revealed.unwrap().is_some());
         let now = (s.window_position(id), mounted_rows(&s, id));
         assert_eq!(now, (at, rows), "{block} of row {row} of {height}");
@@ -109,7 +109,7 @@ fn an_offset_past_the_estimate_still_reaches_the_row() {
     let revealed = s.reveal_row(
         "feed",
         &Value::Number(40.),
-        "start",
+        ["start"; 2],
         None,
         Some(1_500.),
         false,
@@ -127,7 +127,7 @@ fn a_row_that_new_measurements_push_out_of_the_window_is_still_revealed() {
     let height = "(i == 40 ? 400 : i == 41 ? 1600 : 1000)";
     let (mut s, id) = list_of(height, 1_000.);
     let key = Value::Number(40.);
-    let revealed = s.reveal_row("feed", &key, "start", None, Some(900.), false);
+    let revealed = s.reveal_row("feed", &key, ["start"; 2], None, Some(900.), false);
     // Row 40 is 400 points tall, so the port starts 500 points into the next one.
     let (row, offset) = revealed.unwrap().unwrap();
     let next = s.list(id).unwrap().mounted.iter();
@@ -157,7 +157,7 @@ fn reveal_last(
     }
     let last = *mounted_rows(&s, id).last().unwrap();
     let element = s.target(&format!("item-{last}")).unwrap();
-    s.prepare_reveal(element, block, smooth).unwrap();
+    s.prepare_reveal(element, [block; 2], smooth).unwrap();
     let port = s.core.scroll_port(id).unwrap().height / 100.;
     (last, mounted_rows(&s, id), port as isize)
 }
@@ -253,7 +253,7 @@ fn a_reveal_measures_new_rows_above_its_target() {
     s.action(exact_plan::ActionsId(0), &[items]).unwrap();
     drain(&mut s);
     let target = s.target("item-3").unwrap();
-    s.prepare_reveal(target, "start", false).unwrap();
+    s.prepare_reveal(target, ["start"; 2], false).unwrap();
     let list = s.list(id).unwrap();
     assert_eq!(list.index.borrow().prefix(5), Some(2. * 140. + 3. * 100.));
 }
@@ -281,7 +281,7 @@ fn a_smooth_reveal_can_be_followed_to_a_row_that_its_estimates_misplace() {
     };
     let smooth = |s: &mut Session, row: usize, block: &str| {
         let key = Value::Number(row as f64);
-        let revealed = s.reveal_row("feed", &key, block, None, None, true);
+        let revealed = s.reveal_row("feed", &key, [block; 2], None, None, true);
         drain(s);
         revealed.unwrap().unwrap().0
     };

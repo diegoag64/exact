@@ -1,3 +1,4 @@
+import CoreText
 import UIKit
 
 // Keep the same first baseline as the native paragraph. Only the first and last
@@ -25,6 +26,12 @@ private struct TextBoxCuts {
   }
 }
 
+func trimWorkerMetrics(
+  _ p: ExactSceneMeasureParagraph, _ metrics: ExactSceneMetrics, _ font: @autoclosure () -> CTFont
+) -> ExactSceneMetrics {
+  trimMetrics(p, metrics, font() as UIFont)
+}
+
 func trimMetrics(
   _ p: ExactSceneMeasureParagraph, _ metrics: ExactSceneMetrics, _ font: @autoclosure () -> UIFont
 ) -> ExactSceneMetrics {
@@ -39,7 +46,7 @@ func trimMetrics(
 
 // Leave hit testing, accessibility and backgrounds in the layout box. Only
 // the backing store for the glyphs needs room for ink outside that box.
-private final class TextBoxLabel: TypographyLabel {
+class TextBoxLabel: TypographyLabel {
   var layoutBox: CGRect?
   override var accessibilityFrame: CGRect {
     get {
@@ -55,6 +62,7 @@ private final class TextBoxLabel: TypographyLabel {
 
 @MainActor func textBoxType(_ host: SessionView, _ id: UInt32, _ type: UIView.Type) -> UIView.Type {
   guard type == TypographyLabel.self || type == PlainTypographyLabel.self else { return type }
+  if let numeric = numericType(host, id) { return numeric }
   return (host.textStyle(id)?.trim ?? 0) != 0 || host.views[id] is TextBoxLabel
     ? TextBoxLabel.self : type
 }
@@ -114,3 +122,5 @@ private final class TextBoxLabel: TypographyLabel {
     if trimmed(id) { ids.append(id) }
   }
 }
+
+private func numericType(_: some UIView, _: UInt32) -> UIView.Type? { nil }

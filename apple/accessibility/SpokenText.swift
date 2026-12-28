@@ -27,8 +27,15 @@ enum SpokenState {
         next[id] = old
         continue
       }
-      guard let element = found, element.isAccessibilityElement,
-        let name = element.accessibilityLabel,
+      guard let element = found, element.isAccessibilityElement else { continue }
+      // Once we set a spoken name, UIKit stops deriving it from a plain label's text.
+      let name: String?
+      if let plain = element as? UILabel, !host.accessCustom.contains(id) {
+        name = plain.text
+      } else {
+        name = element.accessibilityLabel
+      }
+      guard let name,
         let label = scene.spoken(
           name, of: id, spell: .accessibilitySpeechSpellOut,
           punctuation: .accessibilitySpeechPunctuation, language: .accessibilitySpeechLanguage)
@@ -39,15 +46,15 @@ enum SpokenState {
       }
     }
     let live = Set(next.values.map { ObjectIdentifier($0.element) })
-    for (element, _) in elements.values where !live.contains(ObjectIdentifier(element)) {
-      Self.clear(element)
+    for (id, mark) in elements where !live.contains(ObjectIdentifier(mark.element)) {
+      Self.clear(mark.element, automatic: !host.accessCustom.contains(id))
     }
     elements = next
   }
 
   /// Writing a name drops the attributes. So a recycled view that has its next name by now carries
   /// none, and keeps that name.
-  private static func clear(_ element: NSObject) {
+  private static func clear(_ element: NSObject, automatic: Bool) {
     guard let label = element.accessibilityAttributedLabel else { return }
     let all = NSRange(location: 0, length: label.length)
     label.enumerateAttributes(in: all) { attributes, _, stop in
@@ -56,7 +63,7 @@ enum SpokenState {
           || attributes[.accessibilitySpeechPunctuation] != nil
           || attributes[.accessibilitySpeechLanguage] != nil
       else { return }
-      element.accessibilityLabel = label.string
+      element.accessibilityLabel = automatic && element is UILabel ? nil : label.string
       stop.pointee = true
     }
   }

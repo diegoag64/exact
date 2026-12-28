@@ -28,6 +28,29 @@ fn shortcuts_add_a_row_and_hints_select_the_publisher_on_every_catalogue() {
 }
 
 #[test]
+fn only_a_designated_button_links_the_system_action_responder() {
+    for (attr, selected) in [
+        ("", false),
+        (r#"-exact-accessibility-action="escape""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 0\n  action stop:\n    n = 1\n  view:\n    button \"Stop\" press=stop {attr}\n"
+        )).unwrap();
+        let archive = SessionArchive::for_plan(&plan, false, None).unwrap_or_default();
+        let mut hooks = crate::build::swift_hooks::SwiftHooks::default();
+        hooks.configure_window_hosts(&plan, false, false, false, false, false);
+        let mut source = String::new();
+        hooks.emit(&mut source);
+        assert_eq!(
+            source.contains("override func accessibilityPerformEscape"),
+            selected
+        );
+        assert_eq!(archive.accessibility_actions, selected);
+        assert!(!hooks.shortcuts);
+    }
+}
+
+#[test]
 fn only_a_press_with_an_event_selects_the_click_count_reader() {
     for (signature, value, selected) in [("", "1", false), ("(e: MouseEvent)", "e.detail", true)] {
         let plan = contract::compile(&format!(
@@ -88,6 +111,7 @@ fn a_select_alone_needs_intrinsic_sizing_without_a_javascript_carrier() {
     for carrier in [false, true] {
         let archive = SessionArchive::for_plan(&menu, carrier, None).unwrap();
         assert!(archive.select_control);
+        assert!(!archive.search_tokens);
         assert_eq!(archive.ibex_carrier, carrier);
         assert!(!archive.gestures);
     }
@@ -172,16 +196,24 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             ibex_carrier: mask & 2 != 0,
             select_control: mask & 4 != 0,
             live_options: false,
+            search_tokens: false,
+            keyboard_context: false,
+            shared_labels: false,
             suggestions: false,
+            inset_clip: false,
+            text_size_limit: false,
             switch_control: mask & 32 != 0,
             grouped_rows: mask & 64 != 0,
             key_routes: mask & 16 != 0,
             pointer_events: mask & 256 != 0,
+            pointer_samples: mask & 512 != 0,
             context_events: mask & 4096 != 0,
             shortcuts: false,
             button_hints: false,
             access_options: false,
+            accessibility_actions: false,
             access_focus: false,
+            access_disabled: false,
             press_detail: mask & 2048 != 0,
             layout_pan: mask & 4096 != 0,
             apple_backdrop: false,
@@ -189,6 +221,8 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             popover_side: false,
             popover_anchor: false,
             background_layers: false,
+            box_edges: false,
+            scroll_clip: false,
             localized: mask & 8192 != 0,
             wall_clock: mask & 8 != 0,
             page: mask & 16 != 0,
@@ -273,6 +307,10 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             selected.markdown_runs
         );
         assert_eq!(flags.contains("exact_key_routes"), selected.key_routes);
+        assert_eq!(
+            flags.contains("exact_pointer_samples"),
+            selected.pointer_samples
+        );
         assert_eq!(
             flags.contains("exact_pointer_events"),
             selected.pointer_events
@@ -361,6 +399,24 @@ fn ibex_features_reach_the_session_through_each_package() {
 }
 
 #[test]
+fn the_session_and_image_archives_match_the_label_reader() {
+    for (name, selected) in [("", false), (r#"sharedElement="label""#, true)] {
+        let plan = contract::compile(&format!(
+            "component Search:\n  view:\n    text \"Find\" {name} -exact-layout-transition=\"300ms ease\"\n"
+        )).unwrap();
+        let archive = SessionArchive::for_plan(&plan, false, None).unwrap_or_default();
+        for (catalogue, piece) in [("rust", "session"), ("rust-images", "images_shown")] {
+            let (_, _, args) = archive.recipe("out", "aarch64-apple-ios", catalogue, piece);
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_shared_labels")),
+                selected,
+                "{piece}"
+            );
+        }
+    }
+}
+
+#[test]
 fn resident_rust_flags_match_the_uikit_host() {
     use crate::build::prebuilt::{Recipe, ResidentKind};
     for kind in [
@@ -372,7 +428,10 @@ fn resident_rust_flags_match_the_uikit_host() {
         let recipe = Recipe::new(kind);
         for development in [false, true] {
             let flags = recipe.rust_flags(development, None);
+            assert_eq!(flags.contains("exact_shared_labels"), !kind.draws());
             assert!(flags.contains("exact_layout_pan"));
+            assert!(flags.contains("exact_motion_transaction"));
+            assert!(flags.contains("exact_apple_motion"));
             assert_eq!(flags.contains("exact_mac_file_drops"), !kind.draws());
             assert!(flags.contains("exact_apple_markdown"));
             assert!(flags.contains("exact_apple_backdrop"));
@@ -654,9 +713,8 @@ fn popover_side_selects_the_session_publisher() {
 }
 
 #[test]
-fn popover_side_skips_uikit_menus() {
-    let menu = contract::compile(
-        r#"component App:
+fn a_named_menu_links_its_anchor_but_a_side_alone_needs_no_code() {
+    let source = r#"component App:
   state saved = false
   action save:
     saved = true
@@ -665,9 +723,24 @@ fn popover_side_skips_uikit_menus() {
       button "Actions" anchor-name="--actions" popovertarget="actions"
       column id="actions" popover="auto" role="menu" position-anchor="--actions" position-area="right span-bottom":
         button "Save" press=save popovertarget="actions" popovertargetaction="hide"
-"#,
-    )
+"#;
+    let named = contract::compile(source).unwrap();
+    let warnings = crate::admit::menu_warnings(&named);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].1.contains("position-area"));
+    let row = contract::compile(&source.replace(
+        r#"button "Actions" anchor-name="--actions" popovertarget"#,
+        r#"row anchor-name="--actions" contextmenu=save contextPopover"#,
+    ))
     .unwrap();
+    assert!(crate::admit::menu_warnings(&row)
+        .iter()
+        .any(|(_, text)| text.contains("position-anchor")));
+    assert!(!crate::selection::popover_anchor(&row));
+    assert!(!crate::selection::popover_side(&row));
+    assert!(crate::selection::popover_anchor(&named));
+    assert!(crate::selection::popover_side(&named));
+    let menu = contract::compile(&source.replace(r#"position-anchor="--actions""#, "")).unwrap();
     assert!(!crate::selection::popover_side(&menu));
     assert!(!crate::selection::popover_anchor(&menu));
     let links = exact_core_link::emit_uikit(&menu, false, false, true, false).unwrap();
@@ -753,6 +826,55 @@ fn pointer_and_context_handlers_link_only_what_the_app_reads() {
 }
 
 #[test]
+fn only_reading_the_sample_list_links_the_touch_history() {
+    use crate::build::{
+        core_product::{registered_product, Own, Selected},
+        swift_hooks::SwiftHooks,
+        swift_link::context_sources,
+    };
+    for (event, field, samples) in [
+        ("pointermove", "offsetX", false),
+        ("pointermove", "samples.length", true),
+        ("contextmenu", "offsetX", false),
+        ("contextmenu", "samples.length", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component Pad:\n  state n = 0\n  action read(e: PointerEvent):\n    n = e.{field}\n  view:\n    view {event}=read\n"
+        )).unwrap();
+        let mut hooks = SwiftHooks::default();
+        hooks.select_plan_readers(&plan, &Selected::default(), false);
+        let mut files = Vec::new();
+        context_sources(&mut files, &hooks, false, false);
+        let moves = event == "pointermove";
+        assert_eq!(
+            files
+                .iter()
+                .any(|p| p.ends_with("swift/PointerInput.swift")),
+            moves
+        );
+        assert_eq!(
+            files
+                .iter()
+                .any(|p| p.ends_with("pointer/PointerSamples.swift")),
+            moves && samples
+        );
+        let core = registered_product(&plan, Own::Core, true, true);
+        let flags = core.config.product_rustflags();
+        assert_eq!(
+            flags.contains(&"exact_pointer_samples"),
+            samples,
+            "{event} {field}"
+        );
+        let archive = SessionArchive::for_plan(&plan, false, None).unwrap();
+        let (_, _, args) = archive.recipe("out", "aarch64-apple-ios", "rust-native", "session");
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_pointer_samples")),
+            samples
+        );
+    }
+}
+
+#[test]
 fn focus_listener_selects_a_session_archive() {
     for (source, listens) in [
         ("component App:\n  view:\n    text \"Page\"\n", false),
@@ -771,4 +893,33 @@ fn focus_listener_selects_a_session_archive() {
             );
         }
     }
+}
+
+#[test]
+fn inactive_row_skips_context_menu_actions() {
+    let plan = contract::compile(
+        r#"component App:
+  state shown = false
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      if shown:
+        row contextmenu=toggle contextPopover="actions"
+      button "Show" press=toggle
+"#,
+    )
+    .unwrap();
+    assert!(crate::selection::context_menu_actions(&plan));
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+    let ty = builder.primitive(exact_plan::TypeKind::Bool);
+    let body = builder.constant(&exact_plan::Value::Bool(false));
+    let guard = builder.derive("#app-data-guard-false", ty, body);
+    let mut asm = exact_plan::asm::Asm::new();
+    asm.load_derive(guard);
+    let code = builder.code(asm);
+    let mut fixed = builder.finish().unwrap();
+    fixed.regions[0].subject = code;
+    fixed.validate().unwrap();
+    assert!(!crate::selection::context_menu_actions(&fixed));
 }

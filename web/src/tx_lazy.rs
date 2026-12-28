@@ -131,8 +131,8 @@ impl Boot {
         } else if self.session_len != 0 {
             // Only the initializer uses the opening address. Fragment changes compare the live URL.
             let mut session = raw.get(start..end)?.replacen(
-                "routeURL(routeAddress(),true)",
-                "routeURL(initUrl,true)",
+                "const d=routeURL(routeAddress()",
+                "const d=routeURL(initUrl",
                 1,
             );
             if self.links != 0 {
@@ -454,7 +454,17 @@ fn build_wrap_payload(
             // The router arrives with the first link, unless a reserved name in the address is to be
             // checked.
             (false, _) => {
-                let checks = pick(boot.nav.is_some(), "location.search||");
+                let checks = if boot.nav.is_some() {
+                    "location.search||"
+                } else {
+                    // The markup shows the tab that the path alone opens.
+                    pick(
+                        boot.split.is_some()
+                            && crate::routes::tab_contexts(plan)
+                            && crate::active::reached(plan).shows_stack(),
+                        r"/(^|&)_(context=|outlet\.)/.test(new URLSearchParams(location.search))||",
+                    )
+                };
                 format!("if(!aw&&({checks}({known})))wake();")
             }
         }
@@ -533,15 +543,16 @@ fn apply_external_wrap(
     plan: &Plan,
 ) -> String {
     const CAPTURE: &str = "const s=document.currentScript,r=s.parentElement;s.replaceWith('');\
-const q=r._eq=[],dirty=r._ed=new Map(),ac=r._eac=new AbortController(),sig={capture:1,signal:ac.signal};\
-r.addEventListener('click',e=>{const t=e.target?.closest?.('/*buttons*/');\
-if(!t||/*closed*/)return;e.preventDefault();e.stopPropagation();/*point*/q.push([0,t,e]);},sig);\
-r.addEventListener('submit',e=>{if(!e.target)return;e.preventDefault();e.stopPropagation();q.push([1,e.target,e]);},sig);\
+const q=r._eq=[],dirty=r._ed=new Map(),ac=r._eac=new AbortController(),sig={capture:1,signal:ac.signal},/*listen*/;\
+on(r,'click',e=>{const t=e.target?.closest?.('/*buttons*/');\
+if(!t||/*closed*/)return;e.preventDefault();e.stopPropagation();/*point*/q.push([0,t,e]);});\
+on(r,'submit',e=>{if(!e.target)return;e.preventDefault();e.stopPropagation();q.push([1,e.target,e]);});\
 const mk=e=>{const t=e.target;if(t?.matches?.('input,textarea,select')){/*note*/}};\
-r.addEventListener('input',mk,sig);r.addEventListener('change',mk,sig);";
+on(r,'input',mk);on(r,'change',mk);";
     let closed = crate::control::Inert::for_plan(plan).closest("t", crate::tx_wake::CLOSED_OR_LINK);
     let mut door = CAPTURE
         .replace("/*buttons*/", &buttons(cand.boot))
+        .replace("/*listen*/", crate::tx_wake::LISTEN)
         .replace("/*note*/", crate::tx_wake::NOTE_EDIT)
         .replace(
             "/*point*/",
@@ -620,7 +631,7 @@ fn build_lazy_door_body(
     boot: Boot,
     plan: &Plan,
 ) -> String {
-    use crate::tx_wake::{CLOSED, CLOSED_OR_LINK, HELD_EDITS, NOTE_EDIT};
+    use crate::tx_wake::{CLOSED, CLOSED_OR_LINK, HELD_EDITS, LISTEN, NOTE_EDIT};
     let replay = crate::tx_wake::replay(plan, held_clicks);
     let buttons = buttons(boot);
     let inert = crate::control::Inert::for_plan(plan);
@@ -650,7 +661,7 @@ fn build_lazy_door_body(
     // session, so the listener that wake installs cannot receive that event a second time.
     let tail = format!(
         "}}let api,aw=0;const dirty=new Map(),q=[],ac=new AbortController(),nv=globalThis.navigation,sig={{capture:1,signal:ac.signal}},\
-on=(t,e,f)=>t.addEventListener(e,f,sig),\
+{LISTEN},\
 stop=e=>{{e.preventDefault();e.stopPropagation();}},\
 inp='input,textarea,select',btn='{buttons}',\
 ev=(n,t)=>n.dispatchEvent(new Event(t,{{bubbles:1,cancelable:1}}));\
@@ -668,7 +679,7 @@ on(r,'click',e=>{{const t=e.target?.closest?.(btn);if(!t||{asleep})return;{toggl
 if(!r.contains(t)||{closed})stop(e);}});\
 on(r,'submit',e=>{{if(!e.target)return;stop(e);q.push([1,e.target]);wake();}});\
 sig.capture=0;if(nv){{\
-on(nv,'navigate',e=>{{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
+on(nv,'navigate',e=>{{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.formData||e.sourceElement?.formMethod==='post'||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
 const a=e.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
 const u=new URL(e.destination.url);if(u.origin!==location.origin)return;{external}{first_link}}});\
 on(nv,'currententrychange',e=>{{if(!aw&&e.navigationType==='traverse')wake().ec?.(e);}});\

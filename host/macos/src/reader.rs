@@ -24,6 +24,7 @@ pub(crate) fn documents(
             EventKind::Message,
             EventKind::Close,
             EventKind::Navigate,
+            EventKind::Navigateerror,
             EventKind::Scroll,
         ],
         None,
@@ -79,8 +80,14 @@ struct MacFrameCommands {
     writeln!(header, "{result} {owner}_webview_sizes(void *, uint64_t, const ExactSceneTarget *, uint32_t, float, float);").unwrap();
     swift_sources!(swift; selected.reader_find => [
         include_str!("../swift/ReaderFind.swift"),
-        "typealias AppReader = FindReader\n"
-    ] else "typealias AppReader = ExactWebViewReader\n");
+        "typealias FoundReader = FindReader\n"
+    ] else "typealias FoundReader = ExactWebViewReader\n");
+    let edges = selected.archive_plan.reader_edges;
+    swift_sources!(swift; edges => [
+        "typealias EdgeReaderBase = FoundReader\n",
+        include_str!("../swift/ReaderEdges.swift"),
+        "typealias AppReader = EdgeReader\n"
+    ] else "typealias AppReader = FoundReader\n");
     swift.push_str(r#"
 @MainActor func macReaderView(_ kind: UInt32, _ old: NSView?) -> NSView? {
   guard kind == SceneKind.webview.rawValue else { return nil }
@@ -104,6 +111,13 @@ struct MacFrameCommands {
   guard doc != 0 else { reader.detach(); return true }
   let source = snapshot.sideText(id, .webviewsource)
 "#);
+    swift_sources!(swift; edges => [r#"  let edges: ExactSceneScrollPolicy? = snapshot.row(id, .scrollpolicy)
+  (reader as? AppReader)?.covered = edges.map {
+    NSEdgeInsets(
+      top: CGFloat($0.content_top), left: CGFloat($0.content_left),
+      bottom: CGFloat($0.content_bottom), right: CGFloat($0.content_right))
+  } ?? NSEdgeInsets()
+"#]);
     let sizes = format!("{owner}_webview_sizes(current, sessionID, &target, doc, width, height)");
     let resize = if selected.worker_engine {
         format!("      return {sizes} >= 0\n")
@@ -113,6 +127,7 @@ struct MacFrameCommands {
     Reader {
         loads: selected.reader_loads.clone(),
         navigations: selected.reader_navigations.clone(),
+        losses: selected.reader_losses.clone(),
         messages: messages.clone(),
         closes: selected.reader_closes.clone(),
         scrolls: selected.reader_scrolls.clone(),

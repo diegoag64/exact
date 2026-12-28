@@ -167,6 +167,10 @@ pub(crate) fn document(
         let source = sources::fetch_index(plan, &row.source)
             .ok_or("A launch row names a declared source")?;
         let fetch = &plan.fetches[source];
+        // A page that never takes the reply would keep its picture.
+        if plan.answers_picture(fetch) {
+            continue;
+        }
         let params = &plan.sources[fetch.source.0 as usize].params;
         let kinds = || {
             params
@@ -265,7 +269,7 @@ pub(crate) fn document(
         plan.facts.development,
     );
     let send = if eager {
-        let response = response_body(RESPONSE, true, keep_headers)?;
+        let response = response_body(RESPONSE, true, keep_headers, plan.has_pictures())?;
         let response = crate::live_reads::tagged(plan, response);
         format!("return fetch(request.url,options){response};")
     } else {
@@ -534,6 +538,8 @@ pub(crate) struct Transport<'a> {
     /// Whether a mutation checks or replaces a range of a field.
     pub ranges: bool,
     pub timeouts: bool,
+    /// Whether a source answers an `Image`.
+    pub pictures: bool,
     /// The resources whose reads leave while their view's script loads (`split_reads`).
     pub split_reads: &'a [usize],
 }
@@ -557,6 +563,10 @@ pub(crate) fn split_reads(plan: &Plan) -> Vec<usize> {
     }
     let reads = |row: &exact_plan::ResourcesRow| {
         let fetch = plan.fetch_named(plan.str(row.source))?;
+        // A reply that no turn takes would keep its picture.
+        if plan.answers_picture(fetch) {
+            return None;
+        }
         let query = match (plan.str(fetch.method), plan.str(fetch.body)) {
             ("GET", "") => return Some(true),
             ("POST", "graphql") => plan.str(fetch.document).to_owned(),
@@ -676,20 +686,40 @@ pub(crate) const EARLY_TRAVERSAL: (&str, &str) = (
     "traversing=false;if(traveled&&verdict==='Accepted'&&document.activeElement===document.body)routeRestore();",
 );
 
+/// An address of a pattern that no page has.
+pub(crate) fn sample(pattern: &str) -> String {
+    let part = |s| match str::starts_with(s, ':') {
+        true => "__exact_param",
+        false => s,
+    };
+    let parts: Vec<_> = pattern.split('/').map(part).collect();
+    parts.join("/")
+}
+
+/// An address of each route.
+pub(crate) fn samples<'a>(plan: &'a crate::plan::Plan) -> impl Iterator<Item = String> + 'a {
+    let rows = plan.routes.iter().filter(|row| !row.notfound);
+    rows.map(|row| sample(plan.str(row.pattern)))
+}
+
 /// Only the root URL has matching cold markup in a shared client shell.
 /// Other visits go through the keyed patch directly. Positional adoption
-/// would give a new pane attributes from unrelated elements of the same tag.
-pub(crate) fn adopt(plan: &crate::plan::Plan) -> &'static str {
+/// would give a new pane attributes from unrelated elements of the same tag. A page that a server
+/// rendered for a request has the markup of its own address (`answered`).
+pub(crate) fn adopt(plan: &crate::plan::Plan, answers: bool) -> String {
     if !plan.facts.route_options.client_shell {
-        return "adopt(r,view());";
+        return "adopt(r,view());".into();
     }
+    let own = pick(answers, "answered||");
     let slots = crate::resource::slots(plan);
     // The script holds the router only for a view or an action that reads it.
-    if plan.router.is_some_and(|nav| slots.contains(&nav.0)) {
-        "if(location.pathname==='/'&&!location.search&&!location.hash&&nav.stack.length===1)adopt(r,view());"
-    } else {
-        "if(location.pathname==='/'&&!location.search&&!location.hash)adopt(r,view());"
-    }
+    let alone = pick(
+        plan.router.is_some_and(|nav| slots.contains(&nav.0)),
+        "&&nav.stack.length===1",
+    );
+    format!(
+        "if({own}location.pathname==='/'&&!location.search&&!location.hash{alone})adopt(r,view());"
+    )
 }
 
 /// The fragment of an embedded app's own address, with its `#`. The document around the app has
@@ -733,8 +763,8 @@ pub(crate) const OPENING: &str = "if(arguments[2])";
 
 /// Answers with the routes that the page will draw, from what the guards say now. A page whose own
 /// guard waits for an answer draws none. The start that is asked is dropped, so its router can keep
-/// what the guards did to it.
-pub(crate) fn opening_views(plan: &crate::plan::Plan, startup: bool) -> String {
+/// what the guards did to it. The answers of the document can allow the page.
+pub(crate) fn opening_views(plan: &crate::plan::Plan, startup: bool, answers: bool) -> String {
     let ask = ask_guards("location.hash");
     let visits = if crate::regions::every_tab(plan) {
         "nav.tabs.flatMap(t=>t[1])"
@@ -752,12 +782,13 @@ pub(crate) fn opening_views(plan: &crate::plan::Plan, startup: bool) -> String {
         ("", "")
     };
     let open = pick(startup, "if(routeOpen())return[];");
-    format!("{OPENING}{{{open}{ask}{waits}return {visits}{allowed}.map(e=>e[1]);}}routeAfBc=routeAfOpenBc();turn.listen();")
+    let read = pick(answers, "readAnswers(true);");
+    format!("{OPENING}{{{open}{read}{ask}{waits}return {visits}{allowed}.map(e=>e[1]);}}routeAfBc=routeAfOpenBc();turn.listen();")
 }
 
 macro_rules! hides {
-    () => {
-        "{const s=document.documentElement.style;s.opacity=0;addEventListener('load',async()=>{await document.body.exactStart;setTimeout(()=>s.opacity='')})}</script>"
+    ($end:literal) => {
+        concat!("{const s=document.documentElement.style;s.opacity=0;addEventListener('load',async()=>{await document.body.exactStart;setTimeout(()=>s.opacity='')})}", $end, "</script>")
     };
 }
 
@@ -765,14 +796,24 @@ macro_rules! hides {
 /// position and `autofocus`. After a failed start the page shows when nothing of it is left to run:
 /// after the window's `load` event, the modules of a split document (`exactStart`) and the timer of
 /// `startupBoundary`.
-pub(crate) const GUARDED_HEAD: &str = concat!("<script>", hides!());
+pub(crate) const GUARDED_HEAD: &str = concat!("<script>", hides!(""));
 
 /// `GUARDED_HEAD` of a page that a server renders for a request. The server has asked the guard for
 /// the address that it writes into `data-exact-at`, so the page shows there at once. Only the
 /// attribute differs from the published page, whose policy then allows the script.
 pub(crate) const GUARDED_REQUEST_HEAD: &str = concat!(
     "<script>if(document.currentScript.dataset.exactAt!==location.pathname+location.search)",
-    hides!()
+    hides!("")
+);
+/// The scripts that can keep a document out of sight.
+pub(crate) const GUARDED_HEADS: [&str; 3] =
+    [GUARDED_HEAD, GUARDED_REQUEST_HEAD, GUARDED_SHELL_HEAD];
+
+/// `GUARDED_REQUEST_HEAD` of a client shell whose root page has no guard. The published document
+/// has no address and shows at once.
+pub(crate) const GUARDED_SHELL_HEAD: &str = concat!(
+    "<script>{const at=document.currentScript.dataset.exactAt;if(at!=null&&at!==location.pathname+location.search)",
+    hides!("}")
 );
 
 /// The adoption of a published view, which a refused page has lost (`guard_opening`).
@@ -868,9 +909,9 @@ pub(crate) fn startup_activation(
     js.push_str(before);
     if let Some(first) = first {
         if !first.begin(js, "routeAddress()!==shown||") {
-            let (kept, cold) = crate::tx_opt::cold_values(first.guards);
-            if first.kept {
-                let _ = write!(js, "const keptBoot={kept};if(keptBoot){{coldPatch=true;try{{patch(r,view());}}finally{{coldPatch=false;}}}}else coldPatch={cold};try{{");
+            let (_, cold) = crate::tx_opt::cold_values(first.guards);
+            if let Some(adopt) = first.apart(js) {
+                let _ = write!(js, "{adopt}}}else coldPatch={cold};try{{");
             } else {
                 let _ = write!(js, "coldPatch={cold};try{{");
             }
@@ -1002,15 +1043,21 @@ pub(crate) fn wire_transport(
     } else {
         format!("const requestFor=(source,args)=>{factory};")
     };
+    let normalized = launch || normalized || transport.pictures;
     // Only a deferred boot needs to wake on settlement before adoption.
     let mut response = if transport.eager {
         String::new()
     } else {
-        response_body(RESPONSE, launch || normalized, keep_headers)?
+        response_body(RESPONSE, normalized, keep_headers, transport.pictures)?
+    };
+    let settle = if transport.pictures {
+        "settlePicture"
+    } else {
+        "complete"
     };
     response.push_if(
-        launch || normalized,
-        ".then(reply=>complete(capability,reply))",
+        normalized,
+        &format!(".then(reply=>{settle}(capability,reply))"),
     );
     let carrier = if transport.startup {
         let sender = if launch {
@@ -1162,13 +1209,20 @@ fn request_options(referrer: &str, timeouts: bool, bare: bool, development: bool
     format!("{limit}const options={{method:request.method,headers:request.headers,body:request.body||undefined,signal:controller.signal,redirect:'error',credentials:'omit'{referrer}}};{cache}")
 }
 
-fn response_body(template: &str, normalized: bool, keep_headers: bool) -> Result<String, String> {
+fn response_body(
+    template: &str,
+    normalized: bool,
+    keep_headers: bool,
+    pictures: bool,
+) -> Result<String, String> {
     for (marker, count) in [
         ("/*reply{*/", 4),
         ("/*}reply*/", 4),
         ("/*keep-headers{*/", 1),
         ("/*}keep-headers*/", 1),
-        ("/*}else{*/", 5),
+        ("/*picture{*/", 1),
+        ("/*}picture*/", 1),
+        ("/*}else{*/", 6),
     ] {
         if template.matches(marker).count() != count {
             return Err(format!(
@@ -1177,6 +1231,7 @@ fn response_body(template: &str, normalized: bool, keep_headers: bool) -> Result
         }
     }
     let body = super::select_template(template.trim_end(), "keep-headers", keep_headers);
+    let body = super::select_template(&body, "picture", pictures);
     Ok(super::select_template(&body, "reply", !normalized))
 }
 

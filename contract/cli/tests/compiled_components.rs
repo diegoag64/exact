@@ -27,10 +27,14 @@ mod icons;
 mod if_roots;
 #[path = "compiled_components/page_components.rs"]
 mod page_components;
+#[path = "compiled_components/placed_cards.rs"]
+mod placed_cards;
 #[path = "compiled_components/repeated_children.rs"]
 mod repeated_children;
 #[path = "compiled_components/reviewed.rs"]
 mod reviewed;
+#[path = "compiled_components/scroller_roots.rs"]
+mod scroller_roots;
 #[path = "compiled_components/svg_tint_and_selective.rs"]
 mod svg_tint_and_selective;
 #[path = "compiled_components/uses.rs"]
@@ -184,7 +188,7 @@ component Badge
     s
 }
 
-struct StubData;
+pub(crate) struct StubData;
 impl DataSource for StubData {
     fn query(&mut self, source: &str, _args: &[Value]) -> Result<Value, DataError> {
         match source {
@@ -273,7 +277,7 @@ fn assert_both_refused(outcomes: (Outcome, Outcome), id: &str) {
     assert_eq!(b, id);
 }
 
-fn boot(plan: Plan) -> Result<Runner<StubData>, String> {
+pub(crate) fn boot(plan: Plan) -> Result<Runner<StubData>, String> {
     Runner::boot(
         plan,
         StubData,
@@ -356,7 +360,7 @@ fn pressable_views(runner: &Runner<StubData>) -> Vec<ViewId> {
     out
 }
 
-fn find_by_test_id(runner: &Runner<StubData>, target: &str) -> Option<ViewId> {
+pub(crate) fn find_by_test_id(runner: &Runner<StubData>, target: &str) -> Option<ViewId> {
     fn walk(runner: &Runner<StubData>, view: ViewId, target: &str) -> Option<ViewId> {
         let node = runner.kernel().node(view)?;
         if let Some(PropValue::Str(s)) = node.props.get(PropId::TestId) {

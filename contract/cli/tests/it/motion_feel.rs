@@ -431,6 +431,8 @@ fn host_enum_accepts_every_possible_answer() {
         format!("{:?}", result.err().expect("incomplete host enum"))
     };
     assert!(refusal("anyHover", r#"enum<"hover">"#).contains("none"));
+    let half = r#"enum<"portrait-primary", "landscape-primary">"#;
+    assert!(refusal("orientationType", half).contains("portrait-secondary"));
     // The remedy keeps the list.
     let list = refusal("anyPointer", r#"enum<"coarse">[]"#);
     assert!(

@@ -20,8 +20,14 @@ pub(in crate::desktop) fn bind(
                 };
                 if c.filter(open).is_none() {
                     Answer::to(command, _input);
+                    unformatted(command, NO_MARKDOWN);
                     return None;
                 }
+            }
+            #[cfg(feature = "commands")]
+            if matches!(action, Aimed::Picker) {
+                // GTK opens the list of a `select` behind a dialog too.
+                c.filter(|c| c.modal == _modal && c.enabled && !c.hidden)?;
             }
             Some((c?.target, action))
         })
@@ -30,6 +36,9 @@ pub(in crate::desktop) fn bind(
 
 pub(in crate::desktop) enum Request {
     Scroll(Widget, bool),
+    ScrollBy(ScrolledWindow, [f32; 2]),
+    #[cfg(feature = "commands")]
+    Open(Widget, Option<forms::picker::Field>),
     #[cfg(feature = "commands")]
     Edit(Box<Write>),
 }
@@ -48,11 +57,22 @@ pub(in crate::desktop) fn mount(
                 Aimed::Edit(command) => Answer::to(command, _input),
                 _ => None,
             };
-            let native = widgets.get(&target)?;
+            let native = widgets.get(&target);
+            #[cfg(feature = "commands")]
+            if let (None, Aimed::Edit(command)) = (native, &action) {
+                unformatted(command, NO_MARKDOWN);
+            }
+            let native = native?;
             Some(match action {
+                Aimed::ScrollBy(delta) => {
+                    let port = native.scroll.as_ref()?.window.clone();
+                    Request::ScrollBy(port, delta.map(f32::from_bits))
+                }
                 Aimed::Focus | Aimed::Reveal => {
                     Request::Scroll(native.widget.clone(), matches!(action, Aimed::Focus))
                 }
+                #[cfg(feature = "commands")]
+                Aimed::Picker => Request::Open(native.widget.clone(), native.picker.clone()),
                 #[cfg(feature = "commands")]
                 Aimed::Edit(command) => Request::Edit(Box::new(Write {
                     command,
@@ -73,13 +93,14 @@ pub(in crate::desktop) fn run(batch: Vec<Request>) {
     #[cfg(feature = "commands")]
     let mut batch = batch;
     // Test the whole batch against its input watermark before the first
-    // replacement advances the serial for the next one.
+    // replacement advances the serial for the next one. A `format` works
+    // on the text and the selection that the field has when it runs.
     #[cfg(feature = "commands")]
     batch.retain(|request| match request {
-        Request::Edit(write) => write
-            .edit
-            .upgrade()
-            .is_some_and(|e| e.sent.get() <= write.ack),
+        Request::Edit(write) => {
+            let edit = write.edit.upgrade();
+            write.formats() || edit.is_some_and(|e| e.sent.get() <= write.ack)
+        }
         _ => true,
     });
     #[cfg(feature = "commands")]
@@ -87,8 +108,20 @@ pub(in crate::desktop) fn run(batch: Vec<Request>) {
     for request in batch {
         match request {
             Request::Scroll(widget, focus) => scroll::reveal(&widget, focus),
+            Request::ScrollBy(port, delta) => scroll::scroll_by(&port, delta),
+            #[cfg(feature = "commands")]
+            Request::Open(_, Some(field)) => field.open(),
+            // A `GtkDropDown` opens its list.
+            #[cfg(feature = "commands")]
+            Request::Open(select, None) => {
+                select.activate();
+            }
             #[cfg(feature = "commands")]
             Request::Edit(mut write) => {
+                if let Some(edit) = write.waits() {
+                    edit.waiting.borrow_mut().push(Request::Edit(write));
+                    continue;
+                }
                 write.apply();
                 writes.push(write);
             }
@@ -101,12 +134,18 @@ pub(in crate::desktop) fn run(batch: Vec<Request>) {
 }
 
 #[cfg(feature = "commands")]
-use field::{Answer, Write};
+use {
+    crate::host::{unformatted, NO_MARKDOWN},
+    exact_core_engine::EditorCommand,
+    field::{Answer, Write},
+};
 
 #[cfg(feature = "commands")]
 mod field {
     use super::*;
-    use exact_core_engine::{EditorCommand, ReplacementSelection, TextReplacement};
+    use exact_core_engine::{ReplacementSelection, TextReplacement};
+    use exact_markdown as md;
+    use std::borrow::Cow;
 
     pub(in crate::desktop) struct Write {
         pub(super) command: EditorCommand,
@@ -285,6 +324,22 @@ mod field {
     }
 
     impl Write {
+        pub(super) fn formats(&self) -> bool {
+            matches!(self.command, EditorCommand::Format(_))
+        }
+
+        /// The field whose composition has to end before this `format` runs.
+        pub(super) fn waits(&self) -> Option<Rc<FieldEdit>> {
+            let edit = self.edit.upgrade().filter(|_| self.formats())?;
+            if history::composing(&edit) {
+                return Some(edit);
+            }
+            let window = self.widget.root().and_downcast::<Window>()?;
+            self.editors
+                .focused(&window)
+                .filter(|edit| history::composing(edit))
+        }
+
         fn composing(&self, edit: &FieldEdit) -> bool {
             let window = self.widget.root().and_downcast::<Window>();
             edit.marked.get()
@@ -308,35 +363,39 @@ mod field {
                 answer.outcome = "composing".into();
             } else if let Some((text, ends)) = self.selected.take() {
                 if field.source() == text && field.selection() == ends {
-                    let units = |at: i32| -> usize {
-                        text.chars().take(at as usize).map(char::len_utf16).sum()
-                    };
-                    let [a, z] = ends.map(units);
+                    let [a, z] = ends.map(|at| units(&text, at));
                     answer.outcome = format!("selected {} {}", a.min(z), a.max(z));
                 }
             }
         }
 
         pub(super) fn apply(&mut self) {
-            let Some(edit) = self.edit.upgrade() else {
-                return;
-            };
-            let Some(window) = self.widget.root().and_downcast::<Window>() else {
-                return;
-            };
-            let Some(field) = Field::from(&self.widget) else {
-                return;
-            };
+            if let Err(why) = self.write() {
+                unformatted(&self.command, why);
+            }
+        }
+
+        fn write(&mut self) -> Result<(), &'static str> {
+            let edit = self.edit.upgrade().ok_or(NO_MARKDOWN)?;
+            let window = self.widget.root().and_downcast::<Window>();
+            let window = window.ok_or(NO_MARKDOWN)?;
+            let field = Field::from(&self.widget).ok_or(NO_MARKDOWN)?;
             let before = edit.sent.get();
-            let valid = || field.usable() && !self.composing(&edit) && edit.sent.get() == before;
+            // A field can stop being Markdown while the command waits for a composition.
+            let valid = || {
+                field.usable()
+                    && (edit.markdown.get() || !self.formats())
+                    && !self.composing(&edit)
+                    && edit.sent.get() == before
+            };
             if !valid() {
-                return;
+                return Err(NO_MARKDOWN);
             }
             let source = field.source();
-            let Some(change) = Change::read(&self.command, &source, field.selection(), &field)
-            else {
-                return;
-            };
+            let selection = field.selection();
+            let limit = edit.limit.get();
+            let change = Change::read(&self.command, &source, selection, &field, limit)
+                .ok_or("It does not apply to this text or selection.")?;
             if !field.focus()
                 || !valid()
                 || field.source() != source
@@ -345,25 +404,31 @@ mod field {
                     .focused(&window)
                     .is_some_and(|f| Rc::ptr_eq(&edit, &f))
             {
-                return;
+                return Err("The field did not take the focus.");
             }
             field.defer_primary(&window, &edit);
             if let Some(replace) = change.replace {
                 self.applying.set(true);
-                field.replace(replace.range, replace.value);
+                field.replace(replace.range, &replace.value);
                 self.applying.set(false);
                 let current = field.source();
                 let matched = replace.matches(&source, &current);
                 if current != source {
+                    let ends = [selection, change.selection];
+                    let ends = (matched && self.formats()).then_some(ends);
+                    edit.steps.borrow_mut().add(&source, &current, ends);
                     edit.publish(current.into());
                 }
                 // Native filters can change the result. Never retry an edit
                 // or select offsets computed for a different string.
                 if !matched {
-                    return;
+                    return Ok(());
                 }
             }
             field.select(change.selection);
+            if let (Some(said), Field::Body(view)) = (change.said, &field) {
+                announce(view, &said, gtk4::AccessibleAnnouncementPriority::Medium);
+            }
             if self.answer.is_some() {
                 self.selected = Some((field.source(), change.selection));
             }
@@ -371,6 +436,7 @@ mod field {
                 history::selection(text, &edit);
             }
             scroll::reveal(&self.widget, false);
+            Ok(())
         }
     }
 
@@ -388,10 +454,20 @@ mod field {
         Some(count)
     }
 
+    fn byte(source: &str, chars: i32) -> usize {
+        let mut chars = source.char_indices().skip(chars as usize);
+        chars.next().map_or(source.len(), |(at, _)| at)
+    }
+
+    fn units(source: &str, chars: i32) -> usize {
+        let chars = source.chars().take(chars as usize);
+        chars.map(char::len_utf16).sum()
+    }
+
     struct Replacement<'a> {
         range: [i32; 2],
         bytes: std::ops::Range<usize>,
-        value: &'a str,
+        value: Cow<'a, str>,
     }
 
     impl Replacement<'_> {
@@ -399,13 +475,15 @@ mod field {
             actual
                 .strip_prefix(&source[..self.bytes.start])
                 .and_then(|s| s.strip_suffix(&source[self.bytes.end..]))
-                == Some(self.value)
+                == Some(&*self.value)
         }
     }
 
     struct Change<'a> {
         replace: Option<Replacement<'a>>,
         selection: [i32; 2],
+        /// What a screen reader says after the edit.
+        said: Option<String>,
     }
 
     impl<'a> Change<'a> {
@@ -414,10 +492,14 @@ mod field {
             source: &str,
             selection: [i32; 2],
             field: &Field,
+            limit: Option<u32>,
         ) -> Option<Self> {
             let range = |[a, z]: [u32; 2]| Some([offset(source, a)?, offset(source, z)?]);
             let mut replace = None;
             let selection = match command {
+                EditorCommand::Format(words) => {
+                    return Self::format(words, source, selection, field, limit);
+                }
                 EditorCommand::Select => [0, source.chars().count() as i32],
                 EditorCommand::Range {
                     offsets, backward, ..
@@ -444,14 +526,7 @@ mod field {
                     if text.contains('\0') {
                         return None;
                     }
-                    let start = source
-                        .char_indices()
-                        .nth(a as usize)
-                        .map_or(source.len(), |(i, _)| i);
-                    let end = source
-                        .char_indices()
-                        .nth(z as usize)
-                        .map_or(source.len(), |(i, _)| i);
+                    let [start, end] = [a, z].map(|at| byte(source, at));
                     let after = a.checked_add(i32::try_from(text.chars().count()).ok()?)?;
                     let bytes = source.len() - (end - start) + text.len();
                     if bytes > i32::MAX as usize {
@@ -471,7 +546,7 @@ mod field {
                         replace = Some(Replacement {
                             range: [a, z],
                             bytes: start..end,
-                            value: text,
+                            value: Cow::Borrowed(text),
                         });
                     }
                     match mode {
@@ -498,7 +573,81 @@ mod field {
                     }
                 }
             };
-            Some(Self { replace, selection })
+            Some(Self {
+                replace,
+                selection,
+                said: None,
+            })
+        }
+
+        /// The edit of a Markdown command as one replacement, or none if it changes nothing.
+        fn format(
+            [name, argument]: &[String; 2],
+            source: &str,
+            [anchor, cursor]: [i32; 2],
+            field: &Field,
+            limit: Option<u32>,
+        ) -> Option<Self> {
+            let Field::Body(view) = field else {
+                return None;
+            };
+            let [start, end] = [anchor.min(cursor), anchor.max(cursor)];
+            let range = md::Range::new(units(source, start) as u32, units(source, end) as u32);
+            let mut said = None;
+            let edit = match md::BlockMove::command(name).filter(|_| argument.is_empty()) {
+                // A block moves only in the editor that already has the focus.
+                Some(_) if !view.is_focus() => return None,
+                Some(step) => {
+                    let edit = step.edit(source, range);
+                    let words = step.announcement(source, range);
+                    if edit.is_none() {
+                        announce(view, &words, gtk4::AccessibleAnnouncementPriority::Medium);
+                    }
+                    said = Some(words);
+                    edit?
+                }
+                None => {
+                    let (replacements, after) =
+                        md::wire::replacements(source, &[range], name, argument).ok()?;
+                    md::Edit {
+                        replacements,
+                        selection: after[0],
+                    }
+                }
+            };
+            let ends = [
+                edit.replacements.first()?.0.start,
+                edit.replacements.last()?.0.end,
+            ];
+            let range = [offset(source, ends[0])?, offset(source, ends[1])?];
+            let bytes = byte(source, range[0])..byte(source, range[1]);
+            let text = edit.apply(source);
+            let tail = &source[bytes.end..];
+            let value = &text[bytes.start..text.len() - tail.len()];
+            // Text cut to `maxlength` could leave half a marker.
+            let kept = [&source[..bytes.start], tail];
+            if value == &source[bytes.clone()]
+                || value.contains('\0')
+                || exact_core_engine::fit_field(limit, kept, value).len() < value.len()
+            {
+                return None;
+            }
+            let mut selection = [
+                offset(&text, edit.selection.start)?,
+                offset(&text, edit.selection.end)?,
+            ];
+            if anchor > cursor {
+                selection.reverse();
+            }
+            Some(Self {
+                replace: Some(Replacement {
+                    range,
+                    bytes,
+                    value: Cow::Owned(value.to_owned()),
+                }),
+                selection,
+                said,
+            })
         }
     }
 }
@@ -556,7 +705,7 @@ pub(super) fn button_release(button: &Button) -> Result<impl Fn() -> Option<Mous
 }
 
 /// The root overlay, which sits below the title and menu bars, outside page scrolling.
-pub(super) fn viewport(window: &Window) -> Option<Widget> {
+pub(in super::super) fn viewport(window: &Window) -> Option<Widget> {
     let root = window.child()?;
     if root.is::<gtk4::Box>() {
         root.last_child()

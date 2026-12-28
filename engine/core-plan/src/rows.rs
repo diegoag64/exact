@@ -30,7 +30,7 @@ impl crate::Links {
                         && host == crate::AdmissionHost::Portable
                         && !crate::native_tables::uikit_scene(host, self.style_column)
                 }
-                #[cfg(any(not(exact_core_product), exact_vector_clips))]
+                #[cfg(any(not(exact_core_product), exact_vector_clips, exact_inset_clip))]
                 "style.clip_path" | "style.svg_mask" => false,
                 #[cfg(any(not(exact_core_product), exact_vector_gradients))]
                 "style.stop_color" | "style.stop_opacity" => false,
@@ -101,7 +101,8 @@ impl crate::Links {
                 | "exactDelivery"
                 | "exactActivities"
                 | "exactPage"
-                | exact_plan::PLACED_WIDGETS,
+                | exact_plan::PLACED_WIDGETS
+                | exact_plan::FRAMES,
             ) => facts,
             ("send" | "completion", "startActivity" | "updateActivity" | "endActivity") => facts,
             ("resource" | "completion", "exactAccount")

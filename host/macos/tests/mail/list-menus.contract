@@ -1,0 +1,44 @@
+component App:
+  state cards = ["A", "B", "C", "D"]
+  state notes = ["X", "Y", "Z"]
+  state chosen: string[] = []
+  state noted: string[] = []
+  state sheeted: string[] = []
+  state busy = false
+  state log = ""
+  action archive(e: ListActionEvent):
+    log = `${log} archive ${e.keys.join("+")}`
+  action remove(e: ListActionEvent):
+    log = `${log} remove ${e.keys.join("+")}`
+  action take(e: ListActionEvent):
+    log = `${log} take ${e.keys.join("+")}`
+  action pressed(key: string):
+    log = `${log} ${key}`
+  action clear:
+    chosen = []
+  view:
+    column width="100%" height="100%":
+      text `${chosen.join(",")}/${noted.join(",")}/${sheeted.join(",")}` testId="selected"
+      text log testId="log"
+      button "Clear" press=clear testId="clear"
+      button "Sheet" command="show-modal" commandfor="sheet" testId="open"
+      button "More" popovertarget="note-menu" -exact-menu="view"
+      column id="card-menu" role="menu" popover="auto":
+        column role="group":
+          button "Archive" press=archive testId="archive" -exact-menu="edit" aria-keyshortcuts="Meta+E"
+        if !busy:
+          button "Flag" press=archive aria-keyshortcuts="f"
+      column id="note-menu" role="menu" popover="auto":
+        button "Remove" press=remove -exact-menu="edit" aria-keyshortcuts="Meta+E"
+      list virtualized=true bind=chosen contextPopover="card-menu" keydown=pressed height=160 estimated-item-height=30 testId="cards":
+        for id in cards key=id:
+          button id height=30 testId=id
+      list virtualized=true bind=noted contextPopover="note-menu" height=90 estimated-item-height=30 testId="notes":
+        for id in notes key=id:
+          button id height=30 testId=id
+      dialog id="sheet" aria-label="Sheet" testId="sheet":
+        column id="sheet-menu" role="menu" popover="auto":
+          button "Take" press=take aria-keyshortcuts="Meta+K"
+        list virtualized=true bind=sheeted contextPopover="sheet-menu" width=300 height=90 estimated-item-height=30 testId="sheet-list":
+          for id in ["M", "N"] key=id:
+            button id height=30 testId=id

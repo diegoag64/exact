@@ -47,7 +47,13 @@ fn button_metrics_admit_supported_uikit_faces() {
         ("bordered-prominent", 8),
     ];
     for (name, style) in standard.into_iter().chain(glass) {
-        for (size, code) in [("mini", 1), ("small", 2), ("regular", 3), ("large", 4)] {
+        for (size, code) in [
+            ("mini", 1),
+            ("small", 2),
+            ("regular", 3),
+            ("large", 4),
+            ("extra-large", 4),
+        ] {
             let plan = button_plan(&format!(
                 r#"buttonStyle="{name}" -exact-control-size="{size}""#
             ));

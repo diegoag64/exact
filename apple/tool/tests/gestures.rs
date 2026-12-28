@@ -138,7 +138,27 @@ fn a_pointer_hold_has_one_end() -> Result<()> {
     drag_test("gestures/pointer", "pointer", "testPointer")
 }
 
+#[test]
+#[ignore = "draws two strokes on a fresh iPad simulator"]
+fn a_pointer_pad_separates_two_strokes() -> Result<()> {
+    drag_test_on(
+        "gestures/strokes",
+        "strokes",
+        "testPointerPad",
+        Simulator::pad,
+    )
+}
+
 fn drag_test(dir: &str, app: &str, test: &str) -> Result<()> {
+    drag_test_on(dir, app, test, Simulator::named_for_automation)
+}
+
+fn drag_test_on(
+    dir: &str,
+    app: &str,
+    test: &str,
+    create: fn(&str) -> Result<Simulator>,
+) -> Result<()> {
     let source = root()
         .join("apple/tool/tests")
         .join(dir)
@@ -152,7 +172,7 @@ fn drag_test(dir: &str, app: &str, test: &str) -> Result<()> {
     let observer =
         include_str!("gestures/Drags.swift").replace("PRODUCT_IDENTIFIER", &product.identifier);
     let name = format!("{app}-{}", std::process::id());
-    let mut device = Simulator::named_for_automation(&name)?;
+    let mut device = create(&name)?;
     let result = device
         .install(&product)
         .and_then(|_| ui::run_xctest(&device, test, &observer));

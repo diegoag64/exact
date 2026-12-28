@@ -91,6 +91,7 @@ fn page_fence_drops_the_previous_login_even_when_the_query_stays_the_same() {
         "esm",
         "settings",
         "source-host",
+        "module-login",
         "partition",
         "observers",
         "instances",

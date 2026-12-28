@@ -37,6 +37,44 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn configured_root_needs_only_search_access_to_its_ancestors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Only the child inherits the root so other tests can run concurrently.
+    if let Some(base) = std::env::var_os("EXACT_TEST_PROJECT") {
+        let app = Path::new(&base);
+        let open = |path: &Path, create| Directory::root(path.to_str().unwrap(), create);
+        assert_eq!(open(app, false).unwrap().read("notes").unwrap(), b"hello");
+        open(&app.join("assets/icons"), true).unwrap();
+        assert!(app.join("assets/icons").is_dir());
+        assert!(open(&app.with_file_name("app2"), false).is_err());
+        assert!(open(&app.join("new/../other"), true).is_err());
+        assert!(!app.join("new").exists());
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let ancestor = fixture.path("ancestor");
+    let app = ancestor.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir(ancestor.join("app2")).unwrap();
+    fs::write(app.join("notes"), b"hello").unwrap();
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o111)).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::configured_root_needs_only_search_access_to_its_ancestors",
+        ])
+        .env("EXACT_TEST_PROJECT", &app)
+        .env("EXACT_FILESYSTEM_ROOT", &app)
+        .status();
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(child.unwrap().success());
+    assert!(app.join("assets/icons").is_dir());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn app_root_opens_through_search_only_ancestors() {

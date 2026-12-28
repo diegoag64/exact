@@ -489,9 +489,8 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                         strokePaint.strokeMiter = shape.miter
                         strokePaint.pathEffect = shape.dashEffect
                         val live = shape.liveDashes
-                        if (!BOUND_DASHES || live == null || state.cuts(item).dash(strokePaint, live, path, part?.dashes)) {
-                            canvas.drawPath(path, strokePaint)
-                        }
+                        if (BOUND_DASHES && live != null) state.cuts(item).dash(strokePaint, live, path, part?.dashes)
+                        canvas.drawPath(path, strokePaint)
                     }
                 }
                 if (saved >= 0) canvas.restoreToCount(saved)

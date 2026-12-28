@@ -119,6 +119,12 @@ func difference(_ a: [UInt8], _ b: [UInt8], over limit: Int = 8) -> Int {
     moving.setMetric(0, value: offset)
     precondition(shapes(moving.layer).allSatisfy { $0.lineDashPhase.isFinite })
   }
+  let many = try drawing("many")
+  many.setPath(0, wire: try bytes("long").base64EncodedString())
+  screen.show(many)
+  let line = screen.pixels()
+  screen.show(try drawing("solid"))
+  precondition(difference(line, screen.pixels()) == 0, "a stroke of too many dashes is solid")
 }
 
 typealias Step = @MainActor (VectorView) throws -> Void

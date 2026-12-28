@@ -175,6 +175,27 @@ pub(super) fn playback_tree(tree: &str) -> Result<String> {
     Ok(rest)
 }
 
+/// Holds an app that draws with Vulkan to the one row that tells a store so.
+pub(crate) fn check_vulkan(tree: &str, required: bool) -> Result<()> {
+    const ANDROID: &str = "        A: http://schemas.android.com/apk/res/android:";
+    let rows: Vec<_> = (tree.split("      E: uses-feature ").skip(1))
+        .map(|row| {
+            let attributes = row.lines().skip(1);
+            let attributes = attributes.map_while(|line| line.strip_prefix(ANDROID));
+            attributes.collect::<Vec<_>>()
+        })
+        .filter(|row| {
+            row.iter()
+                .any(|a| a.contains("=\"android.hardware.vulkan.version\""))
+        })
+        .collect();
+    let wanted = format!("required(0x0101028e)={required}");
+    let version = "version(0x01010519)=0x00401000";
+    reject_if!(!matches!(&*rows, [row] if [&*wanted, version].iter().all(|a| row.contains(a))) =>
+        "AndroidManifest.xml must have one uses-feature row for android.hardware.vulkan.version 0x401000 with android:required=\"{required}\". Rebuild the APK.");
+    Ok(())
+}
+
 /// Separate the library subtrees from the launcher protocol audit. Hash the same
 /// AAPT2 output at preview and verification, including nested filters and metadata.
 pub(crate) fn component_tree(tree: &str) -> (Option<[u8; 32]>, String) {
@@ -262,4 +283,56 @@ pub(crate) fn component_tree(tree: &str) -> (Option<[u8; 32]>, String) {
     } else {
         (None, tree.into())
     }
+}
+
+/// A manifest reference must resolve to this file in every configuration.
+pub(crate) fn xml_file(table: &str, id: &str, file: &str) -> bool {
+    let Some(id) = id.strip_prefix("@0x") else {
+        return false;
+    };
+    let resource = file.trim_start_matches("res/").trim_end_matches(".xml");
+    let mut lines = table.lines().map(str::trim_end);
+    let entry = format!("    resource 0x{id} {resource}");
+    let path = format!("      () (file) {file} type=XML");
+    lines.any(|line| line == entry)
+        && lines.next() == Some(path.as_str())
+        && !lines.next().is_some_and(|line| line.starts_with("      ("))
+}
+
+pub(super) fn check_languages(
+    plan: &exact_plan::Plan,
+    tree: &str,
+    file: bool,
+    tools: &dyn HybridTools,
+) -> Result<()> {
+    let expected = plan.locales.len() > 1;
+    let config = verify::attribute(tree, "      E: application ", "localeConfig(0x0101065b)");
+    let valid = match config.as_deref() {
+        Some([]) => !expected,
+        Some([id]) if expected => {
+            let table = tools.resource_table()?;
+            xml_file(&table, id, crate::activity::LOCALES)
+        }
+        _ => false,
+    };
+    reject_if!(!valid || file != expected => "Android localeConfig disagrees with the app's languages. Rebuild the APK.");
+    if expected {
+        let tree = tools.compiled_xml(crate::activity::LOCALES)?;
+        let mut rows = tree.lines().filter(|line| !line.starts_with("N: "));
+        let root = rows
+            .next()
+            .is_some_and(|line| line.starts_with("  E: locale-config "));
+        let matches = plan.locales.iter().all(|row| {
+            rows.next()
+                .is_some_and(|line| line.starts_with("      E: locale "))
+                && rows.next().and_then(|line| {
+                    verify::quoted(line.strip_prefix(
+                        "        A: http://schemas.android.com/apk/res/android:name(0x01010003)=",
+                    )?)
+                }) == Some(plan.str(row.name))
+        });
+        reject_if!(!root || !matches || rows.next().is_some() =>
+            "Android localeConfig lists different languages than the app. Rebuild the APK.");
+    }
+    Ok(())
 }

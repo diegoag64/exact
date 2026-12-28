@@ -76,20 +76,24 @@ internal fun testGrowingFieldSizing() {
         "tight line-height capped by max-height enables scroll and reaches DynamicLayout bottom",
     )
 
-    // TextView metric flags pinned to match TextMeasurer (no font padding, fallback line spacing, or elegant height).
-    var fontPadding = true
-    var fallbackSpacing = true
-    var elegantHeight = true
-    applyGrowingTextMetricFlags(
-        setIncludeFontPadding = { fontPadding = it },
-        setFallbackLineSpacing = { fallbackSpacing = it },
-        setElegantTextHeight = { elegantHeight = it },
-    )
-    requireHybridEquals(
-        listOf(false, false, false),
-        listOf(fontPadding, fallbackSpacing, elegantHeight),
-        "growing EditText disables font padding, fallback line spacing, and elegant text height",
-    )
+    // TextView metric flags pinned to match TextMeasurer. Only a line of the font's own height grows for other fonts.
+    for ((fallbacks, elegant) in listOf(false to true, true to false)) {
+        var fontPadding = true
+        var fallbackSpacing = !fallbacks
+        var elegantHeight = !elegant
+        applyGrowingTextMetricFlags(
+            fallbacks,
+            elegant,
+            setIncludeFontPadding = { fontPadding = it },
+            setFallbackLineSpacing = { fallbackSpacing = it },
+            setElegantTextHeight = { elegantHeight = it },
+        )
+        requireHybridEquals(
+            listOf(false, fallbacks, elegant),
+            listOf(fontPadding, fallbackSpacing, elegantHeight),
+            "metric flags of a growing EditText",
+        )
+    }
 
     // The scene rounds the whole two-line box once, including at a fractional density.
     requireHybridEquals(Int.MAX_VALUE, growingLineLimit(24, 12f, true), "two tight lines fit")

@@ -342,7 +342,7 @@ fn lower_for_port_tier(
     let captured = capture_out.as_deref_mut();
     let none = Default::default();
     let full = lower_expanded(
-        checked, assets, args, warned, origin, options, captured, &none,
+        checked, assets, args, warned, origin, options, captured, &none, None,
     )?;
     let Some(mut next) = full.pruned else {
         return Ok(full.output);
@@ -354,9 +354,17 @@ fn lower_for_port_tier(
         let captured = Some(&mut own);
         let options = next.options;
         let checked = &next.checked;
-        let Ok(lowered) =
-            lower_expanded(checked, assets, args, None, None, options, captured, &none)
-        else {
+        let Ok(lowered) = lower_expanded(
+            checked,
+            assets,
+            args,
+            None,
+            None,
+            options,
+            captured,
+            &none,
+            Some(next.reuse),
+        ) else {
             return Ok(full.output);
         };
         // With fewer calls left, no body may be worth sharing. Lowering then checked the file
@@ -386,6 +394,12 @@ struct Pruned<'a> {
     checked: Checked<'a>,
     tier: ComponentTier,
     options: LowerOptions,
+    reuse: Box<Reuse>,
+}
+
+struct Reuse {
+    styles: crate::cx::StyleValidationCache,
+    prepared: Option<crate::components::Prepared>,
 }
 
 /// Lower with every component in `apart` expanded.
@@ -399,6 +413,7 @@ fn lower_expanded<'a>(
     options: LowerOptions,
     capture_out: Option<&mut LowerCapture>,
     apart: &std::collections::BTreeSet<String>,
+    mut reuse: Option<Box<Reuse>>,
 ) -> Result<Lowered<'a>, Vec<LowerError>> {
     let compile_components = tier.compiles_defs();
     let mut var_tokens = crate::var_tokens::FileTokens::new(checked_ref.file);
@@ -422,10 +437,10 @@ fn lower_expanded<'a>(
     let env_census = crate::components_census::env_enabled();
     let mut census = (env_census || options.capture_framing_census)
         .then(|| crate::FramingCensus::new(checked.file));
-    let admit = |checked: &Checked<'_>,
-                 expanded: &contract_syntax::Expanded,
-                 census: Option<&mut crate::FramingCensus>,
-                 apart: &mut std::collections::BTreeSet<String>| {
+    let mut admit = |checked: &Checked<'_>,
+                     expanded: &contract_syntax::Expanded,
+                     census: Option<&mut crate::FramingCensus>,
+                     apart: &mut std::collections::BTreeSet<String>| {
         crate::components::prepare_with_expanded_tier(
             checked.file,
             &checked.types,
@@ -435,6 +450,7 @@ fn lower_expanded<'a>(
             census,
             apart,
             &options,
+            reuse.as_mut().and_then(|r| r.prepared.take()),
             #[cfg(test)]
             &mut crate::components::AdmissionWork::default(),
         )
@@ -507,6 +523,7 @@ fn lower_expanded<'a>(
     // Collection origins keep both arms.
     let ordinary = origin.is_none();
     let excluded = full_ex.folded_arms || full_ex.decided_arms;
+    let reusable = !full_ex.too_large && full_ex.decided_arms && full_ex.owning_arms;
     let retry = (ordinary && excluded).then(|| options.clone());
     let undecided =
         |c: &contract_syntax::Component| crate::buttons::undecided(&c.view).next().is_some();
@@ -518,6 +535,9 @@ fn lower_expanded<'a>(
         })
         .map(|_| options.clone());
     let mut cx = LowerCx::from_options(options);
+    if let Some(previous) = reuse {
+        cx.style_cache.replace(previous.styles);
+    }
     if let Some(entries) = manifest.and_then(|m| m["live_activities"].as_array()) {
         cx.activity_states = entries
             .iter()
@@ -582,6 +602,7 @@ fn lower_expanded<'a>(
             options,
             capture_out,
             &cx.apart,
+            None,
         );
     }
     if let Some(c) = &mut census {
@@ -602,7 +623,7 @@ fn lower_expanded<'a>(
             || result.is_ok() && !cx.titled_alerts.contains(&error.span)
     });
     let (described, calls): (Vec<_>, _) = described
-        .map(|(error, calls)| (error.clone(), (error.span, calls)))
+        .map(|(error, calls)| (error.clone(), ((error.span, error.message.clone()), calls)))
         .unzip();
     cx.unnamed_calls = calls;
     if let Some(cap) = capture_out {
@@ -660,10 +681,21 @@ fn lower_expanded<'a>(
         } else {
             tier
         };
+        let prepared = selective.filter(|_| {
+            !needs_chrome
+                && !needs_a11y
+                && carried.is_none()
+                && reusable
+                && !checked.expanded.too_large
+        });
         Some(Box::new(Pruned {
             checked,
             tier,
             options,
+            reuse: Box::new(Reuse {
+                styles: cx.style_cache.into_inner(),
+                prepared,
+            }),
         }))
     });
     Ok(Lowered {

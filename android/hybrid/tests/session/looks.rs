@@ -45,6 +45,20 @@ fn status_style_reaches_the_window_without_a_fill_change() {
 }
 
 #[test]
+fn glyph_shadow_changes_without_moving_the_label() {
+    let frames = frames_of(
+        "label",
+        "",
+        r##"      text "78" testId="label" font-size=26 text-shadow=(on ? "0 1px 3px #000000CC" : "none")"##,
+    );
+    let shadow = Some(([0., 1., 3., 0.], 0xcc000000));
+    assert!(frames
+        .iter()
+        .all(|n| n.frame == frames[0].frame && n.shadows.is_empty()));
+    assert_eq!(frames.map(|n| n.glyph_shadow), [shadow, None, shadow]);
+}
+
+#[test]
 fn outer_shadow_changes_without_a_fill_change() {
     let frames = toggle_frames(r##"box-shadow=(on ? "0 12px 22px #06445AC0" : "none")"##);
     let expected = vec![(false, [0., 12., 22., 0.], 0xc006445a)];
@@ -236,5 +250,32 @@ fn local_scheme_updates_auto_icons_and_shadow_ink() {
     assert_eq!(
         frames.map(|n| (n.light_icons, n.shadows)),
         [dark.clone(), paint(false, 0xff123456), dark]
+    );
+}
+
+#[test]
+#[cfg(any(exact_text_line_ink, not(exact_native)))]
+fn a_line_colour_follows_the_scheme_and_leaves_the_other_line_to_the_letters() {
+    let around = frames_of(
+        "text",
+        r#"color-scheme=(on ? "dark" : "light")"#,
+        r##"      text testId="around" text-decoration="underline light-dark(#123456,#abcdef)":
+        text "Read" testId="text" text-decoration="line-through"
+"##,
+    );
+    let dark = (Some([0xffabcdef, 0]), 0);
+    assert_eq!(
+        around.map(|n| (n.line_inks, n.text_flags & 4)),
+        [dark, (Some([0xff123456, 0]), 0), dark]
+    );
+    // A transparent line is not one in the colour of the letters.
+    let clear = frames(
+        "",
+        r##"      text "Read" testId="box" text-decoration=(on ? "underline transparent" : "underline")
+"##,
+    );
+    assert_eq!(
+        clear.map(|n| n.line_inks),
+        [Some([1, 0]), None, Some([1, 0])]
     );
 }

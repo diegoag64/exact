@@ -566,6 +566,60 @@ mod tests {
 
     #[gtk4::test]
     #[ignore = "requires a GTK display with xdotool"]
+    #[cfg(all(feature = "clipboard", feature = "clipboard-rich", feature = "origin"))]
+    fn another_app_reads_what_a_window_with_a_collection_copies() {
+        use crate::desktop::{origin::tests::clipboard::Notes, worker::Action};
+        if let Some(file) = std::env::var_os(READER) {
+            return read_as_another_app(&file);
+        }
+        let name = "desktop::clipboard_read::tests::another_app_reads_what_a_window_with_a_collection_copies";
+        let window = Window::new();
+        focus(&window);
+        let none = None::<&ContentProvider>;
+        window.clipboard().set_content(none).unwrap();
+        let mut foreground = None;
+        let mut serving = None;
+        let mut notes = Notes::open(|plan, calls| {
+            let registry = views::Registry::bind(plan, calls, &[]).unwrap();
+            let inbox = editor::Inbox::connect(calls, &[], &registry).unwrap();
+            foreground = Some(calls.foreground.clone());
+            let card = Rc::new(DialogSlot::new(&gtk4::Overlay::new()));
+            let window = window.clone();
+            serving = Some(glib::spawn_future_local(async move {
+                editor::serve(inbox, &window, card).await
+            }));
+        });
+        let foreground = foreground.unwrap();
+        until("the focus", || foreground.active());
+        let input = notes.input.clone();
+        let mut shows = |text: &str| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !notes.shows(text) {
+                assert!(Instant::now() < end, "waited too long for {text}");
+                pause(Duration::from_millis(10));
+            }
+            notes.target(text)
+        };
+        shows("nothing");
+        input.send(Action::Press(shows("Copy a message"))).unwrap();
+        shows("<b>Tea</b> at four");
+        shows("text html");
+        assert_eq!(found(name)["text/plain;charset=utf-8"], "*Tea* at four");
+        input.send(Action::Press(shows("Copy a link"))).unwrap();
+        shows("text url html");
+        assert_eq!(found(name)["text/uri-list"], "https://example.org/tea\r\n");
+        input.send(Action::Press(shows("Copy the text"))).unwrap();
+        shows("text");
+        assert_eq!(
+            found(name),
+            json!({ "text/plain;charset=utf-8": "Tea at five" })
+        );
+        end(serving.unwrap());
+        window.close();
+    }
+
+    #[gtk4::test]
+    #[ignore = "requires a GTK display with xdotool"]
     #[cfg(feature = "clipboard-rich")]
     fn the_page_learns_the_kinds_when_its_window_becomes_active_again() {
         let page = Page::open("copy");

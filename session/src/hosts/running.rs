@@ -300,6 +300,7 @@ impl Running {
             Record::Relaunch | Record::Close => Err("the session relaunches hosts".into()),
             Record::Open(_)
             | Record::Press(_)
+            | Record::Action { .. }
             | Record::Enter(_)
             | Record::Type { .. }
             | Record::Back

@@ -1250,8 +1250,9 @@ impl Layout {
                     }
                     let item = &self.items[self.i];
                     let style = ctx.tree.style(item.node);
-                    let skip_cross =
-                        skip_cross && !item.refits_inline_size(style, &self.c, ctx.tree);
+                    let skip_cross = skip_cross
+                        && !item.refits_inline_size(style, &self.c, ctx.tree)
+                        && (grows || !item.keeps_ratio_layout(style, &self.c, ctx));
                     if skip_cross {
                         l.main_used += i64::from(self.targets[self.i].size.raw());
                     }
@@ -1361,13 +1362,15 @@ impl Layout {
         let growing_cross = self.cross_grows();
         let c = &self.c;
         let b = 1 - c.main;
-        let item = &mut self.items[self.i];
-        let style = ctx.tree.style(item.node);
-        let known = if parent.flex_wrap == FlexWrap::Nowrap {
+        let style = ctx.tree.style(self.items[self.i].node);
+        let keeps_lines =
+            !growing_cross && self.items[self.i].keeps_ratio_layout(style, &self.c, ctx);
+        let known = if parent.flex_wrap == FlexWrap::Nowrap && !keeps_lines {
             c.inner[b]
         } else {
             None
         };
+        let item = &mut self.items[self.i];
         let definite = c.stretches_definitely(b);
         let stretch = known.filter(|_| item.stretch).map(|v| (v, definite));
         item.quirks_bound = self.links.mode == FlexMode::Quirks
@@ -1389,7 +1392,7 @@ impl Layout {
             && stretch.is_none()
             && self.space.fragmentainer.is_none()
             && item.cross.is_none()
-            && natural_height_item(ctx.tree, ctx.arena, item.node, style);
+            && (keeps_lines || natural_height_item(ctx.tree, ctx.arena, item.node, style));
         if natural_cross {
             measure = false;
             item.natural_cross = true;

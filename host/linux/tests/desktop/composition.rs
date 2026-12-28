@@ -330,11 +330,20 @@ fn seeded_composition_close_keeps_the_editor_until_surface_unmap() {
 }
 
 fn mounted_field(c: &Control, tx: mpsc::Sender<Action>) -> (Native, Widget) {
+    mount_in_window(c, tx, Rc::default(), &Default::default())
+}
+
+fn mount_in_window(
+    c: &Control,
+    tx: mpsc::Sender<Action>,
+    serial: Rc<Cell<u64>>,
+    mounts: &native::Mounts,
+) -> (Native, Widget) {
     let mut native = Native::bind(
         c,
         tx,
-        Rc::new(Cell::new(0)),
-        &Default::default(),
+        serial,
+        mounts,
         None,
         #[cfg(feature = "providers")]
         &views::Registry::default(),
@@ -347,6 +356,111 @@ fn mounted_field(c: &Control, tx: mpsc::Sender<Action>) -> (Native, Widget) {
         native.widget.first_child().unwrap()
     };
     (native, editor)
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_textarea_replacement_sends_one_edit() {
+    let mut frames = replies(note(), [Action::End]);
+    let c = frames[0].controls.iter_mut().find(|c| c.multiline).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (_native, editor) = mounted_field(c, tx);
+    let b = editor.downcast::<gtk4::TextView>().unwrap().buffer();
+    let expect = |serial, value: &str| {
+        assert!(matches!(rx.try_recv(), Ok(Action::Edit(t, n, s))
+            if t == c.target && n == serial && s == value));
+        assert!(rx.try_recv().is_err());
+    };
+
+    // GTK deletes the selection and inserts the paste in one user action.
+    b.select_range(&b.iter_at_offset(1), &b.iter_at_offset(4));
+    b.begin_user_action();
+    assert!(b.delete_selection(true, true));
+    assert!(rx.try_recv().is_err());
+    assert!(b.insert_interactive_at_cursor("o", true));
+    b.end_user_action();
+    expect(1, "dot");
+
+    b.select_range(&b.start_iter(), &b.end_iter());
+    assert!(b.delete_selection(true, true));
+    expect(2, "");
+    b.begin_user_action();
+    b.end_user_action();
+    b.insert_at_cursor("next");
+    expect(3, "next");
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_textarea_replacement_keeps_accessible_edits_in_order() {
+    let mut frames = replies(note(), [Action::End]);
+    let mut fields = frames[0]
+        .controls
+        .iter_mut()
+        .filter(|c| c.kind == Kind::Field);
+    let title = fields.next().unwrap();
+    let body = fields.next().unwrap();
+    let mounts = native::Mounts::default();
+    let serial = Rc::new(Cell::new(0));
+    let (tx, rx) = mpsc::channel();
+    let (_title, entry) = mount_in_window(title, tx.clone(), serial.clone(), &mounts);
+    let (mut native, area) = mount_in_window(body, tx.clone(), serial, &mounts);
+    let b = area.downcast::<gtk4::TextView>().unwrap().buffer();
+    let expect = |target, serial, value: &str| {
+        let Ok(Action::Edit(t, n, s)) = rx.try_recv() else {
+            panic!("missing edit {serial}");
+        };
+        assert_eq!((t, n, s.as_str()), (target, serial, value));
+    };
+
+    // Each AT-SPI SetTextContents call runs set_text in its own dispatch.
+    let set = |text: &'static str| {
+        let b = b.clone();
+        glib::idle_add_local_once(move || b.set_text(text));
+    };
+    set("pear");
+    set("");
+    set("plum");
+    settle_composition();
+    expect(body.target, 1, "pear");
+    expect(body.target, 2, "");
+    expect(body.target, 3, "plum");
+    assert!(!b.can_undo());
+
+    // DeleteText and InsertText are independent edits.
+    b.delete(&mut b.start_iter(), &mut b.end_iter());
+    expect(body.target, 4, "");
+    b.insert_at_cursor("tea");
+    expect(body.target, 5, "tea");
+
+    // Another field can receive input before GTK next goes idle.
+    set("");
+    glib::idle_add_local_once(move || {
+        entry
+            .downcast::<gtk4::Text>()
+            .unwrap()
+            .insert_text("X", &mut 0);
+    });
+    settle_composition();
+    expect(body.target, 6, "");
+    expect(title.target, 7, "Xdraft");
+
+    body.title = "new".into();
+    native.apply(body, 7, &mut Default::default());
+    set("");
+    settle_composition();
+    expect(body.target, 8, "");
+
+    native.apply(body, 8, &mut Default::default());
+    glib::idle_add_local_once(move || {
+        b.set_text("");
+        mounts.finish_edit();
+        tx.send(Action::End).unwrap();
+    });
+    settle_composition();
+    expect(body.target, 9, "");
+    assert!(matches!(rx.try_recv(), Ok(Action::End)));
+    assert!(rx.try_recv().is_err());
 }
 
 #[gtk4::test]
@@ -1118,9 +1232,13 @@ fn seeded_held_row_keeps_wheel_travel_when_focus_leaves() {
         hide_bars: true,
         leftward: false,
         joins_press: true,
+        across: false,
         quiet: None,
         program: None,
-        rows: Some((0, 1200)),
+        rows: Some(Box::new(scroll::MountedRows {
+            bounds: (0, 1200),
+            shift: 0.,
+        })),
         snap: Default::default(),
     });
     let axis = list.window.vadjustment();

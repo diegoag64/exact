@@ -149,6 +149,7 @@ extension SessionView {
       scroll.resetForRecycle(oldId: oldId, newId: newId, host: self)
     default:
       // Only the container changes identity. Drop the child and invalidate its callbacks.
+      retireMacAudio(view)
       retireMacNativeView(view)
       // The typed resets above clear appearance and accessibility on direct reuse too.
       view.appearance = nil

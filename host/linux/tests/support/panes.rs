@@ -282,6 +282,26 @@ fn a_hidden_tab_panel_leaves_the_shown_one_in_reach() {
 }
 
 #[test]
+fn a_search_tab_opens_and_leaves_like_any_other() {
+    let mut d = Driver::launch(include_str!("search_tab.contract"), "/", 320);
+    d.tap("card-library");
+    for (tab, url) in [("find", "/find"), ("library", "/card/1")] {
+        d.tap(tab);
+        assert_eq!(d.host.url(), url);
+        for name in ["library", "find"] {
+            let node = d.host.find(name).unwrap();
+            let (row, _) = d
+                .host
+                .snapshot()
+                .row::<exact_scene::Authored>(node)
+                .unwrap();
+            let selected = row.state & exact_scene::state::SELECTED != 0;
+            assert_eq!(selected, name == tab, "{name} at {url}");
+        }
+    }
+}
+
+#[test]
 fn split_read_follows_painted_clickable_and_accessible_columns() {
     let mut d = Driver::launch(include_str!("../split.contract"), "/", 667);
     let check = |d: &Driver, layout: &str, width: i32, detail: Option<(i32, i32)>| {

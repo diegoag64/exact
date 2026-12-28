@@ -9,11 +9,11 @@ use crate::build::{
 #[test]
 fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
     let dir = tempfile::tempdir().unwrap();
-    for (images, area, backdrop) in [
-        (false, "", false),
-        (true, r#"position-area="right""#, false),
-        (false, r#"position-anchor="--word""#, true),
-        (false, "", true),
+    for (images, area, backdrop, limits) in [
+        (false, "", false, false),
+        (true, r#"position-area="right""#, false, true),
+        (false, r#"position-anchor="--word""#, true, true),
+        (false, "", true, false),
     ] {
         let rows = if backdrop {
             "        ::backdrop:\n          backdrop-filter=\"blur(8px)\"\n"
@@ -37,11 +37,14 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
         own.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
             .unwrap();
+        own.links = Some("links.rs".into());
+        own.config.uikit.sheet_stops = limits;
         own.config.target = "aarch64-apple-ios".into();
         own.config.catalogue = "rust-native".into();
         own.config.piece = "session".into();
         let args = crate::build::core_archive_recipe("out", &own.config, Some("links.rs")).unwrap();
         for (flag, selected) in [
+            ("exact_sheet_stops", limits),
             ("exact_apple_backdrop", backdrop),
             ("exact_popover_side", side),
             ("exact_popover_anchor", named),
@@ -66,6 +69,7 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         hooks.alerts = crate::selection::alerts(&plan);
         // Swift chains the transport header before the host's bridging header.
         let mut bridge = String::from("#include \"Carrier.h\"\n");
+        own.select_scene_fields(&mut bridge);
         hooks.link_dialog_fields(&mut bridge, &mut sources);
         for (file, selected) in [("PopoverSide.swift", side), ("PopoverAnchor.swift", named)] {
             assert_eq!(
@@ -87,6 +91,9 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         bridge += "#include \"Session.h\"\n#ifdef IMAGES\nvoid check(void) { (void)&exact_images_sizes; }\n#endif\n";
         bridge +=
             &format!("_Static_assert(sizeof(ExactSceneDialog) == {bytes}, \"Dialog layout\");\n");
+        let chrome = if limits { 64 } else { 60 };
+        bridge +=
+            &format!("_Static_assert(sizeof(ExactSceneChrome) == {chrome}, \"Chrome layout\");\n");
         std::fs::write(&source, bridge).unwrap();
         let mut cc = std::process::Command::new("cc");
         cc.args([
@@ -263,6 +270,29 @@ fn the_archive_and_the_host_agree_on_the_dialog_row_in_every_product() {
 }
 
 #[test]
+fn only_extended_containers_link_their_reader() {
+    for (node, extended) in [
+        ("column -exact-safe-area-extend=\"start end\"", true),
+        ("view -exact-safe-area-extend=\"none\"", false),
+        (
+            "image \"symbol:star\" -exact-safe-area-extend=\"top\"",
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {node}\n")).unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
+            .unwrap();
+        assert_eq!(own.config.box_edges, extended, "{node}");
+        assert_eq!(
+            crate::selection::image_edges(&plan),
+            node.starts_with("image"),
+            "{node}"
+        );
+    }
+}
+
+#[test]
 fn only_layered_backgrounds_link_their_reader() {
     let dir = tempfile::tempdir().unwrap();
     for (image, layered) in [
@@ -419,7 +449,7 @@ fn audio_changes_only_the_audio_bit_of_each_native_schema_version() {
             own.config.playback.audio = enabled;
             own.config.button_hints = true;
             let (header, swift) = own.scene_headers(admission, vectors, true, true, images);
-            assert!(header.contains("drag_start"), "{flags:?}");
+            assert!(header.contains("scroll_events"), "{flags:?}");
             assert!(header.contains("ExactSceneAdvisoryTitle"), "{flags:?}");
             assert_eq!(
                 header.contains("ExactSceneAudioPlayback"),
@@ -443,7 +473,7 @@ fn hatches_changes_only_the_hatches_bit_of_each_native_schema_version() {
         let [plain, hatches] = [false, true].map(|enabled| {
             own.config.uikit.hatches = enabled;
             let (header, swift) = own.scene_headers(admission, vectors, true, true, images);
-            assert!(header.contains("drag_start"), "{flags:?}");
+            assert!(header.contains("scroll_events"), "{flags:?}");
             assert_eq!(header.contains("ExactSceneHatch"), enabled, "{flags:?}");
             version(swift)
         });
@@ -459,29 +489,45 @@ fn only_decorated_fields_link_the_span_reader_and_scene_rows() {
         .map(|line| line.split(" decorations=").next().unwrap())
         .collect::<Vec<_>>()
         .join("\n");
-    for (text, decorated) in [(plain.as_str(), false), (source, true)] {
+    let input = source.replace("textarea", "input");
+    for (text, decorated) in [
+        (plain.as_str(), false),
+        (source, true),
+        (input.as_str(), true),
+    ] {
         let plan = contract::compile(text).unwrap();
         assert_eq!(!plan.theme.is_empty(), decorated);
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
         own.select_app_providers(&plan, &serde_json::Value::Null, true)
             .unwrap();
-        assert_eq!(own.config.uikit.field_decorations, decorated);
+        assert_eq!(own.config.field_decorations, decorated);
         let mut hooks = SwiftHooks {
             field: true,
-            textarea: true,
-            field_decorations: own.config.uikit.field_decorations,
+            textarea: crate::selection::textarea(&plan),
+            field_decorations: own.config.field_decorations,
             ..Default::default()
         };
         let mut sources = Vec::new();
         hooks.select_editors(false, false, &mut sources);
         let mut links = String::new();
         hooks.emit(&mut links);
-        assert_eq!(links.contains("DecoratedTextArea"), decorated);
+        assert_eq!(
+            links.contains("DecoratedTextArea"),
+            decorated && hooks.textarea
+        );
+        assert_eq!(links.contains("UITextField)?.applyDecorations"), decorated);
+        for name in ["FieldSpans.swift", "DecoratedField.swift"] {
+            assert_eq!(
+                sources.iter().any(|s| s.ends_with(name)),
+                decorated,
+                "{name}"
+            );
+        }
         assert_eq!(
             sources
                 .iter()
                 .any(|s| s.ends_with("DecoratedTextArea.swift")),
-            decorated
+            decorated && hooks.textarea
         );
         own.config.catalogue = "rust-native".into();
         own.config.target = "aarch64-apple-ios".into();
@@ -641,4 +687,28 @@ fn only_atom_faces_link_the_pill_and_the_image_loader() {
         true,
     );
     assert!(tier2.is_err_and(|message| message.contains("atomFaces")));
+}
+
+#[test]
+fn only_a_scroll_with_a_paint_margin_links_the_reader() {
+    let shelf = include_str!("../../tests/nested_paging/shelf.contract");
+    for margin in [false, true] {
+        let source = if margin {
+            shelf.to_owned()
+        } else {
+            shelf.replace(" -exact-scroll-clip-margin=8", "")
+        };
+        let plan = contract::compile(&source).unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
+            .unwrap();
+        own.config.target = "aarch64-apple-ios".into();
+        own.config.catalogue = "rust-native".into();
+        own.config.piece = "session".into();
+        let args = core_archive_recipe("out", &own.config, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_scroll_clip")),
+            margin
+        );
+    }
 }

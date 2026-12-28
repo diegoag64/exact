@@ -1,6 +1,9 @@
 //! The file of an installed app: a digest, a header line, its files and its payload (LLP 1231.000).
 use super::*;
 
+pub(super) const DRAG_READS: &str =
+    "This Linux package lists app files to drag, and its window drags none. Build it again.";
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Header<A = App> {
@@ -165,5 +168,11 @@ pub(super) fn validate_header<const MOTION: bool, const DATA: bool>(
         return Err("incompatible Linux application".into());
     }
     admit::<MOTION, DATA>(&mut header.app, p)?;
+    if !header.app.drag_reads.is_empty() {
+        #[cfg(feature = "transfers")]
+        transfers::check_reads(&header.app, p)?;
+        #[cfg(not(feature = "transfers"))]
+        return Err(DRAG_READS.into());
+    }
     Ok(header.app)
 }

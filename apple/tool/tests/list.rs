@@ -280,6 +280,12 @@ fn a_list_reports_release_before_settlement() -> Result<()> {
 }
 
 #[test]
+#[ignore = "drags narrow cards and full-width pages in the release app on the iOS simulator"]
+fn snap_changes_on_uikit() -> Result<()> {
+    observes("shelf", "testShelf", include_str!("list/Shelf.swift"))
+}
+
+#[test]
 #[ignore = "drives the linked release app on the iOS simulator"]
 fn a_text_says_when_it_is_cut_and_when_all_its_words_show() -> Result<()> {
     observes(

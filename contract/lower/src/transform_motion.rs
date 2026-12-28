@@ -41,6 +41,13 @@ struct Rule {
     stays: bool,
 }
 
+impl TransformMotion {
+    /// Whether the keyframes `name` set `transform`.
+    pub(crate) fn lists(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+}
+
 impl Lowerer<'_> {
     /// Add the keyframes `name`, which set `transform` to `lists`, if to any.
     pub(crate) fn declare_rule(

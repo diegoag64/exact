@@ -17,12 +17,14 @@ pub trait HostEvent {
     fn input(&self) -> Option<surface::Input<'_>>;
 }
 
-/// A game's device events measure the window, and a surface hears points of its canvas. Android
-/// gives a surface none of them yet.
+/// Android passes physical keys here. Contacts in canvas points arrive through the surface link.
 #[cfg(feature = "device")]
 impl HostEvent for exact_game_session::DeviceEvent {
     fn input(&self) -> Option<surface::Input<'_>> {
-        None
+        match self {
+            Self::Key(code, down) => Some(surface::Input::Key(surface::Key { code, down: *down })),
+            _ => None,
+        }
     }
 }
 
@@ -61,6 +63,7 @@ where
             record: String::new(),
             sequence: 0,
             refused: None,
+            lost: false,
         }),
         occupancy: Occupancy::default(),
     })
@@ -92,8 +95,10 @@ struct Hosted<S> {
     published: Origin,
     record: String,
     sequence: u64,
-    /// Commands that the device refused. The same ones would be refused after a recovery.
+    /// Commands that the device refused. The same ones would be refused after a recovery, unless
+    /// the device was lost.
     refused: Option<Refusal>,
+    lost: bool,
 }
 
 impl<S: Surface> Hosted<S> {
@@ -103,6 +108,10 @@ impl<S: Surface> Hosted<S> {
         self.take_args();
         for step in self.link.take_steps() {
             self.runner.input(step);
+        }
+        #[cfg(feature = "edits")]
+        for edit in self.link.take_edits() {
+            self.runner.input(surface::Input::Edit(&edit));
         }
     }
     fn take_args(&mut self) {
@@ -222,7 +231,13 @@ impl<S: Surface, E: HostEvent> World<E> for Hosted<S> {
             Event::Show => self.hidden = false,
             Event::Interrupt => self.interrupted = true,
             Event::Restore => self.interrupted = false,
-            Event::Recover => return self.refused.take().map_or(Ok(()), Err),
+            Event::Recover => {
+                let refused = self.refused.take();
+                return match std::mem::take(&mut self.lost) {
+                    true => Ok(()),
+                    false => refused.map_or(Ok(()), Err),
+                };
+            }
             _ => return Ok(()),
         }
         self.runner.hide(self.hidden || self.interrupted);
@@ -236,6 +251,8 @@ impl<S: Surface, E: HostEvent> World<E> for Hosted<S> {
             if let ReplyBody::Refused(why) = &reply.body {
                 let why = format!("command {}: {}", why.command_index, why.reason);
                 self.refused = Some(Refusal(why));
+            } else if matches!(reply.body, ReplyBody::DeviceLost { .. }) {
+                self.lost = true;
             } else if matches!(reply.body, ReplyBody::Fault { .. })
                 || reply.body.presentation_outcome() == Some(Presentation::PresentSkipped)
             {

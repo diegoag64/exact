@@ -1193,6 +1193,7 @@ mod link_drag_tests;
 mod link_press_tests;
 mod local_drag_tests;
 mod pending_tests;
+mod refused_tests;
 mod requests_tests;
 #[cfg(exact_native)]
 mod search_tab_tests;

@@ -16,10 +16,13 @@ pub(crate) const ICON: &str = "exact_notification_icon";
 /// The folder that [`pack`] compiles into the archive.
 pub(super) const RESOURCES: &str = ".sounds";
 
-/// Return the declared channels as the provider's argument. Put their sounds, the icon and the
-/// string resources in `strings` into [`RESOURCES`], and write the icon's Kotlin source.
-pub(super) fn stage(root: &Path, dir: &Path, strings: Option<String>) -> Result<String> {
-    let manifest = crate::hybrid_verify::app_manifest(root)?;
+/// Return the id of each declared channel with the arguments of its Kotlin constructor, which are
+/// the id, the name, the importance and a sound. Put the sounds into [`RESOURCES`].
+pub(super) fn rows(
+    manifest: &contract::Manifest,
+    root: &Path,
+    dir: &Path,
+) -> Result<Vec<(String, String)>> {
     let mut channels = Vec::new();
     let res = dir.join(RESOURCES);
     for channel in manifest.notification_channels(root)? {
@@ -38,11 +41,15 @@ pub(super) fn stage(root: &Path, dir: &Path, strings: Option<String>) -> Result<
             write(&raw, &format!("{name}.{extension}"), bytes)?;
             row.push(literal(&name)?);
         }
-        channels.push(format!(
-            "exact.modules.exact_notifications.ReminderChannel({})",
-            row.join(", ")
-        ));
+        channels.push((channel.id.to_owned(), row.join(", ")));
     }
+    Ok(channels)
+}
+
+/// Return the Kotlin expression for the icon of a post, whose context is `context`. Put the
+/// declared icon into [`RESOURCES`].
+pub(super) fn icon(manifest: &contract::Manifest, root: &Path, dir: &Path) -> Result<String> {
+    let res = dir.join(RESOURCES);
     let mut icon = "android.R.drawable.ic_popup_reminder".to_string();
     if let Some((extension, bytes)) = manifest.notification_icon(root)? {
         icon = format!(
@@ -57,6 +64,15 @@ pub(super) fn stage(root: &Path, dir: &Path, strings: Option<String>) -> Result<
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         write(&folder, &format!("{ICON}.{extension}"), bytes)?;
     }
+    Ok(icon)
+}
+
+/// Return the declared channels as the provider's argument. Put their sounds, the icon and the
+/// string resources in `strings` into [`RESOURCES`], and write the icon's Kotlin source.
+pub(super) fn stage(root: &Path, dir: &Path, strings: Option<String>) -> Result<String> {
+    let manifest = crate::hybrid_verify::app_manifest(root)?;
+    let channels = rows(&manifest, root, dir)?;
+    let icon = icon(&manifest, root, dir)?;
     write(
         dir,
         "ReminderIcon.kt",
@@ -66,18 +82,20 @@ pub(super) fn stage(root: &Path, dir: &Path, strings: Option<String>) -> Result<
         ),
     )?;
     if let Some(xml) = strings {
-        let values = res.join("values");
+        let values = dir.join(RESOURCES).join("values");
         std::fs::create_dir_all(&values).map_err(|e| e.to_string())?;
         write(&values, "strings.xml", xml)?;
     }
     if channels.is_empty() {
         return Ok(String::new());
     }
+    let channel = |(_, row)| format!("exact.modules.exact_notifications.ReminderChannel({row})");
+    let channels: Vec<_> = channels.into_iter().map(channel).collect();
     Ok(format!("listOf({})", channels.join(", ")))
 }
 
 /// Give Firebase the icon for the messages that it shows itself.
-pub(super) fn name_icon(root: &Path, manifest: &str) -> Result<String> {
+pub(crate) fn name_icon(root: &Path, manifest: &str) -> Result<String> {
     let app = crate::hybrid_verify::app_manifest(root)?;
     if app.notification_icon(root)?.is_none() {
         return Ok(manifest.into());

@@ -46,6 +46,11 @@ fn cell(id: P) -> bool {
     matches!(id, P::Scope | P::ColSpan | P::RowSpan)
 }
 
+/// An attribute whose image is compared with its picture.
+fn beside_source(id: P) -> bool {
+    id.image_hint().is_some() || matches!(id, P::ImagePlaceholder | P::FadeDuration)
+}
+
 fn projection(kind: N, property: Option<(P, &str)>, tag_name: &str) -> (String, String) {
     if let Some((id, value)) =
         property.filter(|(id, _)| cell(*id) || matches!(id, P::Datetime | P::TimeFormat))
@@ -90,7 +95,7 @@ fn projection(kind: N, property: Option<(P, &str)>, tag_name: &str) -> (String, 
     };
     let extra = if kind == N::SvgFe {
         format!(" lang=\"{tag_name}\"")
-    } else if kind == N::Image && property.is_none_or(|(p, _)| p.image_hint().is_some()) {
+    } else if kind == N::Image && property.is_none_or(|(p, _)| beside_source(p)) {
         " lang=\"/image.svg\"".into()
     } else {
         String::new()
@@ -127,7 +132,7 @@ fn projection(kind: N, property: Option<(P, &str)>, tag_name: &str) -> (String, 
             binding.id = P::Fe as u16;
         }
         if kind == N::Image
-            && property.is_none_or(|(p, _)| p.image_hint().is_some())
+            && property.is_none_or(|(p, _)| beside_source(p))
             && binding.id == P::Lang as u16
         {
             binding.id = P::ImageSource as u16;
@@ -320,6 +325,8 @@ fn cases() -> Value {
                     " alt=\"\" loading=\"lazy\" decoding=\"async\""
                 } else if id == P::Loading {
                     " alt=\"\" src=\"/image.svg\" decoding=\"async\""
+                } else if matches!(id, P::ImagePlaceholder | P::FadeDuration) {
+                    " alt=\"\" src=\"/image.svg\" loading=\"lazy\" decoding=\"async\""
                 } else if id == P::Decoding {
                     " alt=\"\" src=\"/image.svg\" loading=\"lazy\""
                 } else if id == P::Fetchpriority {

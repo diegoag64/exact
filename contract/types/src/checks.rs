@@ -7,7 +7,9 @@ use contract_syntax::{
 use std::collections::BTreeMap;
 
 pub(crate) mod commands;
-use commands::{into_view_args, picker_args, root_font_size_args, save_file_args, share_args};
+use commands::{
+    into_view_args, picker_args, root_font_size_args, save_file_args, share_args, show_file_args,
+};
 mod midi;
 mod observe;
 mod open_url;
@@ -251,6 +253,8 @@ impl Shapes {
         let hint = if crate::selection::is_character(shape, field) {
             "its type is the built-in `CharacterRange`: rename the app's type of that name"
                 .to_owned()
+        } else if shape == "PointerEvent" && field == "samples" {
+            "rename the app's type `PointerSample` to use the built-in sample type".to_owned()
         } else if fields.is_empty() {
             "this shape declares no fields".to_owned()
         } else {
@@ -574,6 +578,10 @@ pub(super) fn check_command(
     component: &str,
     span: Span,
 ) -> Result<(), TypeError> {
+    // Expansion made this command from a `forget` it accepted.
+    if name == contract_syntax::inline::forget::FORGET {
+        return Ok(());
+    }
     if !HOST_COMMANDS.contains(&name) {
         // A name some component declares as an action is told where it is
         // (LLP 1089 D10): this component's own and its action props and
@@ -707,6 +715,9 @@ pub(super) fn check_command(
     if name == "share" {
         return share_args(args, scope, shapes, span);
     }
+    if name == "showFile" {
+        return show_file_args(args, scope, shapes, span);
+    }
     if name == "saveFile" {
         return save_file_args(args, scope, shapes, span);
     }
@@ -718,6 +729,18 @@ pub(super) fn check_command(
     }
     if name.starts_with("show") && name.ends_with("Picker") && name != "showPicker" {
         return picker_args(name, args, scope, shapes, span);
+    }
+    if name == "flashScrollIndicators" {
+        if let [id] = args {
+            if infer(id, scope, shapes)?.is_string() {
+                return Ok(());
+            }
+        }
+        return err(
+            "type-argument",
+            r#"`flashScrollIndicators("details")` takes one scroll view id as a string"#,
+            span,
+        );
     }
     if name == "scrollIntoView" {
         return into_view_args(args, scope, shapes, span);
@@ -871,8 +894,11 @@ fn check_view_element(
             sink.keep(infer(p, scope, shapes));
         }
     }
+    let dates = contract_syntax::payload_control(tag, attrs) == Some("date multiple");
     for a in attrs {
-        if a.name == "surface" {
+        if dates && a.name == "value" {
+            sink.keep_unit(check_days(&a.value, scope, shapes));
+        } else if a.name == "surface" {
             match check_surface(a, scope, shapes) {
                 Ok(checked) => sink.surface_arguments(instance, a.span, checked),
                 Err(error) => sink.push(error),
@@ -881,6 +907,23 @@ fn check_view_element(
             sink.keep_unit(check_attr(a, scope, shapes));
         }
     }
+}
+
+/// Normalization joins the days of a date input with `multiple`. The author wrote the list.
+fn check_days(value: &Expr, scope: &Scope, shapes: &Shapes) -> Result<(), TypeError> {
+    let days = match value {
+        Expr::Call(_, args, _) => &args[0],
+        other => other,
+    };
+    let given = infer(days, scope, shapes)?;
+    if accepts_expr(&Ty::List(Box::new(Ty::String)), days, &given, scope, shapes) {
+        return Ok(());
+    }
+    err(
+        "type-argument",
+        format!("`value` of a date input with `multiple` is a `string[]` of days, given `{given}`"),
+        days.span(),
+    )
 }
 
 #[inline(never)]
@@ -1042,10 +1085,34 @@ fn check_surface(a: &Attr, scope: &Scope, shapes: &Shapes) -> Result<Vec<Ty>, Ty
                 }
                 _ => arg,
             };
-            checked.push(infer(value, scope, shapes)?);
+            checked.push(match surface_color(value, shapes) {
+                Some(text) => text.map(|_| Ty::String)?,
+                None => infer(value, scope, shapes)?,
+            });
         }
     }
     Ok(checked)
+}
+
+/// The text of `color("…")` as an argument of a surface (LLP 1009 D3). An app's own `fn color`
+/// keeps its meaning.
+pub fn surface_color<'a>(
+    value: &'a Expr,
+    shapes: &Shapes,
+) -> Option<Result<(&'a str, Span), TypeError>> {
+    match value {
+        Expr::Call(name, args, span) if name == "color" && !shapes.fns.contains_key(name) => {
+            Some(match args.as_slice() {
+                [Expr::Str(text, span)] => Ok((text, *span)),
+                _ => err(
+                    "type-surface-argument",
+                    "`color(…)` takes one literal, as in `color(\"board.dot\")`. To choose while the app runs, pass each colour and a value that says which one to draw",
+                    *span,
+                ),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// One element attribute's value.

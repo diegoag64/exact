@@ -1,6 +1,8 @@
 import ObjectiveC
 import UIKit
 
+@inline(__always) private func searchQueryRange<T>(_: T, _ range: NSRange) -> NSRange { range }
+
 // A sidebar clear can produce a cancel callback before the empty edit.
 // Let UIKit decide the clear and forward every other field delegate call.
 final class SearchClear: NSObject, UISearchTextFieldDelegate {
@@ -70,6 +72,7 @@ final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControllerDeleg
 
   func unbindEditor() {
     if let editor, let host {
+      retireSearchTokens(editor)
       retireSuggestions(host, editor)
       host.forgetMarkedRange(editor)
     }
@@ -139,8 +142,10 @@ final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControllerDeleg
   func searchBar(_ bar: UISearchBar, shouldChangeTextIn range: NSRange, replacementText: String)
     -> Bool
   {
-    current(bar)?.textInputPermitsEdit(bar.searchTextField, replacing: (range, replacementText))
-      == true
+    guard let host = current(bar) else { return false }
+    let field = bar.searchTextField
+    let query = searchQueryRange(field, range)
+    return host.textInputPermitsEdit(field, replacing: (query, replacementText))
   }
 
   func searchBar(_ bar: UISearchBar, textDidChange _: String) {
@@ -593,6 +598,7 @@ func restoreSearchEditorAfterHatchEnd(
 
 @inline(__always) private func watchSuggestions<T>(_: T, _: UITextField) {}
 
+@inline(__always) private func retireSearchTokens<T>(_: T) {}
 @inline(__always) private func retireSuggestions<T>(_: T, _: UITextField) {}
 
 @MainActor func completeSearchSuggestion(_ field: UITextField) -> Bool {

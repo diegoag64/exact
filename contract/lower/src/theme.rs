@@ -456,8 +456,8 @@ impl Lowerer<'_> {
         }
         crate::control_roles::note_accent(
             &mut self.cx,
-            forma::white_over(&folding.tokens, "AccentColor"),
-            forma::accent_as_text(&folding.tokens),
+            forma::white_over(&folding, "AccentColor"),
+            forma::accent_as_text(&folding),
         );
         for e in crate::params::folded(&kinded, &folding, &overridden, None) {
             self.push(e);
@@ -772,6 +772,7 @@ pub fn lint_folding(file: &File) -> Option<forma::Folding> {
     };
     design.and_then(|mut d| {
         crate::params::add_to(&mut d, &params, &crate::params::identities(file));
+        let _profiles = crate::color_profile::lint_scope(file);
         stand_in_profiles(&mut d);
         forma::check_design(d, vocab_ref()).ok()
     })

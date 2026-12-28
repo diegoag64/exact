@@ -60,6 +60,7 @@ fn a_canvas_needs_a_declared_drawer_and_only_a_surface_raises_errors() {
     assert_eq!(refusals("meter(level=1) error=failed", &meter()), [""; 0]);
     let worlds = BTreeMap::from([("garden".into(), "exact-game-greybox".into())]);
     assert_eq!(refusals("terminal()", &worlds), [""; 0]);
+    assert_eq!(refusals("meter(a=color(\"red\"))", &meter()), [""; 0]);
     for name in ["garden", "terminal"] {
         assert_eq!(
             refusals(&format!("{name}() error=failed"), &worlds),
@@ -68,6 +69,20 @@ fn a_canvas_needs_a_declared_drawer_and_only_a_surface_raises_errors() {
             )]
         );
     }
+    let garden = "surface \"garden\" is a game, which takes no arguments. Write surface=garden(), and send each value with postMessage(text, \"garden\").";
+    assert_eq!(refusals("garden()", &worlds), [""; 0]);
+    assert_eq!(refusals("garden(seed=7)", &worlds), [garden]);
+    assert_eq!(refusals("garden(a=color(\"red\"))", &worlds), [garden]);
+    // The app's Rust data can draw a canvas that no row names, and that one takes arguments.
+    assert_eq!(refusals("terminal(size=7)", &worlds), [""; 0]);
+    assert_eq!(
+        refusals("terminal(a=color(\"red\"))", &worlds),
+        [contract::surfaces::takes_no_colour("terminal")]
+    );
+    let mut both = meter();
+    both.extend(worlds);
+    assert_eq!(refusals("garden(seed=7)", &both), [garden]);
+    assert_eq!(refusals("meter(level=1)", &both), [""; 0]);
 }
 
 /// The manifest and the rows of the table that the build writes.
@@ -114,7 +129,11 @@ fn a_turn_passes_arguments_before_the_messages_that_it_posts() {
         out
     };
     let with = hooks(true);
-    assert!(with.contains("as? SurfaceView)?.attach(to: self, id)"));
+    let (_, surface) = with
+        .split_once("if let view = world as? SurfaceView {")
+        .unwrap();
+    let attach = surface.find("view.attach(to: self, id)").unwrap();
+    assert!(surface[..attach].contains("view.isOpaque = false"));
     let turned = with.find("as? SurfaceView)?.turned()").unwrap();
     assert!(turned < with.find("exact_session_take_surface_message").unwrap());
     assert!(!hooks(false).contains("SurfaceView"));

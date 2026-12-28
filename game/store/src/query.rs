@@ -5,7 +5,7 @@ use crate::column::Column;
 use crate::component::{Entity, Stored};
 use crate::guard::{Mut, COVERED};
 use crate::holds::{At, Shape, FILTERS, ROWS, TERMS};
-use crate::page::{offset_of, Kind};
+use crate::page::{offset_of, Kind, HEAD};
 use crate::refusal::{self, Door};
 use crate::work::{Count, Fault, Work};
 use crate::Store;
@@ -741,11 +741,51 @@ impl<'q> Cursor<'q> {
             // fallback pages known to be absent, so no row tests for one.
             // A delivery keeps one loop, for its bytes.
             let none = self.alt_pages.iter().all(|alt| alt.is_null());
-            if none && cfg!(not(target_arch = "wasm32")) {
+            if none && self.words == HEAD / 8 && cfg!(not(target_arch = "wasm32")) {
+                self.full_rows(&mut row);
+            } else if none && cfg!(not(target_arch = "wasm32")) {
                 self.rows(&NO_ALTS, &mut row);
             } else {
                 let alts = self.alt_pages;
                 self.rows(&alts, &mut row);
+            }
+        }
+    }
+
+    /// [`Cursor::rows`] of a page of every presence word that reads no fallback row. It
+    /// matches the page at once, a term at a time, and passes over its empty words.
+    #[inline(always)]
+    fn full_rows(&self, row: &mut impl FnMut(&Self, &Alts, usize)) {
+        let mut found = [!0; HEAD / 8];
+        let mut keep = |page: *mut u8, alt: *mut u8, excluded: bool| {
+            let flip = if excluded { !0 } else { 0 };
+            let mut has = [0; HEAD / 8];
+            for page in [page, alt].into_iter().filter(|page| !page.is_null()) {
+                // SAFETY: a page read here is held by its column's table.
+                let mask = unsafe { Kind::mask(page) };
+                (0..has.len()).for_each(|i| has[i] |= mask[i].get());
+                self.work.add(Count::WordsInspected, has.len() as u64);
+            }
+            (0..has.len()).for_each(|i| found[i] &= has[i] ^ flip);
+        };
+        for i in (0..self.plan.len).filter(|i| self.plan.required >> i & 1 == 1) {
+            keep(self.pages[i], std::ptr::null_mut(), false);
+        }
+        for i in 0..self.plan.filtered {
+            let excluded = self.plan.excluded >> i & 1 == 1;
+            keep(self.filters[i], self.alt_filters[i], excluded);
+        }
+        let mut some = (0..found.len()).fold(0u32, |some, i| {
+            found[i] = self.inspected(found[i]);
+            some | u32::from(found[i] != 0) << i
+        });
+        while some != 0 {
+            let word = some.trailing_zeros() as usize;
+            some &= some - 1;
+            let mut bits = found[word];
+            while bits != 0 {
+                row(self, &NO_ALTS, word << 6 | bits.trailing_zeros() as usize);
+                bits &= bits - 1;
             }
         }
     }
@@ -862,6 +902,12 @@ impl<'q> Cursor<'q> {
             };
         }
         self.work.add(Count::WordsInspected, words);
+        self.inspected(bits)
+    }
+
+    /// Counts the rows a word of matches names as inspected. A seed changes the word.
+    #[inline(always)]
+    fn inspected(&self, mut bits: u64) -> u64 {
         if self.work.fault(Fault::MatchDropsRow) {
             bits &= !(1 << 63);
         }

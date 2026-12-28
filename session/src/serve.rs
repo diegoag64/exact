@@ -29,6 +29,7 @@ fn work_checkpoint(local: &Option<Live>, hosts: &hosts::Running, host: &str) -> 
 
 /// The session's one thread that touches the engine.
 pub(super) fn serve(mut begun: Begun, mut local: Option<Live>, demand: Option<&Deferred>) {
+    let executable = executable::Executable::running();
     let inbox = &begun.inbox;
     let mut hosts = hosts::Running::new(
         begun.hosts.clone(),
@@ -59,6 +60,15 @@ pub(super) fn serve(mut begun: Begun, mut local: Option<Live>, demand: Option<&D
             None => inbox.recv().map_err(|_| Woke::Disconnected),
         };
         if let Ok(Msg::Call(seq, Ok(op), tell)) = &msg {
+            if let Op::VerifierExecutable { path } = op {
+                // A program that cannot be read is not confirmed.
+                let same = executable
+                    .as_ref()
+                    .is_ok_and(|ours| ours.is(path).unwrap_or(false));
+                let answer = Ok(api::Answer::VerifierExecutable(same));
+                let _ = tell.send(reply(engine_checkpoint(&local), *seq, answer));
+                continue;
+            }
             let platform = match op {
                 Op::RunAs(name) => {
                     let known = crate::platform(name);

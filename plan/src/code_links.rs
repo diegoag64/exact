@@ -110,6 +110,12 @@ pub struct Archive {
     pub run_room: bool,
     /// Carry the language of a text.
     pub text_language: bool,
+    /// Hold the text of a subtree below a text size category.
+    pub text_size_limit: bool,
+    /// Draw the lines of a text in a colour of their own.
+    pub decoration_ink: bool,
+    /// Roll the digits of a numeric readout.
+    pub numerals: bool,
     /// Resolve the colour roles that follow `accent-color`.
     pub accent_roles: bool,
     /// Show the design in the modes of its axes.
@@ -119,7 +125,7 @@ pub struct Archive {
 }
 
 impl Archive {
-    fn markers(&mut self) -> [(&mut bool, &'static str); 20] {
+    fn markers(&mut self) -> [(&mut bool, &'static str); 23] {
         [
             (&mut self.defaults, "+defaults"),
             (&mut self.functions, FUNCTION_SUFFIX),
@@ -138,6 +144,9 @@ impl Archive {
             (&mut self.shared_derives, SHARED_SUFFIX),
             (&mut self.run_room, "+run-room"),
             (&mut self.text_language, "+text-language"),
+            (&mut self.text_size_limit, "+text-size-limit"),
+            (&mut self.decoration_ink, "+decoration-ink"),
+            (&mut self.numerals, "+numerals"),
             (&mut self.accent_roles, "+accent-roles"),
             (&mut self.theme_modes, "+theme-modes"),
             (&mut self.dials, "+dials"),
@@ -163,12 +172,17 @@ impl Archive {
     /// Whether the archive has the code that `marker` selects in a fixed product.
     pub fn links(&self, marker: &str) -> bool {
         match marker {
+            // Mobile hosts refuse fixed boxes.
+            FIXED_BOXES => false,
             FULL_DATES => self.full_dates,
             FILE_SIZES => self.file_sizes,
             FIRST_DAY => self.first_day,
             LOCALE_CHOICE => self.locale_choice,
             RUN_ROOM => self.run_room,
             TEXT_LANGUAGE => self.text_language,
+            TEXT_SIZE_LIMIT => self.text_size_limit,
+            DECORATION_INK => self.decoration_ink,
+            NUMERALS => self.numerals,
             ACCENT_ROLES => self.accent_roles,
             THEME_MODES => self.theme_modes || self.dials,
             DIALS => self.dials,
@@ -237,6 +251,12 @@ pub const GRID_ROWS: &str = "// grid row templates\n";
 /// Fixed products only need the `order` cascade when a box declares one.
 pub const ITEM_ORDER: &str = "// flex and grid item order\n";
 
+/// Fixed products only need `safe` and `unsafe` alignment when a style can have it.
+pub const SAFE_ALIGNMENT: &str = "// safe alignment\n";
+
+/// Fixed products only need the boxes that hold a `position="fixed"` one when a box can be fixed.
+pub const FIXED_BOXES: &str = "// fixed boxes\n";
+
 /// The host reads the hours that a person chose only for a plan that writes or shows them.
 pub const FORMAT_HOURS: &str = "// format hours\n";
 
@@ -257,8 +277,17 @@ pub const TEXT_FIT: &str = "// shrinking text\n";
 /// `-exact-allows-tightening` when a style sets one of them.
 pub const FACE_OPTIONS: &str = "// face options\n";
 
+/// Only a numeric readout needs a content transition.
+pub const NUMERALS: &str = "// numerals\n";
+
 /// Fixed products only carry a text's language when an element declares `lang`.
 pub const TEXT_LANGUAGE: &str = "// text language\n";
+
+/// Fixed products only limit text sizes when a style sets `-exact-max-text-size`.
+pub const TEXT_SIZE_LIMIT: &str = "// text size limits\n";
+
+/// Fixed products only colour the lines of a text when a style sets `text-decoration-color`.
+pub const DECORATION_INK: &str = "// decoration inks\n";
 
 /// Fixed products only keep room beside a run when an element inside a paragraph has padding.
 pub const RUN_ROOM: &str = "// room beside runs\n";
@@ -269,6 +298,12 @@ pub const THEME_MODES: &str = "// theme modes\n";
 /// Fixed products only compute colours when the design has a dial that changes while the app
 /// runs. Its links have [`THEME_MODES`] too, whose code holds and applies those colours.
 pub const DIALS: &str = "// dials\n";
+
+/// Root values carried in window restoration records.
+pub const RESTORATION_STATE: &str = "// restoration state\n";
+
+/// Fixed products only read the colours of surface arguments when a canvas passes one.
+pub const SURFACE_COLORS: &str = "// surface colours\n";
 
 /// A plan with `setLocale` changes its language and keeps the choice.
 pub const LOCALE_CHOICE: &str = "// language choice\n";

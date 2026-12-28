@@ -1049,6 +1049,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                     .display()
                     .to_string(),
                 root()
+                    .join("apple/swift/DialogPresentation.swift")
+                    .display()
+                    .to_string(),
+                root()
                     .join("apple/swift/AlertUpdate.swift")
                     .display()
                     .to_string(),

@@ -534,6 +534,29 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         result.map(|_| true)
     }
 
+    /// Read the host's current counts into the mounted `exactFrames()` resources.
+    pub fn refresh_frame_counts(&mut self) -> Result<bool, super::ActionError> {
+        let Some(facts) = self.host_facts() else {
+            return Ok(false);
+        };
+        let rows: Vec<usize> = self
+            .plan
+            .resources
+            .iter()
+            .enumerate()
+            .filter(|(i, row)| {
+                self.plan.str(row.source) == exact_plan::FRAMES
+                    && crate::host_facts::project(&self.plan, row, facts).as_ref()
+                        != self.resource_value(*i)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        self.settle_intents(refresh_rows(&rows)).map(|_| true)
+    }
+
     /// Settle the locale, host resources and live time elements in one turn.
     pub fn update_host_facts(&mut self, next: HostFacts) -> Result<bool, super::ActionError> {
         let Some(state) = self.state.as_mut() else {

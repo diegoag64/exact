@@ -201,6 +201,33 @@ export function declaredSplitTests({ test, afterAll }) {
     assert.deepEqual(active, [true, '/', false]);
   }, engines);
 
+  for (const width of [900, 550]) {
+    regressionTest('split-covered', width, `keeps the split below a sheet at ${width}px`, async (page, url, errors) => {
+      await page.goto(url.href);
+      const panel = page.locator('#panel-one');
+      const list = panel.locator('[data-exact-visit]').first();
+      const empty = await panel.locator('[data-route-split-empty]').elementHandle();
+      const box = node => [node.offsetWidth, getComputedStyle(node).visibility];
+      for (const [action, depth] of [[null, 1], ['Open', 2], ['Other', 3], ['Back', 2], ['Back', 1]]) {
+        if (action) await page.getByRole('button', { name: action, exact: true }).evaluate(button => button.click());
+        await frames(page);
+        assert.equal(await panel.locator('[data-exact-visit]').count(), depth);
+        const covered = depth > 1;
+        if (width === 900) {
+          assert.deepEqual(await list.evaluate(box), [240, 'visible'], action);
+          assert.deepEqual(await empty.evaluate(box), [480, 'visible'], action);
+          assert.equal(await empty.evaluate(node => node.inert), covered);
+        } else {
+          assert.deepEqual(await list.evaluate(box), [440, 'visible'], action);
+          assert.equal(await empty.evaluate(node => node.offsetWidth), 0);
+        }
+        assert.equal(await list.evaluate(node => getComputedStyle(node).clipPath), 'none');
+        assert.equal(await list.evaluate(node => node.inert), covered);
+      }
+      assert.deepEqual(errors, []);
+    });
+  }
+
   regressionTest('split-covered', 700, 'measures splitCollapsed on the first frame after reset', async (page, url, errors) => {
     await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
       const visit = document.querySelector('#panel-one [data-exact-visit]');

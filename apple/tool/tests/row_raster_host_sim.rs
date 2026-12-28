@@ -43,6 +43,7 @@ typedef struct {
     bool inert;
     uint32_t side_table;
     uint32_t paint_table;
+    ExactSceneTextColour ink;
     ExactScenePaint paint;
     uint32_t pattern_table;
     ExactSceneBorderPattern pattern;
@@ -122,7 +123,12 @@ void test_scene_set_node(
 }
 
 void test_scene_set_side(uint32_t id, uint32_t table) {
-    if (id < MAX_NODES) g_scene.nodes[id].side_table = table;
+    if (id >= MAX_NODES) return;
+    g_scene.nodes[id].side_table = table;
+    if (id == 8) {
+        g_scene.nodes[id].ink.node = id;
+        g_scene.nodes[id].ink.light = g_scene.nodes[id].ink.dark = 0x010203ff;
+    }
 }
 
 // `table` is SceneTable.paint, which is nonzero.
@@ -307,6 +313,7 @@ const void *exact_snapshot_row(const void *s, uint32_t table, uint64_t key) {
     if (key >= MAX_NODES || !g_scene.nodes[key].present) return NULL;
     const FakeNode *node = &g_scene.nodes[key];
     if (!table) return NULL;
+    if (table == node->side_table && node->ink.node) return &node->ink;
     if (table == node->side_table) return &g_scene.dummy_side_row;
     if (table == node->pattern_table) return &node->pattern;
     if (table == node->paint_table) return &node->paint;
@@ -988,6 +995,8 @@ struct RowRasterHostSimTests {
 
     setNode(7, kind: .box, frame: rect, parent: 2)
     test_scene_set_paint(7, SceneTable.paint.rawValue, 0x0102_03ff, 0)
+    setNode(8, kind: .text, frame: rect, parent: 7, role: .text, text: "Contrast")
+    test_scene_set_side(8, SceneTable.textcolour.rawValue)
     for raised in [true, false] {
       let red = CGFloat(contrastPair(view, raised: raised).0 >> 24)
       let tile = host.captureRowIfEligible(
@@ -997,6 +1006,11 @@ struct RowRasterHostSimTests {
         return
       }
       check(fill?.r == red / 255, "a tile missed the contrast")
+      guard case .styledText(_, _, _, _, let ink)? = tile?.snapshot.items.last else {
+        check(false, "missing row text")
+        return
+      }
+      check(ink.r == red / 255, "row ink missed the contrast")
     }
 
     // 5. Dispose tears down RowRasterHost cleanly.

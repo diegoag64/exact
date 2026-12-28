@@ -13,6 +13,8 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.widget.PopupMenu
+import exact.android.power.WINDOW_REQUESTS
+import exact.android.power.secureNewWindow
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
@@ -179,5 +181,6 @@ internal fun SceneState.showMenu(
     menu.dismiss = popup::dismiss
     popup.setOnDismissListener { closed(menu, canvas, anchor) }
     popup.show()
+    if (WINDOW_REQUESTS) themed.secureNewWindow()
     return true
 }

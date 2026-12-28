@@ -21,7 +21,8 @@ function routeSheet(visit,row){
   attrs.role='dialog';
   attrs['aria-modal']='true';
   attrs['aria-label']??=visit[1];
-  if(width)attrs['data-sheet-width']=width;
+  /*placement{*/if(spec[2])attrs['data-sheet-placement']=spec[2];
+  /*}else{*//*}placement*/  if(width)attrs['data-sheet-width']=width;
   /*resize{*/if(stops.length>1){
     if(row.text!==undefined){
       row.children=[{tag:'span',key:'text',attrs:{},text:row.text}];
@@ -64,7 +65,7 @@ function routeSheetMount(node,{sheet:stops,attrs}){
         [...owner.querySelectorAll('[id]')].find(n=>matches(n)&&!n.closest('[data-route-pane],[data-route-top]'));
       if(control){control.click();return}
     }
-    turn(()=>{nav=routeMove('back',nav);});
+    /*page-fade{*/routeSlide(()=>/*}else{*//*}page-fade*/turn(()=>{nav=routeMove('back',nav);})/*page-fade{*/)/*}else{*//*}page-fade*/;
   };
   node.addEventListener('cancel',e=>{
     if(e.defaultPrevented)return;

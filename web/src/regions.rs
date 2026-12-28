@@ -31,8 +31,8 @@ pub(crate) use eligibility::REPEATED_MANIFEST;
 use eligibility::*;
 pub(crate) use eligibility::{
     admit_stack_entry, can_defer, changes_router, data_blockers, data_eligible, eligible,
-    guarded_frames, guarded_page, opening_guards, own_selection, reads_entry_fragment, share_url,
-    stack_views,
+    guarded_frames, guarded_page, guards_need_data_split, opening_guards, own_selection,
+    reads_entry_fragment, share_url, stack_views,
 };
 use loader::*;
 use name_guards::*;
@@ -523,7 +523,7 @@ fn inline(value: &Value) -> String {
 pub(crate) fn fixed_reads(plan: &Plan, runner: &DevStyleSnapshot) -> Result<String, String> {
     let ops = active::reached(plan);
     // A component can key a sheet by visit without reading the stack itself.
-    let sheet = crate::routes::split::has_form_width(plan)
+    let sheet = crate::routes::split::has_sheet_preferences(plan)
         && !crate::routes::split::top_only(plan)
         && plan.view_nodes().any(|(site, node)| {
             emitted_node(plan, &node) && crate::routes::split::owns_modal_presentation(plan, site)

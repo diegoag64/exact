@@ -4,7 +4,7 @@
 #[allow(dead_code)]
 mod support;
 use exact_gpu_device::*;
-use exact_gpu_metal::MetalDevice;
+use exact_gpu_metal::{CountedDrawPath, MetalDevice};
 use support::{bake, parity_with_caps, replay};
 
 struct FrameBuilder {
@@ -127,7 +127,6 @@ fn count_color(pixels: &[u8], color: [u8; 4]) -> usize {
         .count()
 }
 
-#[cfg(debug_assertions)]
 fn readback_bytes(replies: &[Reply], id: ReadbackId) -> Vec<u8> {
     replies
         .iter()
@@ -928,7 +927,7 @@ fn indexed_indirect_multiple_draws_switching_index_slices_in_one_pass() {
     let Some(caps) = indirect_caps() else {
         return;
     };
-    // One pass, two SetIndexBuffer slices + three DrawIndexedIndirect draws:
+    // Two index slices, with the middle argument repeated across batches.
     //   draw 0: slice [0..6) (3 u16 indices, green), args (3, 1, 0, 0, 0) -> draws green
     //   draw 1: slice [0..6) (3 u16 indices), args (3, 1, 3, 0, 0) -> OOB, dropped (no red)
     //   draw 2: slice [6..12) (3 u16 indices at offset 6, red), args (3, 1, 0, 0, 0) -> draws red!
@@ -973,6 +972,21 @@ fn indexed_indirect_multiple_draws_switching_index_slices_in_one_pass() {
             Command::DrawIndexedIndirect(ind_buf, 40),
         ],
     );
+    // Cross the inline parameter limit without growing the source buffer.
+    frame.commands.splice(
+        draw_pos + 2..draw_pos + 2,
+        std::iter::repeat_n(Command::DrawIndexedIndirect(ind_buf, 20), 257),
+    );
+    {
+        let rec = bake(std::slice::from_ref(&frame));
+        let mut device = MetalDevice::new(caps).unwrap();
+        device.register_shaders(rec.metal_variants).unwrap();
+        device.measure_gpu_elapsed(true);
+        replay(&mut device, &rec.frames);
+        let stats = device.submission_metrics(SubmissionId(1)).unwrap();
+        assert_eq!(stats.indexed_indirect_draws, 260);
+        assert_eq!(stats.clamp_dispatches, 2);
+    }
     let pixels = &parity_with_caps(&[frame], caps)[0];
     assert!(count_color(pixels, [0, 255, 0, 255]) > 500, "draw 0 green");
     assert!(
@@ -994,4 +1008,205 @@ fn indexed_indirect_refused_without_capability() {
             if r.reason.contains("IndirectFirstInstance")),
         "expected IndirectFirstInstance refusal without capability, got {replies:?}"
     );
+}
+
+fn replay_counted(
+    device: &mut MetalDevice,
+    mut frame: Frame,
+    count: u32,
+    path: CountedDrawPath,
+) -> Vec<u8> {
+    let pipeline = frame
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            Command::SetPipeline(h) => Some(*h),
+            _ => None,
+        })
+        .unwrap();
+    let warm = count != u32::MAX;
+    if warm {
+        // Reuse the same pipeline and argument storage as the count shrinks.
+        let mut pass = false;
+        frame.commands.retain(|c| {
+            pass |= matches!(c, Command::BeginRenderPass(_));
+            pass || matches!(c, Command::WriteBuffer { .. })
+        });
+        #[cfg(debug_assertions)]
+        device.reset_counters();
+    } else {
+        assert_eq!(device.counted_draw_path(pipeline), None);
+    }
+    let pixels = readback_bytes(&replay(device, &[frame]), 1);
+    assert_eq!(device.counted_draw_path(pipeline), Some(path));
+    #[cfg(debug_assertions)]
+    if warm {
+        assert_eq!(
+            device.counters().allocations,
+            1,
+            "only the readback allocates"
+        );
+    }
+    pixels
+}
+
+#[test]
+fn counted_indexed_and_nonindexed_match_individual_draws() {
+    let caps = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+    if !MetalDevice::supported_capabilities()
+        .unwrap()
+        .contains(caps)
+    {
+        return;
+    }
+    for (format, indexed) in [
+        (IndexFormat::Uint16, true),
+        (IndexFormat::Uint32, true),
+        (IndexFormat::Uint32, false),
+    ] {
+        let rec = bake(&[valid_indirect_frame(format)]);
+        let mut device = MetalDevice::new(caps).unwrap();
+        device.register_shaders(rec.metal_variants.clone()).unwrap();
+        let expected = readback_bytes(&replay(&mut device, &rec.frames), 1);
+        assert!(count_color(&expected, [0, 255, 0, 255]) > 100);
+        let mut device = MetalDevice::new(caps).unwrap();
+        device.register_shaders(rec.metal_variants.clone()).unwrap();
+        for count in [u32::MAX, 0, 1, 2] {
+            let mut frame = rec.frames[0].clone();
+            let buf = Handle::new(3, 1);
+            let start = frame.bytes.len() as u32;
+            // The indexed and non-indexed lists select the same two triangles.
+            // The third indexed record lies beyond the bound slice.
+            let indexed_words = [0, count, 3, 1, 2, 2, 2, 3, 1, 2, 2, 3, 3, 1, u32::MAX, 2, 2];
+            let plain_words = [0, count, 3, 1, 2, 2, 3, 1, 2, 3];
+            let (words, draw): (&[u32], Command) = if indexed {
+                (
+                    &indexed_words,
+                    Command::MultiDrawIndexedIndirectCount(buf, 8, buf, 4, 3),
+                )
+            } else {
+                frame
+                    .commands
+                    .retain(|c| !matches!(c, Command::SetIndexBuffer(..)));
+                (
+                    &plain_words,
+                    Command::MultiDrawIndirectCount(buf, 8, buf, 4, 2),
+                )
+            };
+            for word in words {
+                frame.bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            let length = frame.bytes.len() as u32 - start;
+            for cmd in &mut frame.commands {
+                match cmd {
+                    Command::CreateBuffer(h, d) if *h == buf => d.size = u64::from(length),
+                    Command::WriteBuffer { buffer, bytes, .. } if *buffer == buf => {
+                        *bytes = ByteRange {
+                            offset: start,
+                            length,
+                        }
+                    }
+                    Command::DrawIndexedIndirect(..) => *cmd = draw.clone(),
+                    _ => {}
+                }
+            }
+            let pixels = replay_counted(&mut device, frame, count, CountedDrawPath::CommandBuffer);
+            let green = count_color(&pixels, [0, 255, 0, 255]);
+            match count {
+                0 => assert_eq!(green, 0),
+                1 => assert!(green > 0 && green < count_color(&expected, [0, 255, 0, 255])),
+                _ => assert!(
+                    pixels == expected,
+                    "{format:?} indexed={indexed} count {count}: {green} green pixels"
+                ),
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../../wgpu/tests/fixtures/arrays.rs"]
+mod arrays;
+
+#[test]
+fn counted_draws_sample_direct_texture_and_sampler() {
+    let caps = Capabilities::INDIRECT_FIRST_INSTANCE | Capabilities::MULTI_DRAW_INDIRECT_COUNT;
+    if !MetalDevice::supported_capabilities()
+        .unwrap()
+        .contains(caps)
+    {
+        return;
+    }
+    let rec = bake(&[arrays::frame(2, 1, arrays::SHADER)]);
+    for indexed in [false, true] {
+        let mut device = MetalDevice::new(caps).unwrap();
+        device.register_shaders(rec.metal_variants.clone()).unwrap();
+        for count in [u32::MAX, 0, 1, 2] {
+            let mut frame = rec.frames[0].clone();
+            let buf = arrays::h(0);
+            let offset = frame.bytes.len() as u32;
+            // Only the second record can draw. The first exceeds the index
+            // slice or has zero vertices. Indices follow both records.
+            let words = if indexed {
+                [count, 3, 1, 3, 0, 0, 3, 1, 0, 0, 0, 0, 1, 2]
+            } else {
+                [count, 0, 1, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0, 0]
+            };
+            for word in words {
+                frame.bytes.extend(word.to_le_bytes());
+            }
+            frame.commands.splice(
+                0..0,
+                [
+                    Command::CreateBuffer(
+                        buf,
+                        BufferDesc {
+                            size: 56,
+                            usage: BufferUsage::COPY_DST
+                                | BufferUsage::INDIRECT
+                                | BufferUsage::INDEX,
+                        },
+                    ),
+                    Command::WriteBuffer {
+                        buffer: buf,
+                        offset: 0,
+                        bytes: ByteRange { offset, length: 56 },
+                    },
+                ],
+            );
+            let pos = frame
+                .commands
+                .iter()
+                .position(|c| matches!(c, Command::Draw(..)))
+                .unwrap();
+            // The first list masks the only record that can draw. The second
+            // must read its own nonzero offset in the same scratch buffer.
+            if indexed {
+                frame.commands.splice(
+                    pos..=pos,
+                    [
+                        Command::SetIndexBuffer(buf, IndexFormat::Uint32, 44, 12),
+                        Command::MultiDrawIndexedIndirectCount(buf, 4, buf, 0, 1),
+                        Command::MultiDrawIndexedIndirectCount(buf, 4, buf, 0, 2),
+                    ],
+                );
+            } else {
+                frame.commands.splice(
+                    pos..=pos,
+                    [
+                        Command::MultiDrawIndirectCount(buf, 4, buf, 0, 1),
+                        Command::MultiDrawIndirectCount(buf, 4, buf, 0, 2),
+                    ],
+                );
+            }
+            let pixels =
+                replay_counted(&mut device, frame, count, CountedDrawPath::MaskedArguments);
+            let expected = if count < 2 { [0; 4] } else { [0, 255, 0, 255] };
+            assert_eq!(
+                pixels,
+                expected.repeat(16),
+                "indexed={indexed} count={count}"
+            );
+        }
+    }
 }

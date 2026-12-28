@@ -321,8 +321,9 @@ internal class ZoomTouch(
         val offset = if (across) node.scrollX else node.scrollY
         val limit = if (across) node.maxScrollX else node.maxScrollY
         val room = if ((if (across) dx else dy) < 0f) limit - offset else offset
-        val outer = hit.scrollables.any { id ->
-            id != node.id && scene.nodes[id]?.let { if (across) it.canScrollX else it.canScrollY } == true
+        val way = panWay(dx, dy)
+        val outer = hit.scrollables.indices.any { index ->
+            hit.scrollerAt(index, scene, way)?.let { it.id != node.id && if (across) it.canScrollX else it.canScrollY } == true
         }
         if (room > 0.5f || !outer) return true
         hit.pass(node.id)

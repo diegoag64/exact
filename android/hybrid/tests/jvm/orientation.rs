@@ -18,6 +18,7 @@ fn orientation_requests_reach_the_window() {
     fs::create_dir(&stage.0).unwrap();
     let mut sources = vec![
         host.join("ScreenActivityStub.kt"),
+        host.join("WindowRequestsStub.kt"),
         host.join("orientation/OrientationActivity.kt"),
         root.join("tests/jvm/url/Native.kt"),
     ];

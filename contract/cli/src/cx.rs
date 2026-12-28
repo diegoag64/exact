@@ -21,6 +21,7 @@ use std::{fs, io};
 pub(crate) struct CompileCx<'a> {
     pub(crate) contract_overlays: BTreeMap<PathBuf, Arc<str>>,
     pub(crate) design_overlay: Option<(PathBuf, Arc<str>)>,
+    pub(crate) preview: Option<String>,
     /// The app whose design an entry that is not `app.contract` takes.
     pub(crate) design_app: Option<PathBuf>,
     pub(crate) policy: Option<ActivePolicy>,

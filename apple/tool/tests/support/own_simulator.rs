@@ -47,9 +47,16 @@ pub fn create(xcrun: &Path, model: &str) -> Option<SimulatorLease> {
     let list: serde_json::Value =
         serde_json::from_str(&simctl(&["list", "runtimes", "-j"])).unwrap();
     let id = |row: &serde_json::Value| row["identifier"].as_str().unwrap().to_owned();
+    let matches = |row: &serde_json::Value| {
+        if model == "iPad" {
+            row["name"].as_str().unwrap().starts_with("iPad")
+        } else {
+            row["name"] == model
+        }
+    };
     let supports = |row: &serde_json::Value| {
         let mut models = row["supportedDeviceTypes"].as_array().unwrap().iter();
-        models.any(|row| row["name"] == model)
+        models.any(matches)
     };
     // The folding model has runtimes of its own. One can share its version with the general
     // runtime, and then has the longer identifier.
@@ -57,6 +64,7 @@ pub fn create(xcrun: &Path, model: &str) -> Option<SimulatorLease> {
         .as_array()?
         .iter()
         .filter(|row| row["isAvailable"] == true && id(row).contains(".SimRuntime.iOS-"))
+        .filter(|row| model != "iPad" || supports(row))
         .max_by_key(|row| {
             let version = row["version"].as_str().unwrap().split('.');
             let version: Vec<u32> = version.map(|part| part.parse().unwrap()).collect();
@@ -66,7 +74,7 @@ pub fn create(xcrun: &Path, model: &str) -> Option<SimulatorLease> {
     let phone = |row: &&serde_json::Value| row["name"].as_str().unwrap().starts_with("iPhone");
     let device = models
         .iter()
-        .find(|row| row["name"] == model)
+        .find(|row| matches(row))
         .or_else(|| models.iter().find(phone))
         .expect("the iOS runtime supports an iPhone");
     let name = format!("exact3-own-{}", std::process::id());

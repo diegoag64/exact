@@ -402,3 +402,83 @@ final class Observe: XCTestCase {{
     );
     ui::run_xctest(&device, "testSubmenu", &test)
 }
+
+#[test]
+#[ignore = "drives the native menu on the iOS simulator"]
+fn filters_stay_open_across_accepted_changes() -> exact_apple_tool::Result<()> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = dir.path().join("app.contract");
+    fs::write(
+        &path,
+        r#"component App:
+  state unseen = false
+  state learning = false
+  action toggleUnseen:
+    unseen = !unseen
+  action toggleLearning:
+    learning = !learning
+  action reset:
+    unseen = false
+    learning = false
+  view:
+    column width="100%" height="100%" padding=32:
+      for id in ["one"] key=id:
+        column:
+          button "Filters" popovertarget=`filters-${id}`
+          column id=`filters-${id}` popover="auto" role="menu":
+            if !learning:
+              button "Unseen" role="menuitemcheckbox" aria-checked=unseen press=toggleUnseen
+            button "Learning" role="menuitemcheckbox" aria-checked=learning press=toggleLearning
+            button "Reset" press=reset popovertarget=`filters-${id}` popovertargetaction="hide"
+      text (unseen ? "On" : "Off")
+      text (learning ? "Studying" : "All")
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let app = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "menu-filters",
+        &path,
+    )?;
+    let device =
+        Simulator::named_for_automation(&format!("k-menu-choices-{}", std::process::id()))?;
+    device.install(&app)?;
+    let test = format!(
+        r#"import XCTest
+final class Observe: XCTestCase {{
+  @MainActor func testFilters() {{
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "{}")
+    app.launch()
+    let filters = app.buttons["Filters"]
+    XCTAssertTrue(filters.waitForExistence(timeout: 10))
+    filters.tap()
+    let unseen = app.buttons["Unseen"]
+    XCTAssertTrue(unseen.waitForExistence(timeout: 10))
+    for state in ["On", "Off", "On"] {{
+      unseen.tap()
+      XCTAssertTrue(app.staticTexts[state].waitForExistence(timeout: 10), app.debugDescription)
+    }}
+    let learning = app.buttons["Learning"]
+    learning.tap()
+    XCTAssertTrue(unseen.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(learning.isHittable)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+    XCTAssertTrue(learning.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Studying"].exists && app.staticTexts["On"].exists)
+    filters.tap()
+    let reset = app.buttons["Reset"]
+    XCTAssertTrue(reset.waitForExistence(timeout: 10))
+    reset.tap()
+    XCTAssertTrue(reset.waitForNonExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Off"].exists && app.staticTexts["All"].exists)
+  }}
+}}"#,
+        app.identifier
+    );
+    ui::run_xctest(&device, "testFilters", &test)
+}

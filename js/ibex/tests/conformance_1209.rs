@@ -884,6 +884,50 @@ fn url_relative_to_an_xn_base_in_its_own_scheme_keeps_the_ascii_host() {
     });
 }
 
+#[test]
+fn an_xn_host_parses_after_any_number_of_slashes() {
+    let module = compile_module(
+        "slashes.js",
+        r#"
+        export function check() {
+            const out = [];
+            const read = (text, base) => {
+                const ok = URL.canParse(text, base);
+                try { out.push(new URL(text, base).href); } catch (e) { out.push(e.name); }
+                if (ok !== (out.at(-1) !== "TypeError")) out.push("canParse differs");
+            };
+            for (const slashes of ["", "/", "//", "///", "\\", "/\t/"]) {
+                for (const base of [undefined, "http://a.test/x/y", "https://a.test/x/y"]) {
+                    read(`https:${slashes}xn--b.com/c`, base);
+                }
+            }
+            read(" ht\ntps:/u:p@XN--:81/c?q=//z");
+            read("\\/xn--b.com/c:d", "file:///x");
+            for (const host of ["xn--b.com:99999", "xn--b.com:x", "xn--b^.com", "xn--b%.com"]) {
+                read(`https:/${host}/c`);
+            }
+            return out.join("|");
+        }
+        "#,
+    )
+    .unwrap();
+    each_native_realm(&module, |call| {
+        assert_eq!(
+            call("check").unwrap(),
+            Value::str(concat!(
+                "https://xn--b.com/c|https://xn--b.com/c|https://a.test/x/xn--b.com/c|",
+                "https://xn--b.com/c|https://xn--b.com/c|https://a.test/xn--b.com/c|",
+                "https://xn--b.com/c|https://xn--b.com/c|https://xn--b.com/c|",
+                "https://xn--b.com/c|https://xn--b.com/c|https://xn--b.com/c|",
+                "https://xn--b.com/c|https://xn--b.com/c|https://a.test/xn--b.com/c|",
+                "https://xn--b.com/c|https://xn--b.com/c|https://xn--b.com/c|",
+                "https://u:p@xn--:81/c?q=//z|file://xn--b.com/c:d|",
+                "TypeError|TypeError|TypeError|TypeError"
+            ))
+        );
+    });
+}
+
 fn fixed_links(body: &str, grants: StatelessGrants) -> String {
     use exact_plan::code_links::NO_STATELESS_PROFILE;
 

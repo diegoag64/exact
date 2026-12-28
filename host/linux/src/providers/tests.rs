@@ -276,17 +276,23 @@ pub(crate) fn clipboard_app(name: &str) -> (Plan, Vec<u8>, SessionGrants) {
     else {
         panic!()
     };
-    let (release, schemas) =
-        local::linux_providers(app.parent().unwrap(), &plan, b"reader", |id| {
-            (id == exact_pkg_clipboard::PACKAGE_ID).then(exact_pkg_clipboard::schema)
-        })
-        .unwrap();
+    let (bytes, grants) = clipboard_provider(app.parent().unwrap(), &plan);
+    (plan, bytes, grants)
+}
+
+/// The schema and the grants of the clipboard calls of the app in `root`.
+#[cfg(feature = "clipboard-read")]
+pub(crate) fn clipboard_provider(root: &Path, plan: &Plan) -> (Vec<u8>, SessionGrants) {
+    let (release, schemas) = local::linux_providers(root, plan, b"reader", |id| {
+        (id == exact_pkg_clipboard::PACKAGE_ID).then(exact_pkg_clipboard::schema)
+    })
+    .unwrap();
     let [schema] = &schemas[..] else { panic!() };
     let grants = SessionGrants {
         capabilities: release.linux_capabilities(&[schema]).unwrap(),
         ..Default::default()
     };
-    (plan, serde_json::to_vec(schema).unwrap(), grants)
+    (serde_json::to_vec(schema).unwrap(), grants)
 }
 
 #[test]

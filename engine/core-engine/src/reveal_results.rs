@@ -56,7 +56,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(&root) = self.view.sites.roots.first() else {
             return Verdict::Dropped;
         };
-        let now = self.prepare_input();
+        let now = self.prepare_input(None);
         let session = self.session.as_mut().expect("open session");
         let Some((action, result)) = session.finish_reveal(ticket, outcome, now) else {
             return Verdict::Dropped;

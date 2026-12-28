@@ -172,6 +172,11 @@ fn lower<
                 return Err(format!("declare the host fact fields observed by {name}"));
             }
             Samples::register(&mut host_samples, index, facts, project);
+            // A change to another fact does not bring the app new counts.
+            let frames = host_facts::LINKS_FRAMES && source == exact_plan::FRAMES;
+            if let (true, Some(samples)) = (frames, &mut host_samples) {
+                samples.rows.pop();
+            }
             SampleKind::HostFact
         } else if streamed {
             if each.is_some() || pages.is_some() {

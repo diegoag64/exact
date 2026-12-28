@@ -26,16 +26,16 @@ fn type_options_on_appkit() {
         text "Saved"
         button "Close" command="close" commandfor="test"
       row -exact-symbol-variant=(mode == "on" ? "fill" : "none"):
-        image "symbol:star" font-size=24 color="#ff0000" testId="star"
-        image "symbol:sf/folder.badge.plus" font-size=24 color="#ff0000" testId="badge"
-        image "symbol:sf/wifi" font-size=24 color="#ff0000" testId="wifi"
-        image "symbol:star" font-size=24 color="#ff0000" -exact-symbol-variant="none" testId="opted"
+        image "symbol:star" alt="Picture" font-size=24 color="#ff0000" testId="star"
+        image "symbol:sf/folder.badge.plus" alt="Picture" font-size=24 color="#ff0000" testId="badge"
+        image "symbol:sf/wifi" alt="Picture" font-size=24 color="#ff0000" testId="wifi"
+        image "symbol:star" alt="Picture" font-size=24 color="#ff0000" -exact-symbol-variant="none" testId="opted"
         button buttonStyle="bordered" testId="button":
           image "symbol:star"
           text "Keep"
       row:
-        image "symbol:star-fill" font-size=24 color="#ff0000" testId="star-fill"
-        image "symbol:sf/folder.fill.badge.plus" font-size=24 color="#ff0000" testId="badge-fill"
+        image "symbol:star-fill" alt="Picture" font-size=24 color="#ff0000" testId="star-fill"
+        image "symbol:sf/folder.fill.badge.plus" alt="Picture" font-size=24 color="#ff0000" testId="badge-fill"
       text "Wednesday" font-size=17 white-space="nowrap" testId="word"
       text "Wednesday" user-select="text" width=87.5 font-size=17 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="reader" -exact-allows-tightening=(mode == "on" ? "false" : "true")
       text user-select="text" width=88 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="tracked":

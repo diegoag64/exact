@@ -118,10 +118,12 @@ class Tier2Shaper(
         weight: Int,
         isRtl: Boolean,
         langTag: String,
+        spaced: Boolean,
     ): ByteArray {
         val safeStart = targetStart.coerceIn(0, context.length)
         val safeLen = targetLen.coerceIn(0, context.length - safeStart)
         val paint = makePaint(faceKey, sizePx * scale, weight, langTag)
+        paint.fontFeatureSettings = letterFeatures(tabularNums = false, spaced)
         val faces = ArrayList<String>()
         val faceIds = HashMap<String, Int>()
         fun internFace(key: String): Int {

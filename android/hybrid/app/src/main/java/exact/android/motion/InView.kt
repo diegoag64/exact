@@ -36,6 +36,9 @@ internal fun SceneState.origin(node: SceneNode): FloatArray {
     return floatArrayOf(x, y)
 }
 
+/** Whether the box hides what lies outside it. The root ends at the edges of the window. */
+internal inline val SceneNode.cutsContent get() = isScrollable || clipEnabled || parentId == 0 || isDialogRoot
+
 /** Whether the boxes that clip the element leave any of it in view. */
 internal fun SceneState.isInView(node: SceneNode, x: Float, y: Float): Boolean {
     var left = x
@@ -43,7 +46,7 @@ internal fun SceneState.isInView(node: SceneNode, x: Float, y: Float): Boolean {
     var right = x + node.shownWidth
     var bottom = y + node.shownHeight
     anyAbove(node) {
-        if (it !== node && (it.isScrollable || it.clipEnabled || it.parentId == 0 || it.isDialogRoot)) {
+        if (it !== node && it.cutsContent) {
             val (boxX, boxY) = origin(it)
             left = max(left, boxX)
             top = max(top, boxY)

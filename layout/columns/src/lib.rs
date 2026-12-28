@@ -250,7 +250,8 @@ fn include_baselines(group: &mut Baselines, child: &Fragment, style: &BoxStyle, 
 }
 
 fn alignment_divisor(style: &BoxStyle) -> i32 {
-    match style.align_content {
+    // Columns never move past the start edge, so `safe` and `unsafe` change nothing.
+    match style.align_content.split_safe().0.split_unsafe().0 {
         AlignContent::End | AlignContent::FlexEnd => 1,
         AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => 2,
         _ => 0,
@@ -325,7 +326,9 @@ impl Columns {
                     kind: QuestionKind::Intrinsic(IntrinsicInput {
                         ignore_preferred_inline_size: true,
                         ignore_inline_bounds: true,
-                        ..self.space.intrinsic_input(ctx.tree.epoch(ctx.node))
+                        ..self
+                            .space
+                            .intrinsic_input(ctx.tree.epoch(ctx.node), HeightKnown::First)
                     }),
                 }));
             };
@@ -1000,7 +1003,8 @@ impl SolverFrame for Columns {
                         node: ctx.node,
                         solver: Solver::Columns,
                         kind: QuestionKind::Intrinsic(
-                            self.space.intrinsic_input(ctx.tree.epoch(ctx.node)),
+                            self.space
+                                .intrinsic_input(ctx.tree.epoch(ctx.node), HeightKnown::First),
                         ),
                     })
                 }

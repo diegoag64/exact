@@ -10,11 +10,13 @@ use crate::{
 use exact_layout_unit::*;
 
 mod order;
+mod overflow;
 mod resolve;
 mod slots;
 mod state;
 mod tree;
 mod undo;
+pub use overflow::SAFE_ALIGNMENT;
 pub use resolve::*;
 use slots::{DependencyWalk, KeywordWalk};
 pub(crate) use undo::{
@@ -39,10 +41,10 @@ keywords! {
     Position { Static, Relative, Absolute, Fixed, Sticky };
     FlexDirection { Row, RowReverse, Column, ColumnReverse };
     FlexWrap { Nowrap, Wrap, WrapReverse, Balance, BalanceReverse };
-    JustifyContent { Normal, FlexStart, FlexEnd, Start, End, Center, SpaceBetween, SpaceAround, SpaceEvenly, Stretch };
-    AlignItems { Normal, Stretch, Start, End, FlexStart, FlexEnd, Center, Baseline, LastBaseline };
-    AlignSelf { Auto, Normal, Stretch, Start, End, FlexStart, FlexEnd, Center, Baseline, LastBaseline };
-    AlignContent { Normal, Stretch, Start, End, FlexStart, FlexEnd, Center, SpaceBetween, SpaceAround, SpaceEvenly, Baseline, LastBaseline };
+    JustifyContent { Normal, FlexStart, FlexEnd, Start, End, Center, SpaceBetween, SpaceAround, SpaceEvenly, Stretch, SafeCenter, SafeEnd, SafeFlexStart, SafeFlexEnd };
+    AlignItems { Normal, Stretch, Start, End, FlexStart, FlexEnd, Center, Baseline, LastBaseline, SafeCenter, SafeEnd, SafeFlexStart, SafeFlexEnd };
+    AlignSelf { Auto, Normal, Stretch, Start, End, FlexStart, FlexEnd, Center, Baseline, LastBaseline, SafeCenter, SafeEnd, SafeFlexStart, SafeFlexEnd };
+    AlignContent { Normal, Stretch, Start, End, FlexStart, FlexEnd, Center, SpaceBetween, SpaceAround, SpaceEvenly, Baseline, LastBaseline, SafeCenter, SafeEnd, SafeFlexStart, SafeFlexEnd, UnsafeCenter, UnsafeEnd, UnsafeFlexEnd };
     Overflow { Visible, Hidden, Clip, Scroll, Auto };
     FloatSide { None, Left, Right, InlineStart, InlineEnd };
     ClearSide { None, Left, Right, Both, InlineStart, InlineEnd };
@@ -1288,6 +1290,10 @@ impl BoxStyle {
             AlignSelf::Center => AlignItems::Center,
             AlignSelf::Baseline => AlignItems::Baseline,
             AlignSelf::LastBaseline => AlignItems::LastBaseline,
+            AlignSelf::SafeCenter => AlignItems::SafeCenter,
+            AlignSelf::SafeEnd => AlignItems::SafeEnd,
+            AlignSelf::SafeFlexStart => AlignItems::SafeFlexStart,
+            AlignSelf::SafeFlexEnd => AlignItems::SafeFlexEnd,
         }
     }
 
@@ -1307,6 +1313,28 @@ impl BoxStyle {
                 .all(|&i| !self.margin[i].is_auto());
         // Explicit stretch fills the flex line regardless of self-alignment.
         (alignment, stretches || self.size[cross].is_stretch())
+    }
+
+    /// Whether the box `parent` can give this one, an item in its flow, a height that a question for
+    /// this one's width does not name. A column does so unless it lays the item out at one width.
+    pub fn may_get_height_from(&self, parent: &BoxStyle) -> bool {
+        match parent.display {
+            Display::Flex | Display::InlineFlex if parent.flex_direction.is_column() => {
+                !self.flex_basis.is_auto()
+                    || self.flex_grow != 0.
+                    || !self.keeps_width_in_column(parent)
+            }
+            Display::Flex | Display::InlineFlex => self.cross_alignment(parent, 1).1,
+            display => display.child_solver() == Solver::Grid,
+        }
+    }
+
+    /// Whether the column `parent` lays the box out at one width, whatever height it gives it.
+    pub fn keeps_width_in_column(&self, parent: &BoxStyle) -> bool {
+        !self.uses_intrinsic_keyword(0)
+            && !self.has_intrinsic_bounds(0)
+            && (!self.size[0].is_auto()
+                || parent.flex_wrap == FlexWrap::Nowrap && self.cross_alignment(parent, 0).1)
     }
 }
 

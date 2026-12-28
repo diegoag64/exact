@@ -11,6 +11,10 @@ const LEADING_TITLES: bool = cfg!(any(not(exact_core_product), exact_leading_tit
 const TITLE_SEGMENTS: bool =
     cfg!(any(not(exact_core_product), exact_title_segments)) && !cfg!(exact_android_canvas);
 
+/// Only UIKit takes a page's choice among the stops of its route.
+const SHEET_STOPS: bool = cfg!(any(not(exact_core_product), exact_sheet_stops))
+    && !cfg!(any(exact_host_appkit, exact_android_canvas));
+
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct NavProps {
     pub(crate) facts: u32,
@@ -18,7 +22,7 @@ pub(crate) struct NavProps {
     pub(crate) bottom_toolbar: bool,
     search_control: bool,
     scopes_on_entry: bool,
-    button_role: u32,
+    bar_flags: u32,
     scrolls: bool,
     implicit_background: bool,
     disabled: bool,
@@ -128,7 +132,7 @@ impl crate::publication::Projection {
     ) -> Result<(), String> {
         let reader = core.reader();
         let backs = if let Some(nav) = with_bar::<SELECT, _>(self.nav.as_mut()) {
-            nav.publish(&reader, numbers, &mut self.tables.sides, pushed, plan)?
+            nav.publish(core, &reader, numbers, &mut self.tables.sides, pushed, plan)?
         } else {
             Vec::new()
         };
@@ -143,6 +147,8 @@ impl crate::publication::Projection {
                 sides.chrome.get_mut(&u64::from(route)).unwrap().0.back = back;
                 nav.watched_names.insert(name);
             }
+            #[cfg(any(not(exact_core_product), exact_back_display))]
+            nav.publish_back_titles(&reader, numbers, sides, pushed);
         }
         Ok(())
     }
@@ -180,7 +186,7 @@ impl Navigation {
             node_type,
             search_control,
             scopes_on_entry,
-            button_role,
+            bar_flags,
             facts,
         } = crate::bar::read(row, site, plan)?;
         let symbol = owned(StringProperty::ImageSource)?.and_then(|src| {
@@ -218,15 +224,15 @@ impl Navigation {
             None
         };
         let scrolls = matches!(node_type, NodeType::ScrollView | NodeType::List);
-        let implicit_background =
-            (route.is_some() || (scrolls && name.is_some())) && site.implicit_background(plan);
+        let implicit_background = (route.is_some() || (scrolls && name.is_some()))
+            && site.implicit_background(plan, route.is_some());
         Ok(NavUpdate {
             props: NavProps {
                 facts,
                 name,
                 search_control,
                 scopes_on_entry,
-                button_role,
+                bar_flags,
                 bottom_toolbar: cfg!(any(test, target_os = "ios")) && role.as_deref() == Some("toolbar")
                     && props_read.carried().is_some_and(|c| {
                         matches!(c.get(PropId::ToolbarPlacement as u16), Some(Value::Str(s)) if s.with_str(|word| word == "bottom"))
@@ -355,6 +361,7 @@ impl Navigation {
 
     pub(super) fn publish(
         &mut self,
+        core: &exact_core::CoreSession,
         reader: &ReaderProjection,
         numbers: &NodeNumbers,
         sides: &mut Sides,
@@ -538,7 +545,8 @@ impl Navigation {
                 if r.key
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
-                        entry.node == r.node && self.column_routes.contains(&entry.route)
+                        entry.node == r.node
+                            && (entry.modal_group != 0 || self.column_routes.contains(&entry.route))
                     })
                 {
                     let implicit = |id| {
@@ -552,7 +560,7 @@ impl Navigation {
                 } else {
                     0
                 };
-            let mut grabber = 0;
+            let (mut grabber, mut available) = (0, 0);
             let (selected, serial) = r
                 .key
                 .and_then(|key| {
@@ -570,16 +578,47 @@ impl Navigation {
                             .with_str(exact_core_plan::native_tables::grabber)
                             .unwrap_or_default();
                     }
+                    if SHEET_STOPS {
+                        if let Some(Value::Str(words)) = props.get(PropId::NavigationDetent as u16)
+                        {
+                            let page_owned = core
+                                .declaration(row.id)
+                                .and_then(|id| plan.nodes.get(id as usize))
+                                .is_some_and(|n| exact_core_plan::native_tables::owns_page_stops(plan, &n));
+                            if !page_owned {
+                                available = words.with_str(|words| plan.sheet_stop_set(route, words));
+                            }
+                        }
+                    }
+                    // UIKit places its sheets itself and compares the whole word.
+                    #[cfg(all(
+                        any(exact_full_size_sheets, not(exact_core_product)),
+                        not(any(exact_host_appkit, target_os = "ios"))
+                    ))]
+                    if matches!(props.get(PropId::NavigationFullSizeContent as u16), Some(Value::Str(s)) if *s == "true")
+                    {
+                        grabber |= 4;
+                    }
                     let Value::Str(request) = props.get(PropId::NavigationSelectedDetent as u16)?
                     else {
                         return None;
                     };
                     let index = request.with_str(|word| {
-                        if word.is_empty() {
-                            plan.sheet_stops(route).next().map(|_| 0)
-                        } else {
-                            plan.sheet_stop(route, word)
+                        if plan.sheet_stops(route).next().is_some() {
+                            return if word.is_empty() {
+                                Some(0)
+                            } else {
+                                plan.sheet_stop(route, word)
+                            };
                         }
+                        let Value::Str(stops) = props.get(PropId::NavigationDetent as u16)? else {
+                            return None;
+                        };
+                        stops.with_str(|stops| {
+                            stops
+                                .split_ascii_whitespace()
+                                .position(|stop| word.is_empty() || stop == word)
+                        })
                     })?;
                     let serial = match props.get(PropId::NavigationDetentRequest as u16) {
                         Some(Value::Int(n)) => u32::try_from(*n).unwrap_or_default(),
@@ -604,6 +643,12 @@ impl Navigation {
                     selected,
                     serial,
                     grabber,
+                    #[cfg(any(
+                        exact_sheet_stops,
+                        not(exact_core_product),
+                        not(any(target_os = "ios", target_os = "android"))
+                    ))]
+                    available,
                 ),
                 title,
             );

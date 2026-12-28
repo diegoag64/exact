@@ -17,12 +17,32 @@ pub fn rows(
     standalone: bool,
     account: bool,
     development: bool,
-) -> Result<String, String> {
+) -> Result<String, contract::StreamRefusal> {
     if account && manifest.json["auth"].is_object() && !manifest.draws_in_rust() {
-        manifest.stream_rows(plan, development)
+        manifest.stream_rows_located(plan, development)
     } else {
-        manifest.native_streams(plan, standalone, development)
+        manifest.native_streams_located(plan, standalone, development)
     }
+}
+
+pub(crate) fn ios_refusal(
+    manifest: &contract::Manifest,
+    plan: &exact_plan::Plan,
+    standalone: bool,
+    account: bool,
+    release: bool,
+) -> Option<crate::admit::IosAdmissionRefusal> {
+    let error = rows(manifest, plan, standalone, account, !release).err()?;
+    let site = error
+        .resource
+        .filter(|_| release)
+        .map(exact_core_plan::AdmissionSite::Resource);
+    Some(crate::admit::IosAdmissionRefusal {
+        key: Some("event_streams".into()),
+        message: error.message,
+        site,
+        ..Default::default()
+    })
 }
 
 /// Both the transport flags and the rows compiled into the engine come from this text.

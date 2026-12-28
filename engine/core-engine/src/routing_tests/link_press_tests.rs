@@ -38,6 +38,7 @@ fn pressing_an_internal_link_uses_the_nearest_navigate_handler_or_the_router() {
             url: "/item/1".into(),
             target_id: target_id.map(str::to_owned),
             reuse,
+            placement: Default::default(),
             issued_epoch: 0,
         })
     };

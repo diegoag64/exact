@@ -15,7 +15,9 @@ import java.util.UUID
 import kotlin.coroutines.suspendCoroutine
 
 /** Owns the movies of a session. A recording starts on the main thread, and the camera thread does the rest. */
-internal class VideoProvider : AutoCloseable {
+internal class VideoProvider(
+    private val borrow: (suspend (ExactModuleContext, () -> Unit) -> PreviewLease?)? = null,
+) : AutoCloseable {
     companion object {
         const val NOT_RECORDING = "NotRecording: start a video recording first"
         const val MAX_DURATION_MS = 10 * 60 * 1000L
@@ -58,7 +60,8 @@ internal class VideoProvider : AutoCloseable {
             folder.mkdirs()
             // The screen that asked can go while the camera opens, and nobody would stop the recording.
             context.onStop { thread.post(take::abandon) }
-            take.open()
+            val lease = borrow?.invoke(context) { thread.post { take.end() } }
+            take.open(lease)
         } catch (error: Throwable) {
             onThread { take.end() }
             throw error

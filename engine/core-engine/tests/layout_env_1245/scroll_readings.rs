@@ -241,3 +241,60 @@ component App
         assert!((height - (52. / zoom) as f32).abs() <= 1. / 64.);
     }
 }
+
+#[test]
+fn resting_touch_changes_phase_without_movement() {
+    use exact_core_plan::AdmissionHost::{AndroidCanvas, AppKit, Gtk};
+    use exact_engine_api::ScrollMeasurement;
+    let plan = compile(
+        r#"
+type Port = { phase: string }
+type Card = { scroll: Port? }
+component App:
+  resource card = exactGeometry("card") as shape Card
+  view:
+    scroll id="card" height=160:
+      text (card.scroll?.phase ?? "absent") testId="phase"
+"#,
+    );
+    let mut inputs = host(sample_at(402., 874.).viewport());
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut links = exact_core_link::dynamic_images(inputs.column);
+    for target in [AndroidCanvas, AppKit, Gtk] {
+        let report = links.admit_on(target, &plan, |_, _| {}).unwrap();
+        assert!(report
+            .missing
+            .contains_key("resource.exactGeometry.scroll.phase"));
+    }
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut engine = CoreEngine::selected(&plan, 1, inputs, links).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let (id, fields) = engine.next_scroll_geometry(&mut 0).unwrap();
+    assert_eq!(fields, 128);
+    for (phase, text) in [
+        (0, "idle"),
+        (1, "tracking"),
+        (0, "idle"),
+        (2, "interacting"),
+        (3, "decelerating"),
+        (4, "animating"),
+        (0, "idle"),
+    ] {
+        let sample = ScrollMeasurement {
+            phase,
+            ..Default::default()
+        };
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, id, Some(sample)),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "phase"), text);
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, id, Some(sample)),
+            Verdict::Idle
+        );
+    }
+}

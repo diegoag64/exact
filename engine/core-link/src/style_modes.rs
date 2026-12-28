@@ -99,7 +99,10 @@ pub(super) fn vary(
 
 /// What a generated arm checks before it answers with colours that modes or a dial change.
 pub(crate) fn guard(plan: &Plan, binding: &BindingsRow, value: &Value) -> String {
-    let (_, read) = theme::recorded(|| set(plan, binding, value, Roles::Scene));
+    // A scene that carries pairs reads the accent where another keeps the role.
+    let (_, read) = theme::recorded(|| {
+        [Roles::Scene, Roles::pairs(false)].map(|roles| set(plan, binding, value, roles))
+    });
     let mut guard = String::new();
     for name in read {
         let Some(row) = modes::token(plan, &name) else {

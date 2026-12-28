@@ -1,5 +1,11 @@
 import UIKit
 
+struct Revision {
+  let raw: Bool
+}
+
+func exact_revision_still(_ raw: Bool) -> Bool { raw }
+
 extension SessionView {
   func checkTransitions(_ snapshot: Snapshot, _ check: (Bool, String) -> Void) {
     checkVoice(snapshot, check)
@@ -139,5 +145,22 @@ extension SessionView {
     sample(-0.001, 0.5, "frame before delayed step")
     sample(0.051, 0.5, "during step delay")
     sample(0.051, 1, "after delayed step")
+    row.opacity_timing.delay = 0
+    update(0.5, 0.2, 0)
+    sample(0.1, 0.75, "pick")
+    sample(0.11, 0.5, "pick complete")
+    update(1, 0.2, 0)
+    sample(0.05, 0.625, "reset after pick")
+    func restore(_ value: Float) {
+      let end = beginMotionUpdate(self, Revision(raw: true))
+      defer { end() }
+      update(value, 0.2, 0)
+    }
+    restore(1)
+    sample(0.05, 0.75, "unchanged target keeps its clock")
+    restore(0.5)
+    sample(0, 0.5, "restore interrupts reset")
+    update(1, 0.2, 0)
+    sample(0.1, 0.75, "reset after restore")
   }
 }

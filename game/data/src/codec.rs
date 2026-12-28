@@ -69,13 +69,42 @@ pub struct Writer {
     bytes: Vec<u8>,
 }
 
+/// Declares each fixed-width value's canonical bytes, and the writer's form of each.
 macro_rules! put {
-    ($($name:ident: $ty:ty),*) => {$(
-        #[inline]
-        pub fn $name(&mut self, v: $ty) {
-            self.bytes.extend_from_slice(&v.to_le_bytes());
+    ($($name:ident: $ty:ty = $bytes:expr;)*) => {
+        $(
+            #[inline(always)]
+            pub(crate) fn $name(v: $ty) -> [u8; std::mem::size_of::<$ty>()] {
+                $bytes(v)
+            }
+        )*
+        impl Writer {
+            $(
+                #[inline]
+                pub fn $name(&mut self, v: $ty) {
+                    self.bytes.extend_from_slice(&$name(v));
+                }
+            )*
         }
-    )*};
+    };
+}
+
+put! {
+    u8: u8 = u8::to_le_bytes;
+    u16: u16 = u16::to_le_bytes;
+    u32: u32 = u32::to_le_bytes;
+    u64: u64 = u64::to_le_bytes;
+    i8: i8 = i8::to_le_bytes;
+    i16: i16 = i16::to_le_bytes;
+    i32: i32 = i32::to_le_bytes;
+    i64: i64 = i64::to_le_bytes;
+    bool: bool = |v| [v as u8];
+    // A float by bit pattern. Every NaN is written as one quiet NaN, so two values
+    // that compare unequal only by payload hash alike; negative zero is kept.
+    f32: f32 = |v: f32| (if v.is_nan() { 0x7fc0_0000 } else { v.to_bits() }).to_le_bytes();
+    f64: f64 = |v: f64| {
+        (if v.is_nan() { 0x7ff8_0000_0000_0000 } else { v.to_bits() }).to_le_bytes()
+    };
 }
 
 impl Writer {
@@ -83,27 +112,12 @@ impl Writer {
         Self::default()
     }
 
-    put!(u8: u8, u16: u16, u32: u32, u64: u64, i8: i8, i16: i16, i32: i32, i64: i64);
-
+    /// Exactly `n` bytes to write over, whatever was written before.
+    #[doc(hidden)]
     #[inline]
-    pub fn bool(&mut self, v: bool) {
-        self.bytes.push(v as u8);
-    }
-
-    /// A float by bit pattern. Every NaN is written as one quiet NaN, so two values
-    /// that compare unequal only by payload hash alike; negative zero is kept.
-    #[inline]
-    pub fn f32(&mut self, v: f32) {
-        self.u32(if v.is_nan() { 0x7fc0_0000 } else { v.to_bits() });
-    }
-
-    #[inline]
-    pub fn f64(&mut self, v: f64) {
-        self.u64(if v.is_nan() {
-            0x7ff8_0000_0000_0000
-        } else {
-            v.to_bits()
-        });
+    pub fn over(&mut self, n: usize) -> &mut [u8] {
+        self.bytes.resize(n, 0);
+        &mut self.bytes
     }
 
     /// A length. Panics past `u32::MAX`, which no value of this engine reaches.
@@ -499,6 +513,33 @@ impl Hasher {
             u64::from_le_bytes(*b"exact.ga"),
             u64::from_le_bytes(*b"me.hash1"),
         )
+    }
+}
+
+impl Hasher {
+    /// The wrapping sum of the hashes of `words.len()` messages. Message `i` is
+    /// `words[i]`, then the `i`th of the equal parts `bytes` divides into: what a
+    /// hasher of its own given [`Sip::u64`] and [`Sip::raw`] finishes with.
+    pub fn sum(words: &[u64], bytes: &[u8]) -> u64 {
+        let size = bytes.len() / words.len().max(1);
+        debug_assert_eq!(size * words.len(), bytes.len(), "the parts are equal");
+        let hash = |(i, word): (usize, &u64)| {
+            let mut hash = Hasher::new();
+            hash.u64(*word);
+            hash.raw(&bytes[i * size..][..size]);
+            hash.finish()
+        };
+        words
+            .iter()
+            .enumerate()
+            .map(hash)
+            .fold(0, u64::wrapping_add)
+    }
+
+    /// The four words of the state, for a form of this hash in vector registers.
+    #[doc(hidden)]
+    pub const fn state(&self) -> [u64; 4] {
+        self.v
     }
 }
 

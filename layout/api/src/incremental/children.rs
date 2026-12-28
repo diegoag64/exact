@@ -586,9 +586,6 @@ impl crate::job::JobState {
             }
         }
         self.bookmarks.remove(&self.arena, &node);
-        if frame.joins.is_none() {
-            self.txn.isolated.remove(&node);
-        }
     }
 }
 /// How many places of a parent's layout are searched for a child, back from its index in
@@ -660,12 +657,25 @@ impl LayoutJob {
     /// Whether the boxes from `above` up whose widths were read without a record of the boxes
     /// inside are as wide as before the turn's edit, for all that asked them. The edit then ends
     /// at a box below them that gives its own answers again, as at any other: its record names
-    /// each question it was asked but those. A turn asks once.
+    /// each question it was asked but those. A turn asks each box once: past one that is not as
+    /// wide, it asks those further up, which may not have read that.
     fn stay_as_wide(&mut self, node: NodeKey, above: NodeKey) -> bool {
+        if let AsWide::From(at) = self.state.txn.as_wide {
+            let mut around = core::iter::successors(Some(at), |&at| self.tree.parent(at));
+            if around.any(|at| at == node) {
+                self.state.txn.as_wide = AsWide::Ask;
+            }
+        }
         if self.state.txn.as_wide == AsWide::Ask {
-            let stay =
-                self.stays_as_wide_below(node, above) || self.asks_as_wide(above) == Some(true);
-            self.state.txn.as_wide = if stay { AsWide::Yes } else { AsWide::No };
+            let mut asked = above;
+            let stay = self.stays_as_wide_below(node, above)
+                || self.asks_as_wide(&mut asked) == Some(true);
+            let next = self.state.caches.observation(&asked);
+            self.state.txn.as_wide = match next.and_then(ObservedNode::parent) {
+                _ if stay => AsWide::Yes,
+                Some(next) => AsWide::From(next),
+                None => AsWide::No,
+            };
         }
         self.state.txn.as_wide == AsWide::Yes
     }
@@ -715,7 +725,7 @@ impl LayoutJob {
             };
             let input = IntrinsicInput {
                 env,
-                ..Default::default()
+                ..IntrinsicInput::new(HeightKnown::First)
             };
             let solver = self.tree.style(at).display.child_solver();
             if self.widths_alone(at, solver, input, true) == Some(was) {
@@ -725,7 +735,7 @@ impl LayoutJob {
         #[cfg(debug_assertions)]
         {
             let before = (self.state.widths_asked_alone, self.state.txn.spent_alone);
-            assert_ne!(self.asks_as_wide(above), Some(false));
+            assert_ne!(self.asks_as_wide(&mut { above }), Some(false));
             (self.state.widths_asked_alone, self.state.txn.spent_alone) = before;
         }
         while let Some(at) = next {
@@ -751,8 +761,11 @@ impl LayoutJob {
             && info.hints.intrinsic_depends_on_block == 0
     }
 
-    fn asks_as_wide(&mut self, mut above: NodeKey) -> Option<bool> {
+    /// Whether the boxes from `asked` up are as wide as they answered before the edit, as far as
+    /// the widths of one count above it. Without an answer, or with another, `asked` is that box.
+    fn asks_as_wide(&mut self, asked: &mut NodeKey) -> Option<bool> {
         loop {
+            let mut above = *asked;
             let Some(obs) = self.state.caches.observation(&above) else {
                 return None;
             };
@@ -813,6 +826,7 @@ impl LayoutJob {
                 above = next;
                 let obs = self.state.caches.observation(&above);
                 if obs.is_some_and(ObservedNode::unrecorded_widths) {
+                    *asked = above;
                     break;
                 }
             }
@@ -986,6 +1000,11 @@ impl LayoutJob {
         if isolating && (several || above_several) && !self.placed(node, obs, parent, above) {
             return Err(false);
         }
+        #[cfg(debug_assertions)]
+        assert!(
+            !isolating || !self.state.places_another(node, obs, above),
+            "{parent:?} has not placed {node:?} as its record says"
+        );
         Ok((parent, above, above_several))
     }
 

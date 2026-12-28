@@ -364,8 +364,14 @@ pub(crate) fn staged_hello_command(
     let cached = link_input(&cache, "hello-plan", &bytes, 0o444)?;
     let plan = exact_plan::Plan::decode(&bytes)
         .map_err(|e| format!("decode the staged Android plan: {e}"))?;
-    let fixed_text = !delivery && crate::plan::is_fixed_text(&plan);
-    let mut command = hello_link_command(cargo, workspace, &cache, clang, &cached, fixed_text)?;
+    // Delivery can replace the plan. Its generated text driver still admits only
+    // one literal label, but the decoder must check every table in an update.
+    let selection: &[&str] = match (crate::plan::is_fixed_text(&plan), delivery) {
+        (false, _) => &[],
+        (true, false) => &FIXED_TEXT,
+        (true, true) => &TEXT_ADMISSION,
+    };
+    let mut command = hello_link_command(cargo, workspace, &cache, clang, &cached, selection)?;
     // Hello uses paged code and generates its registry inside the Cargo build.
     let mut code = exact_core_link::archive_code(&plan);
     code.paged = true;
@@ -467,7 +473,8 @@ pub(crate) fn export_hello(
         .map_err(|error| error.to_string())
 }
 
-/// Settings of the session that reads one fixed text and nothing else.
+/// A replacement plan must fit the same text driver.
+pub(crate) const TEXT_ADMISSION: [&str; 1] = ["--cfg=exact_text_root_admission"];
 pub(crate) const FIXED_TEXT: [&str; 2] = ["--cfg=exact_core_product", "--cfg=exact_text_root"];
 
 pub(crate) fn hello_link_command(
@@ -476,7 +483,7 @@ pub(crate) fn hello_link_command(
     cache: &Path,
     clang: &Path,
     plan: &Path,
-    fixed_text: bool,
+    selection: &[&str],
 ) -> Result<Command> {
     #[derive(serde::Deserialize)]
     struct Release {
@@ -528,9 +535,7 @@ pub(crate) fn hello_link_command(
             "-Clink-arg=-Wl,--gc-sections,--icf=all,--pack-dyn-relocs=android+relr,-z,max-page-size={PAGE}"
         ),
     ]);
-    if fixed_text {
-        flags.extend(FIXED_TEXT.map(String::from));
-    }
+    flags.extend(selection.iter().copied().map(String::from));
     let mut command = cargo();
     command
         .env("RUSTC_WRAPPER", wrapper)

@@ -259,6 +259,7 @@ pub(super) fn open(
             .contains(&(site.0 as usize));
     page.cold.pressed |= queued;
     page.cold.labelled |= queued && labelled;
+    page.cold.focuses |= queued && crate::control::large_presses::presses(plan).focuses;
     if enabled && kind == 1 && reader {
         let own_script = !census.split_regions && census.literal_window.is_none();
         if own_script && crate::control::admission::outside(plan) {
@@ -665,7 +666,10 @@ pub(super) fn open(
                     if tag == "img" && id == PropId::ImageSource {
                         img_src_at = Some(attrs.len());
                     }
-                    if matches!(id, PropId::ImageSource | PropId::Poster) {
+                    if matches!(
+                        id,
+                        PropId::ImageSource | PropId::Poster | PropId::ImagePlaceholder
+                    ) {
                         if let Some(path) =
                             crate::assets::image_paths::request(plan, value.as_str())
                         {
@@ -805,7 +809,9 @@ pub(super) fn open(
         record_region_link(&mut page.region_links, &href);
     }
     if hero_visible {
-        props::record_hero_preload(plan, site.0 as usize, tag, &node, &mut page.hero_preloads);
+        let fixed = !census.answered;
+        let preloads = &mut page.hero_preloads;
+        props::record_hero_preload(plan, site.0 as usize, tag, &node, fixed, preloads);
     }
     if world {
         page.html.push_str(&crate::world::cold_canvas_html(

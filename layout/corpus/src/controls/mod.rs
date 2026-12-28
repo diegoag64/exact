@@ -109,6 +109,8 @@ mod rtl_overflow;
 #[cfg(test)]
 mod rtl_placement;
 #[cfg(test)]
+mod safe_alignment;
+#[cfg(test)]
 mod scroll_alignment;
 #[cfg(test)]
 mod scroll_flex;

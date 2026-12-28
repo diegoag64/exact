@@ -1,7 +1,8 @@
 use crate::commands::selected;
 
 fn chosen(login: bool, send: bool) -> String {
-    let script = super::select_template(include_str!("outbound.js"), "login", login);
+    let files = super::select_template(include_str!("app-files.js"), "login", login);
+    let script = files + include_str!("show-file.js") + include_str!("outbound.js");
     let script = super::select_template(&script, "account", false);
     super::select_template(&script, "send", send)
 }
@@ -349,4 +350,106 @@ ACTIONS
     let tells = page(&format!("{tell}  action send:\n    outcome = none"));
     assert_eq!(tells.matches("function outbound(").count(), 1);
     assert!(!tells.contains("shareStart") && !tells.contains("cancelled"));
+}
+
+/// What the browser gets for a `File` with a type and a name: a tab or a download.
+#[test]
+fn a_shown_file_opens_in_a_tab_only_if_its_type_runs_no_script() {
+    let shown = crate::tests::run_js(&format!(
+        r#"{}
+const made=[],said=[],gone=[];
+let active=true,given,accountGen=0,accountHold=false;
+const $modReady=Promise.resolve({{dataSources:async()=>({{shareFiles:async()=>{{const files=given;await 0;return files}}}})}});
+Object.defineProperty(globalThis,'navigator',{{configurable:true,value:{{userActivation:{{get isActive(){{return active}}}}}}}});
+console.warn=line=>said.push(line);
+URL.createObjectURL=blob=>{{made.push(blob);return 'blob:'+made.length}};URL.revokeObjectURL=url=>gone.push(url);
+globalThis.setTimeout=(run,ms)=>ms===60000&&run();
+let went,blocks=false;
+globalThis.window={{open:(...args)=>{{if(blocks)return null;const tab={{opener:'page'}};went=['tab',args[1],{{toString:()=>tab.opener}}];return tab}}}};
+globalThis.document={{createElement:()=>({{click(){{went=['save',this.download]}}}})}};
+const turns=async()=>{{for(let i=0;i<20;i++)await 0}};
+const show=async(type,name='plan.pdf',title=null,path='app:/data/plan')=>{{
+  went=null;given=[new File(['x'],name,{{type}})];showFile([path,title]);await turns();
+  return went&&[...went,made.at(-1).type].join(' ');
+}};
+const out=[];
+for(const type of ['application/pdf','text/plain','TEXT/PLAIN;charset=latin1','image/png','image/jpeg','image/gif','image/webp','image/avif','image/bmp','audio/mpeg','video/mp4',
+  'text/html','image/svg+xml','application/xhtml+xml','text/xml','application/xml','application/zip',''])out.push(type+' > '+await show(type));
+out.push(gone.length);
+out.push(await show('text/html','page.html','Report'),await show('text/html','page.HTML','Report.html'),await show('text/html','page','Report'));
+blocks=true;out.push(await show('application/pdf'));blocks=false;
+active=false;out.push(await show('application/pdf'));active=true;
+const late=show('application/pdf');active=false;out.push(await late);active=true;
+out.push(await show('application/pdf','a.pdf',null,'/data/plan'));
+given=[];showFile(['app:/data/plan',null]);await turns();
+console.log([...out,...said].map(String).join('\n'));"#,
+        chosen(true, false)
+    ));
+    let shown = String::from_utf8(shown).unwrap();
+    assert_eq!(
+        shown,
+        r#"application/pdf > tab _blank null application/pdf
+text/plain > tab _blank null text/plain;charset=utf-8
+TEXT/PLAIN;charset=latin1 > tab _blank null text/plain;charset=utf-8
+image/png > tab _blank null image/png
+image/jpeg > tab _blank null image/jpeg
+image/gif > tab _blank null image/gif
+image/webp > tab _blank null image/webp
+image/avif > tab _blank null image/avif
+image/bmp > tab _blank null image/bmp
+audio/mpeg > tab _blank null audio/mpeg
+video/mp4 > tab _blank null video/mp4
+text/html > save plan.pdf application/octet-stream
+image/svg+xml > save plan.pdf application/octet-stream
+application/xhtml+xml > save plan.pdf application/octet-stream
+text/xml > save plan.pdf application/octet-stream
+application/xml > save plan.pdf application/octet-stream
+application/zip > save plan.pdf application/octet-stream
+ > save plan.pdf application/octet-stream
+7
+save Report.html application/octet-stream
+save Report.html application/octet-stream
+save Report application/octet-stream
+save plan.pdf application/octet-stream
+null
+save plan.pdf application/octet-stream
+null
+showFile did nothing. Call it directly from a press.
+showFile did nothing. Name a file of the app, such as app:/data/plan.pdf.
+showFile did nothing. Error: Return a File for each path from shareFiles.
+"#
+    );
+}
+
+#[test]
+fn only_a_page_that_shows_a_file_carries_the_script_and_asks_the_app() {
+    let page = |call: &str| {
+        let source = format!(
+            r#"type Page = {{ platform: string }}
+component App:
+  resource page = exactPage() as shape Page
+  action go:
+    {call}
+  view:
+    button "Go" press=go
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut plan = crate::plan::Plan::new(&plan);
+        plan.facts.modules.shows_file = super::shows_file(&plan);
+        super::script(&plan)
+    };
+    let shows = page("showFile(\"app:/data/plan.pdf\")");
+    assert!(shows.contains("function showFile(") && shows.contains("function filesToShare("));
+    assert!(!shows.contains("function outbound("));
+    for call in [
+        "openURL(\"https://example.com\")",
+        "if page.platform != \"web\":\n      showFile(\"app:/data/plan.pdf\")",
+    ] {
+        let script = page(call);
+        assert!(
+            !script.contains("showFile") && !script.contains("shareFiles"),
+            "{call}"
+        );
+    }
 }

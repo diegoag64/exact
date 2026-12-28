@@ -10,12 +10,89 @@ private final class MiddleClick: NSEvent {
   override var type: NSEvent.EventType { down ? .otherMouseDown : .otherMouseUp }
 }
 
+// The fixture runs before AppKit's event loop can send key-window notifications.
+final class PageApplication: NSApplication {
+  weak var focused: NSWindow?
+  override var keyWindow: NSWindow? { focused ?? super.keyWindow }
+}
+
 extension ExactMacAppDelegate {
+  @MainActor private func exerciseTabs(_ main: ExactWindow, _ registry: MacWindowRegistry) {
+    let always = CommandLine.arguments.last == "always"
+    precondition(NSWindow.userTabbingPreference == (always ? .always : .manual))
+    func open(_ source: ExactWindow, _ key: String, _ code: UInt16, _ id: UInt64) -> ExactWindow {
+      let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+        windowNumber: source.windowNumber, context: nil, characters: key,
+        charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+      guard source.sessionView!.performKeyEquivalent(with: event),
+        let opened = registry.findWindow(sessionId: id, targetId: nil)
+      else { fatalError("shortcut \(key) failed to open session \(id)") }
+      return opened
+    }
+    main.becomeKey()
+    let settings = open(main, ",", 43, 2)
+    let second = open(main, "n", 45, 3)
+    main.resignKey()
+    second.becomeKey()
+    let separate = open(second, "n", 45, 4)
+    let tab = open(second, "t", 17, 5)
+    for win in [main, settings, separate] {
+      precondition((win.tabbedWindows?.count ?? 0) < 2)
+    }
+    precondition(second.tabbedWindows?.count == 2 && second.tabbedWindows?.contains(tab) == true)
+    let epoch = exact_app_auth_epoch(appHandle)
+    let candidates = registry.protocolCandidates(epoch: epoch)
+    precondition(candidates.prefix(2).map(\.sessionId) == [5, 3], "background tab lost its place")
+    let page = tab.sessionView!
+    let detail = page.testIds.first { $0.value == "detail" }!.key
+    precondition(page.performAccessiblePress(detail))
+    func location(_ win: ExactWindow) -> String {
+      stringBytes { exact_session_url(win.sessionView!.session!, $0) }
+    }
+    precondition(location(tab) == "/privacy" && location(second) == "/preferences")
+    tab.moveTabToNewWindow(nil)
+    precondition((tab.tabbedWindows?.count ?? 0) < 2)
+    precondition(page.performNavigationBack() && location(tab) == "/preferences")
+
+    // Finish a second shortcut on its original host after another window takes focus.
+    let event = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+      windowNumber: second.windowNumber, context: nil, characters: "t",
+      charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17)!
+    let menu = second.sessionView!.menuHostStorage as! MacMenuHost
+    second.resignKey()
+    separate.becomeKey()
+    let app = NSApp as! PageApplication
+    app.focused = separate
+    precondition(NSApp.keyWindow === separate && !second.sessionView!.isWindowKey)
+    precondition(menu.dispatchShortcut(MacKeyChord.from(event)!, in: second))
+    let next = registry.findWindow(sessionId: 6, targetId: nil)!
+    precondition(second.tabbedWindows?.contains(next) == true)
+    precondition((separate.tabbedWindows?.count ?? 0) < 2)
+    app.focused = nil
+
+    let name = "exact:window:compose"
+    let saved = NSStringFromRect(NSRect(x: 80, y: 150, width: 870, height: 620))
+    UserDefaults.standard.set(saved, forKey: name)
+    let compose = registry.openAuxiliaryWindow(
+      planData: planData, url: "/preferences", title: "", size: main.frame.size,
+      targetId: name, reuse: false, epoch: epoch, placement: .tab, source: second)
+    precondition(compose.tabbedWindows?.contains(second) == true)
+    precondition(NSStringFromRect(compose.frame) != saved)
+    compose.close()
+    precondition(UserDefaults.standard.string(forKey: name) == saved, "saved the tab group's frame")
+  }
+
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView,
       let registry = windowRegistryStorage as? MacWindowRegistry
     else { fatalError("missing link window") }
+    if !ExactWindow.headless {
+      exerciseTabs(window, registry)
+      return
+    }
     host.externalLinks.open = { _ in fatalError("internal route reached the system opener") }
     func click(_ name: String) {
       guard let id = host.testIds.first(where: { $0.value == name })?.key,
@@ -221,8 +298,10 @@ extension ExactMacAppDelegate {
         panel.order.contains(where: { panel.text($0) == "Name \(name)." })
       else { fatalError("wrong window identity for \(name)") }
     }
-    let minimum = NSSize(width: 820, height: 400)
-    func checkMinimum(_ win: ExactWindow) {
+    let minimum = NSSize(width: 820, height: 540)
+    let settingsMin = NSSize(width: 540, height: 520)
+    func checkMinimum(_ win: ExactWindow, _ expected: NSSize? = nil) {
+      let minimum = expected ?? minimum
       win.setFrame(NSRect(origin: win.frame.origin, size: win.minSize), display: false)
       let content = win.contentView!.bounds.size
       guard content == minimum else {
@@ -230,17 +309,25 @@ extension ExactMacAppDelegate {
       }
     }
     checkName(window, "main")
-    precondition(host.bounds.size == NSSize(width: 900, height: 640))
+    precondition(host.bounds.size == NSSize(width: 1140, height: 720))
     checkMinimum(window)
     let initialPin = dockPin()
     click("preferences")
     let second = preferences(2)
     checkName(second, "settings")
-    checkMinimum(second)
+    guard second.contentView?.bounds.size == NSSize(width: 540, height: 560),
+      second.contentMinSize == settingsMin
+    else {
+      fatalError(
+        "Settings opened at \(second.contentView!.bounds.size), minimum \(second.contentMinSize)")
+    }
+    checkMinimum(second, settingsMin)
+    second.setContentSize(NSSize(width: 610, height: 570))
     guard second.title == "General" else { fatalError("Settings title is \(second.title)") }
     click("privacy")
     guard preferences(2) === second, second.title == "Privacy"
     else { fatalError("Expected Privacy in Settings, saw \(second.title)") }
+    precondition(second.contentView?.bounds.size == NSSize(width: 610, height: 570))
     second.setFrameOrigin(NSPoint(x: 80, y: 90))
     let savedFrame = second.frame
     precondition(!second.styleMask.contains(.miniaturizable))
@@ -284,7 +371,7 @@ extension ExactMacAppDelegate {
     precondition(host.performKeyEquivalent(with: key))
     let fromKey = preferences(3)
     precondition(fromKey.title == "Privacy" && fromKey.frame == savedFrame)
-    checkMinimum(fromKey)
+    checkMinimum(fromKey, settingsMin)
     // A programmatic frame change can leave a saved window shorter than its minimum.
     fromKey.setFrame(NSRect(x: 80, y: 90, width: 860, height: 300), display: false)
     fromKey.close()
@@ -293,7 +380,8 @@ extension ExactMacAppDelegate {
     }
     precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
     let fromMenu = preferences(4)
-    precondition(fromMenu.contentView?.bounds.size == NSSize(width: 860, height: minimum.height))
+    precondition(
+      fromMenu.contentView?.bounds.size == NSSize(width: 860, height: settingsMin.height))
     click("preferences")
     precondition(preferences(4) === fromMenu)
     click("fresh")

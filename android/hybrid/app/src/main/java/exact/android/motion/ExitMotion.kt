@@ -264,6 +264,17 @@ internal class ExitMotion {
         }
     }
 
+    /** Draw what has left over the whole page, for a renderer that draws the page without the host's walk. */
+    fun drawOver(view: ExactCanvasView, canvas: Canvas) {
+        for (parent in leaving.filter { it.on === view }.map { it.parent }.distinct()) {
+            val save = canvas.save()
+            val node = view.scene.nodeById(parent)
+            if (node == null) draw(view.scene, canvas, parent, view.primitives)
+            else view.onGridOf(node, canvas) { _, _ -> draw(view.scene, canvas, parent, view.primitives) }
+            canvas.restoreToCount(save)
+        }
+    }
+
     fun clear() = drop { true }
 
     private fun show(left: Leaving): Boolean {

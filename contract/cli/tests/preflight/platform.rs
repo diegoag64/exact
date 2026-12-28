@@ -452,12 +452,12 @@ fn the_package_of_another_arm_is_still_listed() {
 fn a_check_without_a_host_blames_only_the_hosts_that_run_the_call() {
     let ios = "    if page.platform == \"ios\":\n      setAppBadge(count=left)";
     let app = counted(ios, "");
-    // Another host refuses these icons for a reason of their own.
+    // The web refuses these icons for a reason of their own.
     rewrite(&app, |manifest| {
         manifest["alternate_icons"] =
             json!([{"name": "Night", "icons": [{"src": "assets/night.png"}]}]);
     });
-    assert!(!refusals(&app, Some("android")).is_empty());
+    assert!(!refusals(&app, Some("web")).is_empty());
     assert_eq!(refusals(&app, None), []);
 
     let body = "    if page.platform == \"ios\" || page.platform == \"windows\":\n      setAppBadge(count=left)";
@@ -503,9 +503,8 @@ component Show:
     assert_eq!(refusals(&app, Some("web")), []);
 }
 
-/// The build of a watch app keeps both arms, and so does its members file.
 #[test]
-fn a_watch_apps_members_file_keeps_both_arms() {
+fn a_watch_apps_members_file_selects_the_watch_arm() {
     let app = App::new();
     app.write(
         "app.contract",
@@ -521,20 +520,29 @@ component Wrist:
     button "Go" press=go
 "#,
     );
-    app.write(
-        "more.contract",
-        r#"use setAppBadge from "@exact/notifications"
-members Wrist
-  action go:
-    if page.platform == "web":
-      setAppBadge(count=1)
-"#,
-    );
     let mut manifest = listed(&["@exact/notifications"]);
     manifest["watch"] = json!({"source": "watch.contract", "component": "Wrist"});
     app.manifest(&manifest);
     let missing = (NO_GRANT.to_owned(), "notifications.deliver".to_owned());
-    assert!(refusals(&app, Some("ios")).contains(&missing));
+    for host in ["web", "ios", "watchos"] {
+        app.write(
+            "more.contract",
+            &format!(
+                r#"use setAppBadge from "@exact/notifications"
+members Wrist
+  action go:
+    if page.platform == "{host}":
+      setAppBadge(count=1)
+"#
+            ),
+        );
+        let errors = refusals(&app, Some("ios"));
+        if host == "watchos" {
+            assert!(errors.contains(&missing), "{errors:?}");
+        } else {
+            assert_eq!(errors, [], "{host}");
+        }
+    }
 }
 
 /// app.json starts the action too, on every host.

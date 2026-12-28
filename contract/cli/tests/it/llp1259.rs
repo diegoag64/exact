@@ -1013,3 +1013,95 @@ fn llp1259_dialog_bind_needs_one_stable_owner() {
         assert!(errors.contains("bind"), "{bad}\n{errors}");
     }
 }
+
+const LIST_MENU: &str = r#"component App:
+  state selected: string[] = []
+  state on = true
+  state saved = ""
+  action archive(e: ListActionEvent):
+    saved = e.keys.join(",")
+  view:
+    column:
+      list id="words" virtualized=true bind=selected contextPopover="actions" height=120:
+        for key in ["A", "B"] key=key:
+          row height=40:
+            text key
+      column role="menu" id="actions" popover="auto":
+        button "Archive" press=archive -exact-menu="edit"
+"#;
+
+#[test]
+fn list_menu_selection_requires_macos() {
+    let path = std::path::Path::new("app.contract");
+    let (plan, map) = contract::compile_path_source_mapped(path, LIST_MENU).unwrap();
+    let saved = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    for (plan, map) in [(&plan, Some(&map)), (&saved, None)] {
+        contract::check_plan_target(plan, "macos", map, path).unwrap();
+        for (target, expected) in [
+            ("ios", "On `ios`, a menu cannot take the selection"),
+            ("web", "List `bind` is unavailable on `web`"),
+        ] {
+            let errors = contract::check_plan_target(plan, target, map, path).unwrap_err();
+            let error = errors.iter().find(|e| e.message.contains(expected));
+            let error = error.unwrap_or_else(|| panic!("{target}: {errors:?}"));
+            assert!(map.is_none() || error.span.line == 9, "{error:?}");
+        }
+    }
+}
+
+/// A button takes the keys of the list, or the compiler names the place for it.
+#[test]
+fn a_list_menu_takes_its_button_or_refuses_it_by_name() {
+    let button = "button \"Archive\" press=archive -exact-menu=\"edit\"";
+    let at = |place: &str| LIST_MENU.replace(button, &place.replace("BUTTON", button));
+    // Each copy of a component has its own list and menu.
+    let two = LIST_MENU
+        .replace("component App:", "component App:\n  view:\n    column:\n      Pane(name=\"a\")\n      Pane(name=\"b\")\ncomponent Pane(name: string):")
+        .replace("contextPopover=\"actions\"", "contextPopover=name")
+        .replace("id=\"actions\"", "id=name");
+    let accepted = [
+        at("column role=\"group\":\n          BUTTON"),
+        at("row:\n          BUTTON"),
+        at("if on:\n          BUTTON"),
+        at("if on:\n          text \"On\"\n        else:\n          column role=\"group\":\n            BUTTON"),
+        two.clone(),
+        LIST_MENU.replace(button, "Item(name=\"A\", done=archive)\n        Item(name=\"B\", done=archive)")
+            + "component Item(name: string, done: action(ListActionEvent)):\n  view:\n    button name press=done -exact-menu=\"edit\"\n",
+    ];
+    for source in accepted {
+        let plan = contract::compile(&source).unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        assert!(exact_core_plan::lists::uses_menu(&plan), "{source}");
+        let takes = |n| exact_core_plan::lists::takes_menu_keys(&plan, &n);
+        let buttons =
+            1 + usize::from(source.contains("name=\"b\"") || source.contains("name=\"B\""));
+        assert_eq!(
+            plan.nodes.iter().filter(|n| takes(*n)).count(),
+            buttons,
+            "{source}"
+        );
+    }
+    let place = "in the `role=\"menu\"` that a `list` with `bind` names in `contextPopover`";
+    let refused = [
+        (LIST_MENU.replace(" bind=selected", ""), place),
+        (LIST_MENU.replace("contextPopover=\"actions\" ", ""), place),
+        (at("text \"None\"\n      column role=\"menu\" id=\"other\" popover=\"auto\":\n        BUTTON"), place),
+        (LIST_MENU.replace(" virtualized=true", ""), "List `bind` requires `virtualized=true`"),
+        (two.replace("\"b\"", "\"a\""), "Two lists name this menu"),
+    ];
+    for (source, expected) in refused {
+        let error = contract::compile(&source).unwrap_err();
+        assert!(error.message.contains(expected), "{source}\n{error:?}");
+    }
+}
+
+#[test]
+fn a_bound_dialog_lasts_for_one_opening() {
+    for marker in ["restore", "persist"] {
+        let source = BOUND_DIALOG.replace("= none", &format!("= none {marker}"));
+        let error = contract::compile(&source).err().unwrap();
+        assert!(
+            error.message.contains(&format!("Remove `{marker}`")),
+            "{error}"
+        );
+    }
+}

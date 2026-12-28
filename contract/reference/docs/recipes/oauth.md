@@ -10,7 +10,7 @@ For an app that signs in to its own service, use the
 [built-in account operations](../../../../docs/site/pages/sign-in.md)
 (LLP 1172.009 E5).
 
-- **iOS and single-window macOS** use OAuth with PKCE in the account collection build. The
+- **iOS and macOS** use OAuth with PKCE in the account collection build. The
   host keeps the token in the Keychain and fills the declared
   `Authorization` header when sending the request. For a standard bearer
   response, set `auth.userInfoEndpoint` to the URL that returns `sub`.

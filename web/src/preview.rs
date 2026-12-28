@@ -1,7 +1,7 @@
 //! Sandboxed preview frames for standalone web documents (LLP 1241).
 use crate::plan::Plan;
 use crate::projection::props;
-use exact_kernel_style::{NodeType, PropId};
+use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_plan::{EventKind, NodesRow};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -251,6 +251,15 @@ fn frame_origin(
         if props::binding(plan, site, prop).is_some() {
             return Err("A preview opens at the start of its page. Remove `scrollLeft` and `scrollTop` from the iframe on the web.");
         }
+    }
+    let edges = [
+        StyleId::ScrollPaddingTop,
+        StyleId::ScrollPaddingRight,
+        StyleId::ScrollPaddingBottom,
+        StyleId::ScrollPaddingLeft,
+    ];
+    if (edges.into_iter()).any(|edge| crate::plan::first_style(plan, node, edge).is_some()) {
+        return Err("A preview scrolls its own page. Remove `scroll-padding` from the iframe on the web and put the control beside it.");
     }
     if props::binding(plan, site, PropId::Src).is_none() {
         return Err("A preview needs a src URL.");

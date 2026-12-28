@@ -1093,6 +1093,9 @@ fn collect_action_footprint(
             Stmt::Let { expr, .. } => {
                 reads.extend(collect_ident_refs(expr));
             }
+            Stmt::Command { name, args, .. } if name == contract_syntax::inline::forget::FORGET => {
+                writes.extend(args.iter().flat_map(collect_ident_refs));
+            }
             Stmt::Command { name, args, .. } => {
                 for a in args {
                     reads.extend(collect_ident_refs(a));

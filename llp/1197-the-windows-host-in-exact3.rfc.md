@@ -4397,12 +4397,16 @@ the thick stroke without changing the text. Enter clears both strokes.
 
 For a field with a UTF-16 length limit, retain the starting rope and
 selection during composition. Track the untouched prefix and suffix
-across every change, including moves of the marked range. If a commit
+across every change, including moves of the marked range. Allow a longer
+reading so the service can convert it to a shorter word. If a commit
 exceeds both the limit and the starting length, wait for the current
 TSF lock to end. The service can still read the proposed text and set
 its final caret after ending composition. Refuse further text changes
-in that lock. Restore the original selection, active end and side of
-the wrap with one compensating splice, then notify TSF.
+in that lock. Remove the excess from the changed span at a scalar
+boundary and put the caret after the accepted prefix. If no scalar fits
+or the app lowered the limit during composition, restore the original
+text, selection, active end and side of the wrap instead. Notify TSF
+of the correction and keep a partial commit as one undo group.
 [Check readback and selection in the same edit session](../host/windows/editor/tests/tsf.rs).
 Verify the correction on both document sizes, then
 commit past a one-unit limit with the Japanese IME and start another
@@ -4417,8 +4421,8 @@ If there was no matching view, bring the restored caret into view.
 [Select twenty wrapped rows](../host/windows/tests/multiline/reflow/composition.rs)
 in a mixed-direction note. Move the active end down one row and replace
 the selection with 東京. Convert it to a string of 東京🦊 groups over the
-UTF-16 limit. Rejection must preserve the visible ranges, selection
-rectangles, TSF hit, pixels and Redo. Check at 96, 120, 144 and 192 DPI
+new UTF-16 limit set just before commit. Rejection must preserve the
+visible ranges, selection rectangles, TSF hit, pixels and Redo. Check at 96, 120, 144 and 192 DPI
 and with a layout reply pending at 96 DPI. Without the saved row the
 first visible offset moved from 7,148 to 7,200 at 96 DPI. Using the
 glyph position directly moved the selection one pixel at 120 DPI.
@@ -4963,11 +4967,13 @@ entry.
     any length the store can address. A lower limit preserves existing
     text and permits edits that leave it the same length or shorten it.
     Apply the limit to the private document before masking.
-  - Reject an oversized insertion as a whole. Keep the selection, edit
-    revision and history cursor. Use the same rule for [TSF insertion
-    queries](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-queryinsert)
-    and writes. During composition allow marked updates, then check the
-    current limit against the pre-composition length at commit. Test a
+  - After subtracting the selection, take the longest prefix of a paste
+    or committed composition that fits without splitting a surrogate pair.
+    If no character fits, leave the selection and history alone.
+    [QueryInsert](https://learn.microsoft.com/en-us/windows/win32/api/textstor/nf-textstor-itextstoreacp-queryinsert)
+    knows only the count. Given the text, report the same end for the
+    insertion query, the edit and its mark. Apply the limit to composed
+    text only at commit. Test a
     [limit change during composition](../host/windows/editor/tests/document.rs)
     and [paste and typing at the last unit](../host/windows/form/tests/desktop/services.rs).
   - Give each ordinary field one [input scope](../host/windows/editor/src/tsf/scope.rs)

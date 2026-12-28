@@ -9,8 +9,10 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 
-data class SpeechSynthesisState(val charIndex: Double, val charLength: Double, val utterance: String)
+data class SpeechSynthesisState(val charIndex: Double, val charLength: Double, val utterance: String, val paused: Boolean)
 data class SpeechSynthesisEnd(val error: String?, val utterance: String)
+data class SpeechSynthesisVoice(val voiceURI: String, val name: String, val lang: String,
+    val quality: String, val localService: Boolean, val default: Boolean)
 data class SpeechUtteranceInfo(val id: String)
 
 fun main() {
@@ -25,7 +27,7 @@ fun main() {
     }
     fun expect(id: String = "", start: Int = 0, length: Int = 0) {
         Handler.drain()
-        check(marks.last() == SpeechSynthesisState(start.toDouble(), length.toDouble(), id))
+        check(marks.last() == SpeechSynthesisState(start.toDouble(), length.toDouble(), id, false))
     }
     var ended = false
     val stream = call()
@@ -117,7 +119,12 @@ fun main() {
     val a = say()
     events.onStart(a)
     expect(a)
-    readTea(queue = true)
+    val controls = suspend {
+        check(!pauseSpeech(call(), a) && !resumeSpeech(call(), a))
+        enqueueSpeech(call(), "B", "ja-JP")
+    }
+    controls.startCoroutine(Continuation(EmptyCoroutineContext) { replies.add(it) })
+    Handler.drain()
     val b = replies.last().getOrThrow().id
     check(voice.mode == TextToSpeech.QUEUE_ADD)
     expect(a)
@@ -164,12 +171,79 @@ fun main() {
     val spoken = voice.id
     for (rate in listOf(0.0, 0.09, 10.1, Double.NaN)) readTea(rate = rate).also { check(replies.last().isFailure) }
     check(voice.id == spoken) { "spoke at a refused rate" }
+    events.onStart(spoken)
+    expect(spoken)
+    val selected = suspend { speak(call(), "茶", "ja-JP", null, false, "tea") }
+    voice.voices = emptySet()
+    selected.startCoroutine(Continuation(EmptyCoroutineContext) { replies.add(it) })
+    Handler.drain()
+    check((replies.last().exceptionOrNull() as exact.android.ExactCallFailure).code == "invalidArgument")
+    check(voice.id == spoken)
+    expect(spoken)
+    readTea(lang = "und")
+    check(replies.last().isFailure)
+    expect(spoken)
+    voice.voices = setOf(voice.defaultVoice)
+    selected.startCoroutine(Continuation(EmptyCoroutineContext) { replies.add(it) })
+    Handler.drain()
+    check(voice.selected === voice.defaultVoice && replies.last().isSuccess)
     val last = say()
     repeat(32) { say() }
     expect(ask(last), last, "canceled")
     val open = say()
     check(ask(last)()!!.isFailure) { "kept every utterance" }
     val openEnd = ask(open)
+    val activity = android.app.Activity()
+    val watch = ExactModuleContext(androidContext = activity, session = session)
+    val lists = mutableListOf<List<SpeechSynthesisVoice>>()
+    val observe = suspend { speechSynthesisVoices(watch) { lists.add(it) } }
+    observe.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
+    Handler.drain()
+    check(lists.single().isEmpty())
+    TextToSpeech.current.ready(0)
+    Handler.drain()
+    check(lists.last().single().voiceURI == "tea")
+    activity.observer!!.onActivityResumed(activity)
+    Handler.drain()
+    TextToSpeech.current.voices = emptySet()
+    TextToSpeech.current.ready(0)
+    Handler.drain()
+    check(lists.last().isEmpty())
+    watch.close()
+    Handler.drain()
+    check(activity.observer == null)
+    fun reload(fail: Boolean, readyBeforeStop: Boolean = false) {
+        val lease = ExactModuleContext(androidContext = activity, session = session)
+        val samples = mutableListOf<List<SpeechSynthesisVoice>>()
+        var result: Result<List<SpeechSynthesisVoice>>? = null
+        suspend { speechSynthesisVoices(lease) { samples.add(it) } }
+            .startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
+        Handler.drain()
+        TextToSpeech.current.ready(0)
+        Handler.drain()
+        val last = samples.last()
+        check(last.single().voiceURI == "tea")
+        val observer = activity.observer!!
+        observer.onActivityResumed(activity)
+        Handler.drain()
+        val loading = TextToSpeech.current
+        if (readyBeforeStop) {
+            loading.voices = emptySet()
+            loading.ready(0)
+        }
+        if (fail) loading.ready(TextToSpeech.ERROR) else lease.close()
+        Handler.drain()
+        check(activity.observer == null && loading.closed)
+        lease.close()
+        observer.onActivityResumed(activity)
+        loading.ready(0)
+        Handler.drain()
+        val expected = if (fail) result!!.isFailure else result!!.getOrThrow() == last
+        check(expected && samples.size == 2)
+    }
+    reload(fail = false)
+    reload(fail = false, readyBeforeStop = true)
+    reload(fail = true)
     val closer = Thread { session.close() }
     closer.start()
     closer.join()

@@ -78,7 +78,7 @@ extension SessionView {
       !view.accessibilityElementIsFocused(),
       !view.accessibilityTraits.contains(.selected),
       !containerAccess.contains(ObjectIdentifier(view)),
-      !hasActiveHatch(self, view), !chromeOwnsReadoutView(self, id, view),
+      canPairView(id, view),
       let snapshot
     else { return false }
     if #available(iOS 17.0, *), view.automationElements != nil { return false }
@@ -107,9 +107,4 @@ extension SessionView {
     return type(of: view) == PlatformBox.self
       && !accessCustom.contains(id) && view.gestureRecognizers?.isEmpty != false
   }
-}
-
-private func hasActiveHatch(_: some UIView, _: UIView) -> Bool { false }
-@MainActor private func chromeOwnsReadoutView(_: some UIView, _: UInt32, _: UIView) -> Bool {
-  false
 }

@@ -45,7 +45,7 @@ fn a_host_without_suggestions_refuses_the_list_by_name() {
     for (source, hosts, instead) in [
         (
             GOAL,
-            &["web", "linux", "windows"][..],
+            &["web", "linux", "windows", "ios", "macos"][..],
             "the slider moves by `step`",
         ),
         (FRUIT, &["web", "ios", "macos"][..], button),
@@ -222,4 +222,102 @@ fn only_ios_can_limit_dates_to_the_list() {
         let error = contract::compile(&invalid).unwrap_err();
         assert!(error.to_string().contains("-exact-list-only"), "{error}");
     }
+}
+
+#[test]
+fn only_ios_binds_multiple_dates() {
+    let source = r#"component App:
+  state days: string[] = []
+  view:
+    input type="date" multiple=true bind=days aria-label="Days off" height=360
+"#;
+    let path = std::path::Path::new("app.contract");
+    let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
+    for host in contract::MODULE_TARGETS {
+        for sites in [Some(&map), None] {
+            let result = contract::check_plan_target(&plan, host, sites, path);
+            if *host == "ios" {
+                result.unwrap();
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .iter()
+                        .any(|e| e.message.contains("Remove `multiple`")),
+                    "{host}"
+                );
+            }
+        }
+    }
+    let explicit = source
+        .replace(
+            "  view:",
+            "  action choose(next: string[]):\n    days = next\n  view:",
+        )
+        .replace("bind=days", "value=days change=choose");
+    contract::compile(&explicit).unwrap();
+    for source in [source, explicit.as_str()] {
+        let bare = source.replace("multiple=true", "multiple");
+        let plan = contract::compile(&bare).unwrap();
+        assert!(exact_core_plan::multiple_dates(&plan), "{bare}");
+    }
+    contract::compile(&explicit.replace("value=days", "value=[]")).unwrap();
+    for (value, given) in [("\"2026-03-08\"", "string"), ("[1, 2]", "number[]")] {
+        let invalid = explicit.replace("value=days", &format!("value={value}"));
+        let error = contract::compile(&invalid).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("is a `string[]` of days, given `{given}`")),
+            "{error}"
+        );
+    }
+    for invalid in [
+        source.replace("multiple=true", "multiple=false"),
+        source.replace("multiple=true", "multiple multiple=false"),
+        source.replace("multiple=true", "multiple=true list=\"marked\""),
+        source.replace("string[] = []", "string = \"\""),
+    ] {
+        assert!(contract::compile(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn a_markdown_link_that_cannot_be_pressed_is_named_on_ios_and_macos() {
+    let on = "user-select=\"text\" data-markdown-links=\"true\"";
+    let written = "\"Read [it](https://example.org/).\"";
+    let dir = std::env::temp_dir().join(format!("exact-dead-links-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("app.json"),
+        r#"{"app":{"id":"org.example.read","name":"Read"},"data":["markdown-links"]}"#,
+    )
+    .unwrap();
+    let warnings = |text: &str, rows: &str, host: &str| {
+        let source = format!(
+            "component App:\n  state body = \"\"\n  action go:\n    body = body + \"!\"\n  view:\n    column:\n      button \"Go\" press=go\n      text {text} {rows}\n"
+        );
+        let path = dir.join("app.contract");
+        let (plan, _) = contract::compile_path_source_mapped(&path, &source)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        contract::unheeded_uses(&plan, host).len()
+    };
+    let markdown = "markup=\"markdown\"";
+    for host in ["ios", "macos"] {
+        for (text, rows, expected) in [
+            (written, "", 1),
+            ("(body + \" [it](https://example.org/)\")", "", 1),
+            (written, on, 0),
+            // It asks for links and is not selectable, so none can be pressed.
+            ("body", "data-markdown-links=\"true\"", 1),
+            ("body", on, 0),
+            // What a state holds is not known, and a path is no web link.
+            ("body", "", 0),
+            ("\"See [it](who:1)\"", "", 0),
+        ] {
+            let found = warnings(text, &format!("{markdown} {rows}"), host);
+            assert_eq!(found, expected, "{host}: {text} {rows}");
+        }
+        assert_eq!(warnings(written, "", host), 0, "plain text");
+    }
+    assert_eq!(warnings(written, markdown, "android"), 0);
+    std::fs::remove_dir_all(dir).unwrap();
 }

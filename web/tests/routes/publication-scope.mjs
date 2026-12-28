@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { expect } from 'bun:test';
-import { tool } from '../../../tools/browser/paths.mjs';
 import { staticPublication } from '../../serve/static-publication.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,7 +8,7 @@ import { join } from 'node:path';
 import { runner } from '../routed-turn-differential/run.mjs';
 import { documentFor } from '../routes-publication.mjs';
 import { once } from '../support/differential.mjs';
-import { fixtureReady } from '../support/browser.mjs';
+import { fixtureReady, webPublisher } from '../support/browser.mjs';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 
 const home = '/', middle = '/items/b', end = '/items/c';
@@ -26,11 +25,10 @@ const read = page => page.evaluate(`(() => {
 })()`);
 
 function workspaceTests(test, afterAll) {
-  let compiler;
   const fixtures = [];
   afterAll(() => Promise.all(fixtures.map(dir => rm(dir, {recursive:true, force:true}))));
   async function publish(source, client_shell, refusal) {
-    compiler ??= tool(join(import.meta.dir, '../../..'), 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
+    const compiler = webPublisher(process.env.EXACT_BIN);
     const dir = await mkdtemp(join(tmpdir(), 'exact-workspace-routes-'));
     fixtures.push(dir);
     const out = join(dir, 'site');

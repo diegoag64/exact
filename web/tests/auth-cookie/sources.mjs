@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {clipboardPackage} from './fixtures.mjs';
 import {policyOf} from '../route-loading/publication-host.mjs';
 
 const source = `type Account = { state: string, subject: string, error: string }
@@ -92,10 +93,12 @@ component App:
   resource account = exactAccount() as shape Account
   state draft = "blank" persist
   state other = "initial" persist
+  state pane = "closed" restore
   mutation change as shape Outcome
   action save:
     draft = "note of " + account.subject
     other = "tab of " + account.subject
+    pane = "pane of " + account.subject
   action leave:
     send change = exactSignOut()
   action enter:
@@ -106,6 +109,7 @@ component App:
       text account.subject testId="subject"
       text draft testId="draft"
       text other testId="other"
+      text pane testId="pane"
       button "Save" press=save testId="save"
       button "Sign out" press=leave testId="sign-out"
       button "Sign in" press=enter testId="sign-in"
@@ -166,6 +170,21 @@ export function add(subject) { return seen += subject }`,
 
 export function sourceCases({site, channel, backend, install, openTab, pressed, text, until, held}) {
   const cases = {};
+  const signOut = async (tab, button) => {
+    // The fence also paints signed-out. Wait for the committed session notice.
+    await tab.evaluate(name => {
+      const peer = new BroadcastChannel(name);
+      peer.onmessage = ({data}) => {
+        if (data.sure && data.subject === '') {
+          window.visitor = true;
+          peer.close();
+        }
+      };
+    }, channel);
+    await pressed(tab, button);
+    await tab.waitForFunction(() => window.visitor);
+    await until(tab, 'signed-out');
+  };
   for (const mode of ['release', 'development']) {
     const sites = new Map();
     const open = async (context, violations, before = () => {}, name = 'trusted', contract = source, files = app) => {
@@ -186,6 +205,137 @@ export function sourceCases({site, channel, backend, install, openTab, pressed, 
       });
     };
 
+    cases[`${mode} fences clipboard writes and their answers at sign-out`] = async (context, violations) => {
+      const contract = `use writeText, writeHtml from "${clipboardPackage}"
+app Reader uses [clipboard, writeText, writeHtml]
+type Account = { state: string, subject: string, error: string }
+type Outcome = { ok: bool, code: string, message: string, retryable: bool }
+component Reader:
+  resource account = exactAccount() as shape Account
+  mutation copied as shape string
+  mutation change as shape Outcome
+  action plain:
+    copyText(account.subject)
+  action queued:
+    writeText(text=account.subject)
+  action rich:
+    send copied = writeHtml(html="<b>Setup</b>", text=account.subject)
+  action leave:
+    copyText("stale")
+    send change = exactSignOut()
+  action enter:
+    send change = exactSignIn()
+  view:
+    column:
+      text account.state testId="state"
+      text account.subject testId="subject"
+      text (match copied { case some(html) => html, case none => "" }) testId="result"
+      text (failure(copied)?.code ?? "") testId="error"
+      button "Plain" press=plain testId="plain"
+      button "Queued" press=queued testId="queued"
+      button "Rich" press=rich testId="rich"
+      button "Leave" press=leave testId="leave"
+      button "Enter" press=enter testId="enter"
+`;
+      const hold = held(), started = held();
+      const tab = await open(context, violations, async page => {
+        await page.route('**/auth/session', async route => {
+          started.release();
+          await hold.promise;
+          await route.continue();
+        }, {times: 1});
+        await page.addInitScript(() => {
+          window.writes = [];
+          Object.defineProperty(navigator, 'clipboard', {value: {
+            async writeText(text) {
+              writes.push(text);
+              if (!text) await new Promise(resolve => { window.resume = resolve; });
+            },
+            async write([item]) {
+              writes.push(await (await item.getType('text/plain')).text());
+              if (writes.length === 2) throw new DOMException('Blocked', 'NotAllowedError');
+              if (writes.length === 4) await new Promise(resolve => { window.finish = resolve; });
+            },
+          }});
+        });
+      }, 'clipboard', contract, {});
+      await started.promise;
+      await pressed(tab, 'plain');
+      assert.deepEqual(await tab.evaluate(() => writes), []);
+      hold.release();
+      await until(tab, 'A', 'subject');
+      await pressed(tab, 'plain');
+      await pressed(tab, 'rich');
+      await until(tab, 'PERMISSION_DENIED', 'error');
+      await pressed(tab, 'rich');
+      await until(tab, '<b>Setup</b>', 'result');
+      await pressed(tab, 'rich');
+      await tab.waitForFunction(() => window.finish !== undefined);
+      await pressed(tab, 'queued');
+      await signOut(tab, 'leave');
+      await tab.evaluate(() => finish());
+      await pressed(tab, 'queued');
+      await tab.waitForFunction(() => writes.includes(''));
+      assert.deepEqual(await tab.evaluate(() => writes), ['A', 'A', 'A', 'A', '']);
+      assert.equal(await text(tab, 'result'), '');
+      assert.equal(await text(tab, 'error'), 'login-changed');
+
+      // The signed-out write is still waiting for the browser.
+      await pressed(tab, 'enter');
+      await until(tab, 'B', 'subject');
+      await pressed(tab, 'queued');
+      await tab.waitForFunction(() => writes.includes('B'));
+      await tab.evaluate(() => resume());
+    };
+
+    cases[`${mode} binds clipboard imports in app.ts to the confirmed login`] = async (context, violations) => {
+      const contract = `type Account = { state: string, subject: string, error: string }
+type Outcome = { ok: bool, code: string, message: string, retryable: bool }
+component Reader:
+  resource account = exactAccount() as shape Account
+  mutation copied as shape string
+  mutation change as shape Outcome
+  action copy:
+    send copied = save(account.subject)
+  action enter:
+    send change = exactSignIn()
+  view:
+    column:
+      text account.subject testId="subject"
+      text (copied ?? "") testId="result"
+      text (failure(copied)?.message ?? "") testId="error"
+      button "Copy" press=copy testId="copy"
+      button "Enter" press=enter testId="enter"
+`;
+      const entry = `import {writeText, writeHtml} from "${clipboardPackage}"
+export async function save(label: string) {
+  await writeText({text: label})
+  return await writeHtml({html: label, text: label})
+}`;
+      const tab = await open(context, violations, page => page.addInitScript(() => {
+        window.writes = [];
+        Object.defineProperty(navigator, 'clipboard', {value: {
+          async writeText(text) {
+            writes.push(text);
+            if (text === 'A') await new Promise(resolve => { window.resume = resolve; });
+          },
+          async write([item]) {
+            writes.push(await (await item.getType('text/plain')).text());
+          },
+        }});
+      }), 'clipboard-ts', contract, entry);
+      await until(tab, 'A', 'subject');
+      await pressed(tab, 'copy');
+      await tab.waitForFunction(() => window.resume || document.querySelector('[data-testid=error]').textContent);
+      assert.equal(await text(tab, 'error'), '');
+      await pressed(tab, 'enter');
+      await until(tab, 'B', 'subject');
+      await tab.evaluate(() => resume());
+      await pressed(tab, 'copy');
+      await until(tab, 'B', 'result');
+      assert.deepEqual(await tab.evaluate(() => writes), ['A', 'B', 'B']);
+    };
+
     cases[`${mode} partitions drafts without TypeScript and closes storage at sign-out`] = async (context, violations) => {
       const tab = await open(context, violations, page => page.addInitScript(() => {
         sessionStorage.setItem('old-draft', JSON.stringify('unowned'));
@@ -194,6 +344,12 @@ export function sourceCases({site, channel, backend, install, openTab, pressed, 
       assert.equal(await text(tab, 'other'), 'initial');
       await pressed(tab, 'save');
       await until(tab, 'note of A', 'draft');
+      await tab.reload();
+      await until(tab, 'A', 'subject');
+      assert.equal(await text(tab, 'pane'), 'pane of A');
+      // Another app of this origin, whose id ends with this one's.
+      const foreign = 'account-0:exact:persist:v1:other.com.exact.notebook:pane';
+      await tab.evaluate(key => sessionStorage.setItem(key, '"theirs"'), foreign);
       await install(context, 'B');
       await tab.reload();
       await until(tab, 'B', 'subject');
@@ -201,30 +357,23 @@ export function sourceCases({site, channel, backend, install, openTab, pressed, 
       assert.equal(await text(tab, 'other'), 'initial');
       await pressed(tab, 'save');
       await until(tab, 'note of B', 'draft');
-      // The fence also paints signed-out. Wait for the committed session notice.
-      await tab.evaluate(name => {
-        const peer = new BroadcastChannel(name);
-        peer.onmessage = ({data}) => {
-          if (data.sure && data.subject === '') {
-            window.visitor = true;
-            peer.close();
-          }
-        };
-      }, channel);
-      await pressed(tab, 'sign-out');
-      await tab.waitForFunction(() => window.visitor);
-      await until(tab, 'signed-out');
+      await signOut(tab, 'sign-out');
+      assert.equal(await text(tab, 'pane'), 'closed');
       await pressed(tab, 'save');
       await until(tab, 'note of ', 'draft');
       await pressed(tab, 'sign-in');
       await until(tab, 'B', 'subject');
       assert.equal(await text(tab, 'draft'), 'note of B');
       assert.equal(await text(tab, 'other'), 'tab of B');
+      // A sign-out ends what `restore` kept, also for the same person.
+      assert.equal(await text(tab, 'pane'), 'closed');
+      assert.equal(await tab.evaluate(key => sessionStorage.getItem(key), foreign), '"theirs"');
       await install(context, 'A');
       await tab.reload();
       await until(tab, 'A', 'subject');
       assert.equal(await text(tab, 'draft'), 'note of A');
       assert.equal(await text(tab, 'other'), 'tab of A');
+      assert.equal(await text(tab, 'pane'), 'closed');
     };
 
     cases[`${mode} partitions persisted TypeScript arguments`] = async (context, violations) => {

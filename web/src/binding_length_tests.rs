@@ -1143,3 +1143,30 @@ component App:
         result.findings
     );
 }
+
+/// A release shortens the first statement, so the one that writes the length moves.
+#[test]
+fn a_length_writer_that_moves_in_a_release_keeps_its_stops() {
+    let source = r#"fn stop(wide: bool) -> number = wide ? 21 : 31
+component App:
+  state inset = 5
+  state wide = false
+  state n = 0
+  derive size = "tiny"
+  action flip:
+    let next = !wide
+    n = size == "tiny" ? n + 1 : n + 2
+    wide = next
+    inset = stop(next)
+  view:
+    column padding-top=inset:
+      button `${n}` press=flip
+"#;
+    let (_temp, mut request) = fixture(source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    for stop in ["5px", "21px", "31px"] {
+        assert!(html.contains(stop), "{stop}: {html}");
+    }
+}

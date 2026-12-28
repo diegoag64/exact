@@ -565,7 +565,7 @@ extension SessionView {
     func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] }
     func headingFont(_ id: UInt32) -> UIFont? { nil }
     func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
-    func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
+    func baseAccessibility(_ root: UInt32?, forAutomation: Bool, inside: Bool) -> [Any] { [] }
     func attachAcceptanceSuites() {}
     func syncTestIdentifiers(_ session: UnsafeMutableRawPointer) {}
     func notifyLateScrollFrame() {}

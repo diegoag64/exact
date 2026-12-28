@@ -12,6 +12,7 @@ pub(super) fn emit_transport_and_clock_links(
         swift.push_str(&aliases);
     }
     let worker = |call| optional(selected.worker_engine, call);
+    let pictures = optional(selected.source_pictures, "linkSourcePictures(host, th)");
     let attach = worker("WorkerSessionHost.attach(to: host, session: session)");
     let detach = if selected.account.is_some() {
         "closeAuthHost(host)"
@@ -21,6 +22,7 @@ pub(super) fn emit_transport_and_clock_links(
     swift_sources!(swift; selected.transport => [&format!(r#"func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
   {attach}
   let th = MacTransportHost()
+  {pictures}
   th.attach(session: session, host: host, persistKept: host.isPrimaryWindow)
   host.transportStorage = th
 }}

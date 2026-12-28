@@ -15,10 +15,7 @@ pub fn package<'a>(app: &Path, manifest: &'a contract::Manifest) -> Option<&'a s
     unanswered(app).then_some(package)
 }
 
-/// Whether no other provider answers the app's sources.
-pub fn unanswered(app: &Path) -> bool {
-    !app.join("rust").is_dir() && !app.join("app.ts").is_file() && !app.join("app.ibc").is_file()
-}
+pub use live::unanswered;
 
 pub fn ios(
     app: &Path,
@@ -36,10 +33,6 @@ pub fn ios(
                 .into(),
         );
     }
-    // An app with its own Canvas drawer opens in development without answers. A release refuses its queries.
-    if selection::app_drawers_requested(plan, app, false) && !manifest.draws_in_rust() {
-        return Ok(None);
-    }
     select(app, name, plan, origin).map(Box::new).map(Some)
 }
 
@@ -49,49 +42,49 @@ pub fn select(
     plan: &exact_plan::Plan,
     origin: bool,
 ) -> std::result::Result<Selection, String> {
-    let refusal = |why: &str| {
-        format!("rust.module.package `{package}` {why}. Use resource queries in a standalone app or export the sources from app.ts instead.")
-    };
-    let sends_to_app = || {
-        plan.actions.iter().any(|action| {
-            exact_plan::bytecode::instructions_of(plan.code_at(action.body))
-                .flatten()
-                .any(|step| {
-                    step.op == exact_plan::Opcode::Send
-                        && exact_core_plan::app_source_names(plan)
-                            .any(|name| name == plan.str(exact_plan::StrId(step.args[1] as u32)))
-                })
-        })
-    };
-    if origin
-        || sends_to_app()
-        || exact_core_plan::app_source_names(plan).any(|name| {
-            !plan
-                .resources
-                .iter()
-                .any(|row| plan.str(row.source) == name)
-        })
-    {
-        return Err(refusal("can only answer resource queries"));
-    }
     if native_views::local::has_calls(plan) {
-        return Err(refusal("cannot also dispatch local module calls"));
+        return Err(format!("rust.module.package `{package}` cannot also dispatch local module calls. Export the sources from app.ts instead."));
     }
-    if app.join("app.ibc").is_dir() {
-        return Err(refusal("needs the app.ibc directory removed"));
+    live::resource_queries(app, package, plan, origin)
+}
+
+/// A live export names the source even when its implementation is in another module.
+pub(crate) fn drawing_module(
+    app: &Path,
+    queries: Option<&Selection>,
+) -> Result<(PathBuf, String, String)> {
+    match queries {
+        Some(q) => Ok((q.data.clone(), q.package.clone(), q.constructor.clone())),
+        None => Ok(exact_engine_carrier::drawing_module(app)?),
     }
-    if app.join("delivery.json").exists() {
-        return Err(refusal("needs a build without delivery.json"));
-    }
-    let selected = live::selection(app, package)
-        .map_err(|why| refusal(&format!("needs a live data crate. {why}")))?;
-    if selected.drawing {
-        return Err(refusal("cannot also export a Canvas drawer"));
-    }
-    Ok(selected)
 }
 
 pub(super) const LIBRARY: &str = "exact_query_product";
+
+/// The entry of a generated crate that opens the data source on a session's worker.
+pub(super) fn open(selected: &Selection) -> String {
+    let make = exact_engine_carrier::construct(&selected.constructor);
+    format!(
+        r#"#[no_mangle]
+pub fn exact_open_queries() -> exact_apple_session::mac_calls::Queries {{
+    let mut adapter = exact_engine_carrier::Adapter({make});
+    Box::new(move |name, args| adapter.answer(name, args))
+}}
+"#
+    )
+}
+
+pub(super) fn archive_args(target: &str, directory: &str) -> Vec<String> {
+    let mut args = strings(&["rustc", "--message-format=json-render-diagnostics"]);
+    args.extend(staticlib_args(target, directory, "exact-query-product"));
+    for arg in args
+        .iter_mut()
+        .filter(|arg| **arg == catalogue::RELEASE_CONFIG)
+    {
+        *arg = canvas::release_config();
+    }
+    args
+}
 
 pub(super) fn command(
     out: &Path,
@@ -119,16 +112,7 @@ pub(super) fn command(
     let manifest = dir.join("Cargo.toml");
     fs::write(&manifest, inputs.manifest())?;
     let host = package.replace('-', "_");
-    let make = exact_engine_carrier::construct(&selected.constructor);
-    let source = format!(
-        r#"extern crate {host};
-#[no_mangle]
-pub fn exact_open_queries() -> exact_apple_session::mac_calls::Queries {{
-    let mut adapter = exact_engine_carrier::Adapter({make});
-    Box::new(move |name, args| adapter.answer(name, args))
-}}
-"#
-    );
+    let source = format!("extern crate {host};\n{}", open(selected));
     let link = dir.join("link.rs");
     if fs::read(&link).ok().as_deref() != Some(source.as_bytes()) {
         fs::write(link, source)?;

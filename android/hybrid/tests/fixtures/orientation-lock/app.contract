@@ -4,7 +4,7 @@ routes nav
 
 component App
   view
-    main width="100%" height="100%"
+    main width="100%" height="100%" box-sizing="border-box" padding-top="env(safe-area-inset-top)"
       outlet
 
 component Home

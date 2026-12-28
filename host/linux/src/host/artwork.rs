@@ -223,10 +223,7 @@ impl<
             let Some(outcome) = outcome else {
                 continue;
             };
-            let (size, reason) = match outcome {
-                Ok(size) => (Some(size), None),
-                Err(reason) => (None, Some(reason)),
-            };
+            let size = outcome.as_ref().ok().copied();
             let told = artwork.told.get(&(row.node, generation));
             let same = told.is_some_and(|(source, _)| *source == row.source);
             if same && told.is_some_and(|(_, told)| *told == size) {
@@ -243,7 +240,7 @@ impl<
                     height,
                 });
             }
-            results.push((row.clone(), generation, size, reason, same));
+            results.push((row.clone(), generation, outcome, same));
         }
         if results.is_empty() {
             return Ok(false);
@@ -254,9 +251,13 @@ impl<
             Verdict::Dropped => return Ok(false),
             verdict => return Err(format!("could not measure images: {verdict:?}")),
         }
-        for (row, generation, size, reason, same) in results {
+        for (row, generation, outcome, same) in results {
+            let size = outcome.as_ref().ok().copied();
             if !same {
-                let result = reason.as_deref().map_or(Ok(()), Err);
+                let result = outcome
+                    .as_ref()
+                    .map(|size| *size)
+                    .map_err(|reason| &**reason);
                 self.engine
                     .terminal_image_result(&row, generation, result)?;
             }

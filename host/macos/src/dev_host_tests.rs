@@ -11,6 +11,24 @@ fn select(state: &str, view: &str) -> SelectedPlan {
 }
 
 #[test]
+fn only_an_app_with_escape_links_cancel() {
+    for (button, expected) in [
+        (r#"button "Cancel" press=more"#, false),
+        (
+            r#"button "Cancel" press=more -exact-accessibility-action="escape""#,
+            true,
+        ),
+    ] {
+        let app = select("", button);
+        assert_eq!(app.archive_plan.accessibility_actions, expected);
+        assert_eq!(
+            emit_links(&app).1.contains("accessibilityPerformCancel"),
+            expected
+        );
+    }
+}
+
+#[test]
 fn seeded_shared_development_host_links_no_playback_controls() {
     let shared = dynamic_dev_selection(crate::DEFAULT_MIN_OS);
     assert!(shared.video && !shared.video_controls);
@@ -74,6 +92,7 @@ fn the_shared_host_restores_persisted_state() {
         "exact_geometry_observers",
         "exact_advisory",
         "exact_access_options",
+        "exact_accessibility_actions",
     ] {
         assert_eq!(
             flags.matches(&format!("'{flag}'")).count(),
@@ -102,8 +121,14 @@ fn the_first_compile_of_a_dedicated_host_names_what_the_shared_host_lacks() {
     let report = serde_json::json!({"missing": ["core.tier2", "launch", "tier2"]});
     let why = super::compatibility::first_compile(&report, core.path()).unwrap();
     assert!(why.ends_with(": launch, tier2"), "{why}");
+    // A new shared slot holds these before its first compile, which must wait for the modules.
+    for name in [".used", "imports"] {
+        std::fs::create_dir(core.path().join(name)).unwrap();
+    }
+    assert!(!super::compatibility::compiled(core.path()));
     std::fs::create_dir(core.path().join("rust-core-dynamic")).unwrap();
     assert!(super::compatibility::first_compile(&report, core.path()).is_none());
+    assert!(super::compatibility::compiled(core.path()));
 }
 
 /// What an author is likely to add in an afternoon (LLP 1172.008.002 D1).

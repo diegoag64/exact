@@ -3,7 +3,7 @@ import UIKit
 @MainActor func scrollDragStartHook(_ view: SessionView, _ id: UInt32) {
   guard let scroll = view.views[id], let snapshot = view.snapshot,
     let row: ExactSceneScrollExtent = snapshot.row(id, .scrollextent),
-    row.drag_start != 0, let target = snapshot.nativeTarget(id)
+    row.scroll_events & 1 != 0, let target = snapshot.nativeTarget(id)
   else { return }
   // Posting the start can synchronously replace the scroller.
   setScrollDrag(scroll, id, target.target.generation)

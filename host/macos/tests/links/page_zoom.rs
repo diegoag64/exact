@@ -137,3 +137,43 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn toolbar_scopes_follow_the_value_and_replacement_generation() {
+    let plan = contract::compile_path(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mail/search.contract"),
+    )
+    .unwrap();
+    let config = MacosAppConfig::defaults_for("Mail");
+    let (_, links) = emit_links(&select_for_plan(&plan, &config, true));
+    let factory = &links[links.find("@MainActor func macToolbarScopes(").unwrap()..];
+    let factory = &factory[..factory.find("\n}").unwrap() + 2];
+    let spec = &links[links.find("    let states = (scopes ?").unwrap()..];
+    let spec = &spec[..spec.find("    return MacToolbarHost.Action(").unwrap()];
+    let chrome = include_str!("../../swift/Chrome.swift");
+    let rules = include_str!("../../swift/WorkspaceRules.swift");
+    let probe = include_str!("../ToolbarScopes.swift").replace("// Project the selector.", spec);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.swift");
+    std::fs::write(
+        &source,
+        [
+            &rules[rules.find("struct MacProjectionIndex").unwrap()..],
+            &chrome[..chrome.find("    let icon = spec.symbolName").unwrap()],
+            "return nil\n}\n@objc func handleBack(_ sender: Any?) {}\n}",
+            factory,
+            include_str!("../../../../apple/scene/SearchOptions.swift"),
+            include_str!("../../swift/SearchScopes.swift"),
+            &probe,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    assert!(std::process::Command::new("xcrun")
+        .arg("swift")
+        .arg(source)
+        .status()
+        .unwrap()
+        .success());
+}

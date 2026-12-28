@@ -23,11 +23,28 @@ final class Observe: XCTestCase {
     app.navigationBars["Time"].buttons["Done"].tap()
     XCTAssertTrue(
       app.staticTexts["Time is 08:45"].waitForExistence(timeout: 5), app.debugDescription)
-    app.buttons["Choose"].tap()
+    XCTAssertFalse(app.buttons["Attachment"].exists, app.debugDescription)
+    let choose = app.buttons["Choose"]
+    choose.tap()
     let cancel = app.buttons["Cancel"].firstMatch
     XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
     cancel.tap()
     XCTAssertTrue(app.staticTexts["Cancelled"].waitForExistence(timeout: 5), app.debugDescription)
+    app.buttons["Again"].tap()
+    let browse = app.buttons["Browse"].firstMatch
+    XCTAssertTrue(browse.waitForExistence(timeout: 10), app.debugDescription)
+    if !browse.isSelected { browse.tap() }
+    let story = app.cells["story, txt"].firstMatch
+    XCTAssertTrue(story.waitForExistence(timeout: 10), app.debugDescription)
+    story.tap()
+    app.buttons["Open"].firstMatch.tap()
+    XCTAssertTrue(
+      app.staticTexts["1 story.txt"].waitForExistence(timeout: 10), app.debugDescription)
+    app.buttons["Later"].tap()
+    XCTAssertTrue(
+      app.staticTexts["Timer fired"].waitForExistence(timeout: 20), app.debugDescription)
+    XCTAssertFalse(cancel.exists, app.debugDescription)
+    XCTAssertTrue(choose.isHittable)
   }
 
   func testQuarter() {

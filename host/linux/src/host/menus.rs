@@ -54,7 +54,7 @@ impl<
     }
 
     pub(super) fn close_dialog(&mut self, id: &str, request: bool) -> Result<(), String> {
-        let Some(node) = self.find(id) else {
+        let Some(node) = dialog(&self.companion, id) else {
             return Ok(());
         };
         if !self.companion.open_modals.iter().any(|s| s == id) {

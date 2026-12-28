@@ -34,6 +34,21 @@ pub fn left_out(
             .unwrap();
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
+    let manifest = app.join("app.json");
+    let original = std::fs::read(&manifest).unwrap();
+    let mut configured: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    configured["host"]["android"]["abis"] = serde_json::json!(["armeabi-v7a"]);
+    let option = installed(&["build", "android", "--plan", "--abis", "armeabi-v7a"]);
+    std::fs::write(&manifest, configured.to_string()).unwrap();
+    let setting = installed(&["build", "android", "--plan"]);
+    std::fs::write(&manifest, original).unwrap();
+    for refused in [option, setting] {
+        let message = refused["findings"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("armeabi-v7a") && message.contains("source"),
+            "{refused}"
+        );
+    }
     let plan = installed(&["build", "android", "--plan"]);
     let [warning] = plan["findings"].as_array().unwrap().as_slice() else {
         panic!("expected one warning: {plan}");
@@ -70,6 +85,7 @@ pub fn left_out(
         for (args, development) in [
             (&[][..], true),
             (&["--profile", "direct"], true),
+            (&["--abis", "arm64-v8a"], true),
             (&["--profile", "app-drop"], false),
             (&["--release"], false),
         ] {
@@ -80,6 +96,11 @@ pub fn left_out(
             assert!(build.status.success(), "{args:?}: {build:?}");
             let steps = String::from_utf8_lossy(&build.stderr);
             assert_eq!(steps.contains("--all-features"), development, "{steps}");
+            assert_eq!(
+                steps.contains("--abis arm64-v8a"),
+                args.contains(&"--abis"),
+                "{steps}"
+            );
             let text = String::from_utf8_lossy(&build.stdout);
             let share = "For an APK to give to someone, run exact build android --profile app-drop";
             assert_eq!(text.contains(share), development, "{text}");

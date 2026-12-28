@@ -40,14 +40,14 @@ final class LineRoomTest {
         var draw = new CanvasPrimitives(1, measurer, new ExactVectorRenderer(new AssetManager()), new ExactThemeState());
         var node = new SceneNode(1);
         node.setText("山");
-        draw.drawTextFast(new Canvas(), node, 300, 0);
+        draw.drawTextFast(new Canvas(), node, 300, 0, null);
         var layout = node.getCachedLayout();
         same(true, layout != null, "a glyph of another font needs a layout");
         var field = TextMeasurer.class.getDeclaredField("drawPaints");
         field.setAccessible(true);
         var paints = (Map<?, ?>) field.get(measurer);
         paints.clear();
-        draw.drawTextFast(new Canvas(), node, 300, 0);
+        draw.drawTextFast(new Canvas(), node, 300, 0, null);
         same(true, paints.isEmpty() && node.getCachedLayout() == layout, "a cached layout draws without another paint");
     }
 

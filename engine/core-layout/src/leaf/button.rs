@@ -1,5 +1,5 @@
 use super::*;
-use exact_core::layout_seam::{point_units, ButtonMetrics, ButtonRequest};
+use exact_core::layout_seam::{measured_button_size, point_units, ButtonMetrics, ButtonRequest};
 
 pub(crate) fn configured(
     style: &ComputedStyle,
@@ -29,6 +29,7 @@ pub(crate) fn configured(
         return None;
     }
     let btn_style = exact_core::layout_seam::measured_button_ordinal(btn_style)?;
+    let size = measured_button_size(size as u8, style.text_limit() as u8);
     Some(([btn_style, size], source.buttons()?.clone()))
 }
 

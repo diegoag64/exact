@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) const DISPLAYS: [Display; 4] =
     [Display::Block, Display::Flex, Display::None, Display::Grid];
-pub(super) const ALIGNS: [Align; 7] = [
+pub(super) const ALIGNS: &[Align] = &[
     Align::Start,
     Align::Center,
     Align::End,
@@ -10,6 +10,14 @@ pub(super) const ALIGNS: [Align; 7] = [
     Align::FlexStart,
     Align::FlexEnd,
     Align::Baseline,
+    #[cfg(exact_safe_alignment)]
+    Align::SafeCenter,
+    #[cfg(exact_safe_alignment)]
+    Align::SafeEnd,
+    #[cfg(exact_safe_alignment)]
+    Align::SafeFlexStart,
+    #[cfg(exact_safe_alignment)]
+    Align::SafeFlexEnd,
 ];
 pub(super) const DIRS: [Direction; 2] = [Direction::Ltr, Direction::Rtl];
 
@@ -77,7 +85,7 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
         4 => V::Color(u32_le(input)?),
         5 => V::Display(pick(&DISPLAYS, input)?),
         6 => V::FlexDirection(pick(&FlexDirection::BY_TAG, input)?),
-        7 => V::Align(pick(&ALIGNS, input)?),
+        7 => V::Align(pick(ALIGNS, input)?),
         8 => V::Direction(pick(&DIRS, input)?),
         12 => V::Keyword(short(input)?),
         14 => V::NamedFont(short(input)?),

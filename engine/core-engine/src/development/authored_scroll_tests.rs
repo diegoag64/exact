@@ -1021,3 +1021,72 @@ fn authored_text_reports_line_and_width_limits() {
         );
     }
 }
+
+/// A windowed strip of 2,000 squares and an application that hears it.
+const STRIP: &str = r#"component App:
+  state count = 2000
+  state left = 0 - 1
+  state top = 0 - 1
+  state first = ""
+  state wide = 0
+  state pages = 0
+  action moved(x: number, y: number, e: ScrollEvent):
+    left = x
+    top = y
+    first = e.firstVisibleKey ?? ""
+    wide = e.scrollWidth
+  action more:
+    pages = pages + 1
+  action jump:
+    scrollIntoView("strip", 1500, inline="start")
+  action near:
+    scrollIntoView("strip", 1502)
+  view:
+    column width="100%":
+      list id="strip" testId="strip" listStyle="none" virtualized=true display="flex" width="100%" height=96 gap=8 estimated-item-width=96 scroll=moved reachend=more:
+        for i in range(count) key=i:
+          view width=96 height=96 testId=`item-${i}`
+      button "Jump" press=jump testId="jump"
+      button "Near" press=near testId="near"
+"#;
+
+#[test]
+fn a_horizontal_list_scrolls_reveals_and_reports_along_its_row() {
+    let (_dir, mut engine) = open(STRIP, true);
+    let port = node(&mut engine, "strip");
+    assert_eq!(engine.test_scroll_horizontal(port), Some(true));
+    let built = |engine: &mut CoreEngine| {
+        let mut shown = Vec::new();
+        for i in 0..2000 {
+            let test_id = format!("item-{i}");
+            if let Ok(Answered::Node(Some(_))) = engine.sync(Question::Find { test_id }) {
+                shown.push(i);
+            }
+        }
+        shown
+    };
+    let heard = |engine: &CoreEngine| {
+        let names = ["left", "top", "first", "wide", "pages"].map(String::from);
+        engine.state(&names).unwrap().join(" ")
+    };
+    let width = f64::from(DEFAULT_VIEWPORT.width);
+    let content = 2000. * 104. - 8.;
+    assert!(built(&mut engine).len() < 20);
+
+    scroll(&mut engine, "strip", ScrollMotion::Offset(1050.));
+    assert_eq!(travelled(&mut engine, "strip"), [1050., 0.]);
+    assert_eq!(heard(&engine), format!("1050 0 \"10\" {content} 0"));
+
+    press(&mut engine, "jump");
+    assert_eq!(travelled(&mut engine, "strip"), [156_000., 0.]);
+    let shown = built(&mut engine);
+    assert!(shown.contains(&1500) && shown.len() < 20, "{shown:?}");
+    // An item in view stays where it is, as `inline` is `nearest` unless a call names it.
+    press(&mut engine, "near");
+    assert_eq!(travelled(&mut engine, "strip"), [156_000., 0.]);
+
+    scroll(&mut engine, "strip", ScrollMotion::End);
+    assert_eq!(travelled(&mut engine, "strip"), [content - width, 0.]);
+    assert!(built(&mut engine).len() < 20);
+    assert!(heard(&engine).ends_with(" 1"));
+}

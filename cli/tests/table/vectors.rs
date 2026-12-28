@@ -1,4 +1,4 @@
-use super::{finding, finding_sites, run};
+use super::{android::run_app, finding, finding_sites, run};
 
 #[test]
 fn every_window_host_draws_a_loop_in_a_drawing_or_in_its_group() {
@@ -155,6 +155,27 @@ fn android_draws_shapes_that_follow_data() {
             assert!(issue.expected.as_deref().unwrap().contains(fix), "{shape}");
         }
     }
+}
+
+#[test]
+fn a_view_box_from_state_names_the_way_out() {
+    let source = "component App:
+  state x = 0
+  action go:
+    x = x + 1
+  view:
+    column:
+      button \"Go\" press=go
+      svg width=20 height=20 viewBox=`${x} 0 20 20`:
+        path d=\"M0 0L9 9\" stroke=\"red\"
+";
+    for host in ["android", "ios", "macos"] {
+        let out = run_app(&format!("exact check {host}"), source);
+        assert_eq!(out.exit_code, 1, "{host}");
+        let said = format!("{:?}", out.findings);
+        assert!(said.contains("compute the points in its units"), "{said}");
+    }
+    assert_eq!(run_app("exact check web", source).exit_code, 0);
 }
 
 #[test]

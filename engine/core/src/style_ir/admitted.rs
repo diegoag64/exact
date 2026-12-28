@@ -32,7 +32,7 @@ fn candidates() -> Vec<StyleValue> {
     out.extend(wire::DISPLAYS.map(V::Display));
     out.extend(FlexDirection::BY_TAG.map(V::FlexDirection));
     out.extend(wire::DIRS.map(V::Direction));
-    out.extend(wire::ALIGNS.map(V::Align));
+    out.extend(wire::ALIGNS.iter().copied().map(V::Align));
     out.extend((0..=10).chain([700]).map(V::Keyword));
     out.extend((0..2).filter(|&id| named::valid(id)).map(V::NamedFont));
     out

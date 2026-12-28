@@ -77,31 +77,58 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         })
     }
 
-    /// The visits whose content is hidden: each off the selected tab, where a tab is
-    /// declared; each under a later full-screen entry; and each under a later entry pushed
-    /// onto its own stack (its modal group) in its outlet and column. A sheet, and a page
-    /// pushed inside it, leave the entries under the sheet shown. The order is the router's,
-    /// tab by tab: an entry's own order is local to its stack on a native host.
     pub(super) fn hidden_entries(&self) -> BTreeSet<u64> {
-        use exact_scene::Presentation;
         let mut hidden = BTreeSet::new();
+        // A holder starts eligible. Only visits that withdraw it belong in this set.
+        self.visit_visibility(
+            true,
+            |_| Some(true),
+            |id, _| {
+                hidden.insert(id);
+            },
+        );
+        hidden
+    }
+
+    /// Report changes for retained visits against the consumer's last delivery.
+    /// A new visit has no previous value. Removal ends its owner's lifetime.
+    /// Native stack orders are local to a tab, so walk the router from front
+    /// to back. Only the projection assigns outlets,
+    /// columns and hidden panes, including after a resize at the same URL.
+    pub(super) fn visit_visibility(
+        &self,
+        foreground: bool,
+        previous: impl Fn(u64) -> Option<bool>,
+        mut changed: impl FnMut(u64, bool),
+    ) {
+        use exact_scene::Presentation;
         let Some(session) = &self.session else {
-            return hidden;
+            return;
         };
         let Some((routes, value)) = session.route() else {
-            return hidden;
+            return;
         };
         let Some(router) = routes.router(value) else {
-            return hidden;
+            return;
         };
-        // The router supplies the visits. Only the scene projection assigns outlets.
+        let mut report = |id, visible| {
+            if previous(id) != Some(visible) {
+                changed(id, visible);
+            }
+        };
+        if !foreground {
+            for visit in router.tabs.iter().flat_map(|tab| &tab.stack) {
+                report(visit.id, false);
+            }
+            return;
+        }
         // A synchronous question can arrive before the changed scene is taken.
         let pending;
         let projection = match &self.view.last {
             Some(last) if !self.view.status.dirty() => last,
             _ => {
                 let Ok((live, _)) = self.view.project::<EDITS>(&session.style_reader()) else {
-                    return hidden;
+                    return;
                 };
                 pending = live;
                 &pending
@@ -112,7 +139,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let mut fullscreen = false;
         for tab in router.tabs.iter().rev() {
             if tabbed && tab.name != router.tab {
-                hidden.extend(tab.stack.iter().map(|visit| visit.id));
+                for visit in tab.stack.iter().rev() {
+                    report(visit.id, false);
+                }
                 continue;
             }
             for visit in tab.stack.iter().rev() {
@@ -120,9 +149,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     continue;
                 };
                 let stack = (entry.outlet, entry.column, entry.modal_group);
-                if fullscreen || pushed.contains(&stack) {
-                    hidden.insert(visit.id);
-                }
+                let visible = !entry.pane_hidden() && !fullscreen && !pushed.contains(&stack);
+                report(visit.id, visible);
                 if entry.presentation == Presentation::FullScreen as u32 {
                     fullscreen = true;
                 } else if entry.presentation == Presentation::Push as u32 {
@@ -130,6 +158,5 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
         }
-        hidden
     }
 }

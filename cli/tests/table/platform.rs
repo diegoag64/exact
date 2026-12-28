@@ -319,6 +319,16 @@ fn the_web_and_macos_supply_the_keys_of_a_toolbar_and_a_grid() {
                 "{host} {role}: {:?}",
                 out.findings
             );
+            // The keys of a text field in the group are its own.
+            let typed = body.replace("text heard", "").replace("ROLE", &written);
+            let typed = typed.trim_end().to_owned() + "\n  input aria-label=\"Find\" keydown=hear";
+            let out = run_app(&format!("exact check {host}"), &app(names, &typed));
+            assert_eq!(
+                finding(&out, id).is_some(),
+                !matches!(host, "web" | "macos" | "ios"),
+                "{host} {role}: {:?}",
+                out.findings
+            );
             // Only a toolbar can be a native bar.
             let placed = source(&format!("{written} toolbarPlacement=\"bottom\""));
             let out = run_app(&format!("exact check {host}"), &placed);
@@ -372,21 +382,49 @@ fn a_check_says_where_a_shared_element_does_not_move() {
         };
         assert_eq!(found, expected, "{host}: {:?}", out.findings);
         if host != "android" {
-            let label = source.replace("box shared", "text \"Find\" shared");
-            let label = run_app(&format!("exact check {host}"), &label);
-            let row = "keep it mounted in one row with `-exact-layout-transition`";
-            assert!(
-                format!("{:?}", label.findings).contains(row),
-                "{:?}",
-                label.findings
+            let label = source.replace(
+                "box shared",
+                r#"text "Find" -exact-layout-transition="300ms ease" shared"#,
             );
-            assert!(
-                !format!("{:?}", out.findings).contains(row),
-                "{:?}",
-                out.findings
-            );
+            let checked = run_app(&format!("exact check {host}"), &label);
+            assert_eq!(checked.exit_code, 0);
+            assert!(checked.findings.is_empty(), "{:?}", checked.findings);
+            for timing in ["none", "0s"] {
+                let still = label.replace("300ms ease", timing);
+                let out = run_app(&format!("exact check {host}"), &still);
+                assert_eq!(out.exit_code, 0);
+                assert_eq!(out.findings.len(), 1, "{host} {timing}: {:?}", out.findings);
+                assert_eq!(out.findings[0].id, "check.warning");
+            }
+            for (element, instead) in [
+                (
+                    "text \"Find\"",
+                    "give both texts the same name and an `-exact-layout-transition`",
+                ),
+                (
+                    "image \"https://example.com/p.png\" aria-label=\"Photo\" width=100",
+                    "keep one `image` mounted with `-exact-layout-transition`",
+                ),
+            ] {
+                let source = source.replace("box shared", &format!("{element} shared"));
+                let told = run_app(&format!("exact check {host}"), &source).findings;
+                assert!(format!("{told:?}").contains(instead), "{told:?}");
+                assert!(
+                    !format!("{:?}", out.findings).contains(instead),
+                    "{:?}",
+                    out.findings
+                );
+            }
         }
     }
+    let web = run_app("exact check web", source);
+    assert_eq!(web.exit_code, 1, "{:?}", web.findings);
+    let why = "The web moves a `sharedElement` only while pages slide";
+    assert!(
+        web.findings.iter().any(|f| f.message.contains(why)),
+        "{:?}",
+        web.findings
+    );
     let screens = "routes nav
   home \"/\"
   card \"/card\"
@@ -861,7 +899,7 @@ fn a_native_host_names_a_grid_template_that_changes_and_what_to_write() {
 }
 
 #[test]
-fn a_mac_offers_only_a_video_for_a_player_event() {
+fn an_apple_host_offers_both_players_for_a_player_event() {
     let source = |tag: &str| {
         format!(
             r#"component App:
@@ -883,19 +921,14 @@ fn a_mac_offers_only_a_video_for_a_player_event() {
         let files: Files = &[("app.contract", source.as_bytes()), ("app.json", app)];
         run(&format!("exact check {host}"), files).0
     };
-    for (host, repair) in [
-        ("macos", "Put this handler on a `video`."),
-        ("ios", "Put this handler on a `video` or an `audio`."),
-    ] {
+    for host in ["macos", "ios"] {
         let out = check(host, "text");
         let refused = finding(&out, "handlers.player-target").unwrap();
+        let repair = "Put this handler on a `video` or an `audio`.";
         assert!(refused.message.ends_with(repair), "{host}: {refused:?}");
         for player in ["video", "audio"] {
-            assert_eq!(
-                check(host, player).exit_code == 0,
-                repair.contains(&format!("`{player}`")),
-                "{host} {player}"
-            );
+            let out = check(host, player);
+            assert_eq!(out.exit_code, 0, "{host} {player}: {:?}", out.findings);
         }
     }
 }
@@ -951,10 +984,8 @@ fn an_apple_host_names_the_property_it_cannot_transition() {
 }
 
 #[test]
-fn an_ios_menu_points_at_the_image_name_it_does_not_read() {
-    let check = |image: &str, row: &str| {
-        let source = format!(
-            r#"component App:
+fn an_ios_menu_reads_the_image_alternative() {
+    let source = r#"component App:
   state n = 0
   action add:
     n = n + 1
@@ -962,44 +993,73 @@ fn an_ios_menu_points_at_the_image_name_it_does_not_read() {
     column:
       button "Open" popovertarget="more"
       column id="more" popover="auto" role="menu":
-        button popovertarget="more" popovertargetaction="hide" press=add {row}:
-          image "symbol:add" {image}
-          text "Add"
-      button press=add:
-        image "symbol:add" alt="Outside the menu"
-      text `${{n}}`
-"#
-        );
-        let (out, _) = run("exact check ios", &[("app.contract", source.as_bytes())]);
-        assert_eq!(out.exit_code, 0, "{image}: {:?}", out.findings);
-        let named = out
-            .findings
-            .iter()
-            .filter(|f| {
-                f.message
-                    .contains("does not read the `alt` or `aria-label`")
-            })
-            .map(|f| {
-                let range = f.range.as_ref().unwrap();
-                source[range.start..range.end].to_owned()
-            });
-        named.collect::<Vec<_>>()
-    };
-    for decorative in [
-        "",
-        r#"alt="""#,
-        "aria-hidden=true",
-        r#"alt="Plus" aria-hidden=true"#,
-    ] {
-        assert_eq!(check(decorative, ""), [""; 0], "{decorative}");
+        button popovertarget="more" popovertargetaction="hide" press=add:
+          image "symbol:sf/folder" alt="Folder"
+          text "Archive"
+          text "Personal"
+      text `${n}`
+"#;
+    let files: Files = &[("app.contract", source.as_bytes())];
+    for host in ["ios", "macos"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
     }
-    for attribute in ["alt", "aria-label"] {
-        let name = format!("{attribute}=\"Plus\"");
-        assert_eq!(check(&name, ""), [attribute]);
-        assert_eq!(
-            check(&name, r#"aria-label="Add a plus""#),
-            [""; 0],
-            "{name}"
+    for host in ["linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.message.contains("symbol:sf/folder")
+                    && f.message.contains("portable symbol")),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
+}
+
+#[test]
+fn the_web_and_android_show_a_file_and_the_other_hosts_name_the_command() {
+    let source = r#"component App:
+  action show:
+    showFile(PATH)
+  view:
+    button "Show" press=show
+"#;
+    let check = |host: &str, path: &str, grants: &str| {
+        let app = r#"{"app":{"id":"org.example.plan","name":"Plan"},"modules":["app-sources"],"grants":[GRANTS]}"#;
+        let app = app.replace("GRANTS", grants);
+        let source = source.replace("PATH", path);
+        // This form of the app's web module needs no TypeScript tools.
+        let module = "export const implementation = () => ({shareFiles: paths => paths.map(path => new File([], path))});";
+        let files: Files = &[
+            ("app.contract", source.as_bytes()),
+            ("app.json", app.as_bytes()),
+            ("modules/web/index.mjs", module.as_bytes()),
+        ];
+        run(&format!("exact check {host}"), files).0
+    };
+    let granted = r#""fs.read app:/data""#;
+    let plan = r#""app:/data/plan.pdf", title="Plan.pdf""#;
+    for host in ["android", "web"] {
+        let out = check(host, plan, granted);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+    let key = "command.showFile";
+    let out = check("android", r#""app:/cache/plan.pdf""#, granted);
+    assert_eq!(finding_sites(&out, key), [("app.contract", 3)]);
+    for (host, says) in [
+        ("ios", "can open the file in Quick Look"),
+        ("macos", "can open the file in Quick Look"),
+        ("linux", "show a `link` to the web address"),
+        ("windows", "show a `link` to the web address"),
+    ] {
+        let out = check(host, plan, granted);
+        let said = format!("{:?}", out.findings);
+        assert_ne!(out.exit_code, 0, "{host}");
+        assert!(
+            said.contains("showFile") && said.contains(says),
+            "{host}: {said}"
         );
     }
 }
@@ -1098,6 +1158,43 @@ component App:
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
 }
 
+/// `width` and `height` keep the refusal from being about the whole viewport.
+#[test]
+fn only_the_web_and_android_say_how_the_screen_is_turned() {
+    for field in ["orientationType: string", "orientationAngle: number"] {
+        let source = |fields: &str| {
+            format!("type Screen = {{ {fields} }}\ncomponent App:\n  resource v = exactViewport() as shape Screen\n  view:\n    text `${{v.width}}`\n")
+        };
+        let turned = source(&format!("width: number, height: number, {field}"));
+        let sized = source("width: number, height: number");
+        for host in ["web", "android", "ios", "macos", "linux", "windows"] {
+            let check = |source: &str| {
+                let files: Files = &[
+                    ("app.contract", source.as_bytes()),
+                    (
+                        "app.json",
+                        br#"{"app":{"id":"org.exact.turn","name":"Turn"}}"#,
+                    ),
+                ];
+                run(&format!("exact check {host}"), files).0
+            };
+            assert_eq!(check(&sized).exit_code, 0, "{host}");
+            let out = check(&turned);
+            if ["web", "android"].contains(&host) {
+                assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+                continue;
+            }
+            assert_eq!(out.findings.len(), 1, "{host}: {:?}", out.findings);
+            let message = &out.findings[0].message;
+            assert!(
+                message.contains("Only the web and Android answer `orientationType` and `orientationAngle` so far.")
+                    && message.contains("`width > height`"),
+                "{host}: {message}"
+            );
+        }
+    }
+}
+
 #[test]
 fn seeded_reminder_destination_needs_a_host_that_delivers_it() {
     let source = br#"use scheduleLocal as post from "@exact/notifications"
@@ -1118,7 +1215,7 @@ component Notes:
             &format!("exact check {host}"),
             &[("app.contract", source), ("app.json", manifest.as_bytes())],
         );
-        if matches!(host, "android" | "ios") {
+        if matches!(host, "android" | "ios" | "macos") {
             assert_eq!(out.exit_code, 0, "{:?}", out.findings);
             continue;
         }
@@ -1128,5 +1225,31 @@ component Notes:
             "{host} {:?}",
             out.findings
         );
+    }
+}
+
+#[test]
+fn only_ios_reports_reduced_resource_usage() {
+    let source = r#"type Media = { prefersReducedResourceUsage: bool }
+component App:
+  resource media = exactViewport() as shape Media
+  view:
+    text (media.prefersReducedResourceUsage ? "Current page only" : "Prefetch next page")
+"#;
+    for host in ["ios", "macos", "android", "linux", "windows", "web"] {
+        let out = run_app(&format!("exact check {host}"), source);
+        if host == "ios" {
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        } else {
+            assert_ne!(out.exit_code, 0, "{host}");
+            assert!(
+                out.findings.iter().any(|f| {
+                    f.message.contains("prefersReducedResourceUsage")
+                        && f.message.to_lowercase().contains("remove")
+                }),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
     }
 }

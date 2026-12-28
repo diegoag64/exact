@@ -222,6 +222,12 @@ pub(super) fn populate_all_sides_for_node(
             .hover_feedback
             .insert(key, (HoverFeedback { node, flags: 1, ..Default::default() }, String::new()));
         sides.sparse.scroll_zooms.insert(key, (ScrollZoom::new(node, 4.), String::new()));
+        sides.sparse.text_size_limits.insert(key, (TextSizeLimit::new(node, 7), String::new()));
+        sides
+            .sparse
+            .text_line_inks
+            .insert(key, (TextLineInk { node, lines: 3, ..Default::default() }, String::new()));
+        sides.sparse.image_stand_ins.insert(key, (ImageStandIn::new(node, 250.), "b.png".into()));
         sides.sparse.runtime_vectors.insert(
             key,
             (
@@ -397,6 +403,7 @@ pub(super) fn populate_all_sides_for_node(
         sides.foreground_blurs.insert(key, (ForegroundBlur::new(node, 3.), String::new()));
         sides.scroll_edges.insert(key, (ScrollEdge::new(node, 1, 0, 0, 0), String::new()));
         sides.sparse.slider_limits.insert(key, (SliderLimits::new(node, 2., 4.), String::new()));
+        sides.sparse.keyboard_contexts.insert(key, (KeyboardContext::new(node), "word".into()));
         sides.sparse.suggestions.insert(key, (Suggestion::new(node), "とうきょう".into()));
         sides
             .form_controls

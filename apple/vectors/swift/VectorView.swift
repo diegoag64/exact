@@ -397,11 +397,12 @@ public final class VectorView: UIView {
   }
 
   #if VECTOR_MOTION
-    /// Follow the outline that the layer of a shape now has, or that it hides.
+    /// Follow the outline that the layer of a shape now has.
     private func reshape(_ node: Int, _ layer: CAShapeLayer, _ outline: CGPath?, closed: Bool) {
       var outline = outline
       if let shape = record.nodes[node].shape, record.nodes[node].dashed, let path = layer.path {
-        outline = layer.redash(shape, along: path) ? outline?.enlarged : nil
+        layer.redash(shape, along: path)
+        outline = outline?.enlarged
       }
       guard let timing = record.nodes[node].motion[.outline] else { return }
       layer.reshape(from: outlines[node], to: outline, closed: closed, timing, by: animation)

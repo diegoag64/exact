@@ -10,6 +10,25 @@ internal const val PHOTO_HANDLE = 24
 /** `touch-action="manipulation"` in the policy: a scroller that zooms has no double tap. */
 internal const val MANIPULATION = 32
 
+/** The ways a scroller can go. A finger that moves left scrolls to the right. */
+internal const val PAN_LEFT = 1
+internal const val PAN_RIGHT = 2
+internal const val PAN_UP = 4
+internal const val PAN_DOWN = 8
+internal const val PAN_X = PAN_LEFT or PAN_RIGHT
+internal const val PAN_Y = PAN_UP or PAN_DOWN
+internal const val PAN_ALL = PAN_X or PAN_Y
+
+/** The bits of the policy that hold directions of `touch-action` beside its low two. */
+private const val DIRECTIONS = 3 shl 8
+
+/** The policy without the place where a pan can start. */
+internal const val POLICY_KIND = 63 or DIRECTIONS
+
+/** The way that a drag asks the scrollers to go. */
+internal fun panWay(dx: Float, dy: Float) =
+    if (horizontalDrag(dx, dy)) { if (dx < 0f) PAN_RIGHT else PAN_LEFT } else if (dy < 0f) PAN_DOWN else PAN_UP
+
 internal data class CanvasMotion(
     val kind: Int, val depth: Int, val policy: Int,
     val tx: Float, val ty: Float, val scale: Float,
@@ -19,8 +38,17 @@ internal data class CanvasMotion(
     val immediate: Int = 0, val rotateTiming: CanvasTiming? = null, val rotate: Float = 0f,
     val scaleY: Float = scale, val keyframes: String? = null,
 ) {
-    // Only the low two bits restrict scrolling. Layout pan listeners occupy bits 2–4.
-    val touch get() = policy and 3
+    /**
+     * The ways that `touch-action` closes to a scroll. `pan_policy` in `presentation.rs` writes the bits.
+     * Layout pan listeners occupy bits 2–4.
+     */
+    val closed: Int get() {
+        val right = policy and 1
+        val down = right xor (policy shr 1 and 1)
+        val left = right xor (policy shr 8 and 1)
+        val up = down xor (policy shr 9 and 1)
+        return left or (right shl 1) or (up shl 2) or (down shl 3)
+    }
     val hasScale get() = scale != 1f || scaleY != 1f || timing != null
     /** Whether the drawn opacity can differ from the box's own. */
     val fades get() = opacityTiming != null || KEYFRAMES && keyframes != null
@@ -112,8 +140,8 @@ internal fun SceneState.readMotion(buf: ByteBuffer) {
         val policy = buf.int
         check((kind == 0 && depth == 0) ||
             ((kind == HEIGHT_HANDLE || kind == PHOTO_HANDLE) && depth in 1..MAX_SCENE_DEPTH))
-        val pans = if (node.zooms) policy and MANIPULATION.inv() else policy
-        val band = pans ushr 6 == 0 || (LAYOUT_PANS && (pans ushr 8) in 1..(Float.MAX_VALUE.toBits() ushr 7))
+        val pans = (if (node.zooms) policy and MANIPULATION.inv() else policy) and DIRECTIONS.inv()
+        val band = pans ushr 6 == 0 || (LAYOUT_PANS && (pans ushr 10) in 1..(Float.MAX_VALUE.toBits() ushr 9))
         check(pans in 0..3 || (kind == 0 && band && pans and 32 == 0 && pans and 4 != 0)) {
             "Invalid touch policy $policy for motion kind $kind"
         }
@@ -150,7 +178,7 @@ internal fun SceneState.readMotion(buf: ByteBuffer) {
             opacity == null && translate == null && rotateTiming == null && immediate == 0
         val prev = node.motion
         val sameBinding = prev != null && prev.kind == kind && prev.depth == depth &&
-            (prev.policy xor policy) and 63 == 0 && prev.scale == scale && prev.scaleY == scaleY && prev.timing == timing &&
+            (prev.policy xor policy) and POLICY_KIND == 0 && prev.scale == scale && prev.scaleY == scaleY && prev.timing == timing &&
             prev.opacityTiming == opacity && prev.translateTiming == translate && prev.immediate == immediate &&
             prev.rotateTiming == rotateTiming && prev.rotate == rotate && prev.keyframes == keyframes
         if (empty && prev == null) return@repeat

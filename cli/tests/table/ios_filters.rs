@@ -24,7 +24,7 @@ fn ios_reports_repeated_filter_elements_alongside_other_host_limits() {
   view:
     column:
       button "Count" press=count backgroundMaterial="glass"
-      dialog:
+      dialog aria-label="Count":
         ::backdrop:
           background-color="oklch(0.6 0.2 30)"
         svg:
@@ -587,21 +587,22 @@ component Panel(query: string):
 fn a_filter_and_a_missing_module_keep_their_own_declarations() {
     use exact_apple_tool::{build, Failure};
 
-    let source = r#"use PhotoAsset, pickMedia as attach from "@exact/photos"
+    let source = r#"use PartitionSummary, listPartitions as browse from "@exact/webview"
 component App:
   state query = "none"
-  mutation saved as shape PhotoAsset[]
+  mutation saved as shape PartitionSummary[]
   action record:
-    send saved = attach()
+    send saved = browse()
   action repeatRecord:
-    send saved = attach()
+    send saved = browse()
   view:
     column:
       text "Lake" filter=(query.trim())
       button "Record" press=record
       button "Again" press=repeatRecord
 "#;
-    let manifest = br#"{"app":{"id":"org.exact.test","name":"Test"},"packages":["@exact/photos"]}"#;
+    let manifest = br#"{"app":{"id":"org.exact.test","name":"Test"},
+        "packages":["@exact/webview"],"grants":["webview.partition.admin","webview.partition.attach"]}"#;
     let app = super::Scratch::new(&[("app.contract", source.as_bytes()), ("app.json", manifest)]);
     let options = build::Options {
         simulator: true,
@@ -615,9 +616,9 @@ component App:
     };
     for (key, name) in [
         ("style-binding.computed", "filter"),
-        ("modules.send", "attach"),
-        ("send.modules", "attach"),
-        ("completion.modules", "attach"),
+        ("modules.send", "browse"),
+        ("send.modules", "browse"),
+        ("completion.modules", "browse"),
     ] {
         let mut matching = findings.iter().filter(|f| f.actual.as_deref() == Some(key));
         let first = matching

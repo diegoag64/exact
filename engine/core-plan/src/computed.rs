@@ -353,6 +353,8 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::FONT_VARIANT_CAPS
                 | P::SYMBOL_VARIANT
                 | P::ALLOWS_TIGHTENING
+                | P::MAX_TEXT_SIZE
+                | P::TEXT_DECORATION_COLOR
                 | P::WEIGHT
                 | P::TEXT_ALIGN
                 | P::DIRECTION
@@ -368,6 +370,7 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::HYPHENS
                 | P::TEXT_WRAP_STYLE
                 | P::WRITING_MODE
+                | P::CONTENT_TRANSITION
                 | P::TEXT_BOX_TRIM
                 | P::TEXT_BOX_EDGE
         )
@@ -966,12 +969,14 @@ fn parse_scalar(
             .contains(&points)
             .then_some(Set(StyleValue::Percent(points as i32)));
     }
-    if property == P::COLOR {
+    if matches!(property, P::COLOR | P::TEXT_DECORATION_COLOR) {
         let raw = text()?;
         return Some(if css_wide(raw, &["currentcolor"]) {
             Clear
-        } else {
+        } else if property == P::COLOR {
             Set(srgb(raw)?)
+        } else {
+            Set(StyleValue::ColorPair(colour_pair(srgb(raw)?)?))
         });
     }
     if property == P::FONT_FAMILY {

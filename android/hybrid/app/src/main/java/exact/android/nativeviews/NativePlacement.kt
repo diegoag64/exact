@@ -128,6 +128,9 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
 
     private var panHit: CanvasHitResult? = null
 
+    /** `touch-action` closed the drag when it began. As on the canvas, that holds until the finger lifts. */
+    private var kept = false
+
     private fun measure() = hitTestScene(
         scene, root, canvas::restingTransform, downX, downY,
         nativeViewsEnabled = true, hiddenReorderRowId = canvas.hiddenReorderRowId(),
@@ -135,6 +138,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
 
     fun begin(event: MotionEvent) {
         panHit = null
+        kept = false
         canvas.getLocationOnScreen(canvasOrigin)
         path.clear()
         document = scene.generation
@@ -201,8 +205,12 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
             cancel()
             return 0
         }
+        if (kept) return 0
         if (LAYOUT_PANS && panHit?.choosePan(scene, root, dx, dy) != null) return HANDOFF_PAN
-        return scrollableAncestorAxes(scene, id, root, down = dy > 0f)
+        val ways = (if (dx < 0f) PAN_RIGHT else PAN_LEFT) or (if (dy < 0f) PAN_DOWN else PAN_UP)
+        val axes = scrollableAncestorAxes(scene, id, root, ways, if (horizontalDrag(dx, dy)) SCROLL_MASK_X else SCROLL_MASK_Y)
+        kept = axes == HANDOFF_CLOSED
+        return if (kept) 0 else axes
     }
 }
 

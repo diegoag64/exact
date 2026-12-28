@@ -139,6 +139,9 @@ final class PressFeedbackTest {
         t.expect("0.900 153 ffffffff", t.after(5000, 0), "still held");
         check(t.overlaySyncs == 2, "views over the canvas saw " + t.overlaySyncs + " changes");
         check(t.overlayFill == WHITE, "a native view over the pressed control painted the resting fill");
+        var picture = SharePicturesKt.sharePicture(t.canvas, t.button, 20000);
+        check(picture.getPixel(1, 1) == WHITE && t.button.getBgColor() == GREY,
+            "sharing must paint the pressed fill and restore the resting one");
         t.overlayFill = 0;
         t.canvas.onSceneUpdated();
         t.expect("0.900 153 ffffffff", t.after(16, 0), "held through an update");
@@ -488,6 +491,7 @@ final class PressFeedbackTest {
         holdInSheet();
         ContextPressTestKt.testContextPresses(PressFeedbackTest::canvas);
         PointerInputTestKt.testPointerInput(PressFeedbackTest::canvas);
+        TouchActionTestKt.testTouchActionDirections(PressFeedbackTest::canvas);
         heldThenLifted();
         lateFrame();
         quickTap();

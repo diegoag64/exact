@@ -35,10 +35,7 @@ fn select_checks_the_child_in_an_inactive_arm() {
                 && n.node_type == NodeType::Text as u8
         })
         .unwrap();
-    let result = DYNAMIC.admit_on(Gtk, &plan, |_, _| {}).unwrap();
-    let refused = result.missing.get("select.options");
-    assert_eq!(refused, Some(&1), "{:?}", result.missing);
-    for host in [UIKit, AppKit, AndroidCanvas] {
+    for host in [UIKit, AppKit, AndroidCanvas, Gtk] {
         let report = DYNAMIC.admit_on(host, &plan, |_, _| {}).unwrap();
         if FIXED_ONLY {
             assert_eq!(report.missing.get("select.options"), Some(&1));
@@ -50,7 +47,7 @@ fn select_checks_the_child_in_an_inactive_arm() {
         return;
     }
     plan.regions[1].parent = Some(select);
-    for host in [UIKit, AppKit, AndroidCanvas] {
+    for host in [UIKit, AppKit, AndroidCanvas, Gtk] {
         let mut sites = Vec::new();
         let admission = DYNAMIC
             .admit_on(host, &plan, |at, key| {
@@ -158,10 +155,9 @@ fn every_host_takes_headings_and_second_lines() {
     if FIXED_ONLY {
         return;
     }
-    for host in [UIKit, AppKit, AndroidCanvas] {
+    for host in [UIKit, AppKit, AndroidCanvas, Gtk] {
         assert!(refused(host).is_empty(), "{:?}", refused(host));
     }
-    assert_eq!(refused(Gtk), ["select.options"]);
     // The iOS and Android builds admit their plans here.
     let fixed = compile(
         r#"component App:

@@ -345,7 +345,8 @@ test('retained sections and rows follow changes to list membership and role', as
 
 test('each header names a list of rows before and after activation and insertion', async () => {
   async function check(tab, updated) {
-    const roles = await lists(tab, [[updated ? 'Done' : 'Actions', 2], ['Peaks', 2], ['Lakes', 2]]);
+    const roles = await lists(tab, [[updated ? 'Done' : 'Actions', 2], ['Peaks', 2], ['Lakes', 2],
+      [updated ? '' : 'Islands', 1], [updated ? 'Rivers' : '', 1]]);
     expect(roles('group').map(n => n.name.value)).toContain('Destinations');
     expect(roles('StaticText').filter(n => n.name.value === 'New')).toHaveLength(updated ? 2 : 0);
     expect(roles('note')).toHaveLength(updated ? 0 : 2);
@@ -796,11 +797,15 @@ async function paintedAt(tab, x, y) {
   return literal(above) !== literal(ink);
 }
 
-test('a footer that a condition shows leaves the field its focus, composition and undo', async () => {
+test('changing a header and footer leaves the field its focus, composition and undo', async () => {
   const field = `document.querySelector(${literal(testId('field'))})`;
   const read = () => page.evaluate(`(()=>{
     const input=${field}, [section, next]=document.querySelector(${literal(list)}).children;
-    const box=e=>e.getBoundingClientRect(), card=box(section.querySelector(':scope>div'));
+    const box=e=>e.getBoundingClientRect(), rows=section.querySelector(':scope>div'), card=box(rows);
+    const header=section.querySelector('header');
+    const name=rows.getAttribute('aria-labelledby');
+    if (input.value ? !header?.id || header.id!==name || header.textContent!=='Deck details' : header || name)
+      throw Error('The list must take its name from the current header');
     return [input===window.editor&&document.activeElement===input, input.value, input.selectionStart, input.selectionEnd,
       section.querySelectorAll(':scope>footer').length, box(section).bottom>card.bottom, box(next).top-box(section).bottom, window.composition];
   })()`);
@@ -844,6 +849,45 @@ test('a permanent footer shares the gap between windowed sections', async () => 
     expect(windowed, name).toEqual(whole);
   }
 });
+
+test('optional headings name only their own card and leave rows at full list positions', async () => {
+  const other = await tab();
+  const read = tab => tab.evaluate(`(()=>{
+    const list=document.querySelector('[data-testid=list]'), top=list.getBoundingClientRect().top-list.scrollTop;
+    return [...list.querySelectorAll('section')].map(section=>{
+      const card=section.querySelector('[role=list]'), header=section.querySelector('header');
+      const ref=card.getAttribute('aria-labelledby');
+      return [section.dataset.testid,card.firstElementChild.getBoundingClientRect().top-top,
+        header ? !!ref && document.getElementById(ref)===header : ref===null,header?.textContent??''];
+    });
+  })()`);
+  for (const development of modes) {
+    await navigate(cold, `heading-window-${development}`, true);
+    const baked = await read(cold);
+    expect(baked.some(([, , , title])=>title==='Week 0')).toBe(true);
+    expect(baked.every(([, , named])=>named)).toBe(true);
+    await navigate(other, `heading-whole-${development}`);
+    await page.send('Page.bringToFront');
+    await navigate(page, `heading-window-${development}`);
+    for (const selected of [0, 2, 12, 0]) {
+      for (const tab of [other, page]) {
+        await tab.evaluate(`document.querySelector('[data-testid=list]').scrollTop=${selected===12?400:32}`);
+        const button = `[data-testid=choose-${selected}]`;
+        await fixtureReady(tab, button, `!!document.querySelector('${button}')`);
+        await tab.evaluate(`document.querySelector('${button}').click()`);
+        await fixtureReady(tab, 'new heading', `document.querySelector('[data-testid=day-${selected}] header')?.textContent==='Week ${selected}'`);
+      }
+      const expected = new Map((await read(other)).map(([id,...place])=>[id,place]));
+      await fixtureReady(page, 'row positions', 'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
+      const mounted = await read(page);
+      expect(mounted.length).toBeLessThan(expected.size);
+      for (const [id,y,named,title] of mounted) {
+        expect(named, id).toBe(true);
+        expect([y,named,title], id).toEqual(expected.get(id));
+      }
+    }
+  }
+}, 60000);
 
 test('a windowed section with an optional footer stands where the whole list puts it', async () => {
   // Each mounted section and the height of the content, from the top of the content.
@@ -1138,14 +1182,14 @@ test('compact spacing keeps the first card and closes the gaps, whole and window
 test('a strong heading is larger than the ordinary one, wraps and names its rows', async () => {
   for (const mode of modes) {
     await navigate(page, `look-days-${mode}`);
-    const [strong, ordinary] = await page.evaluate(`['heading','ordinary'].map(id=>{
+    const [strong, ordinary, medium] = await page.evaluate(`['heading','ordinary','medium'].map(id=>{
       const header=document.querySelector('[data-testid='+id+']'), label=header.firstElementChild;
       const s=getComputedStyle(label), b=label.getBoundingClientRect();
       const card=header.parentElement.querySelector('[role=list]');
       return {tag:label.localName, size:parseFloat(s.fontSize), weight:s.fontWeight, height:b.height,
         left:b.left, named:card.getAttribute('aria-labelledby')===header.id};
     })`);
-    expect([strong.tag, strong.weight, strong.named, ordinary.named]).toEqual(['strong', '700', true, true]);
+    expect([strong.tag, strong.weight, medium.weight, strong.named, ordinary.named]).toEqual(['strong', '700', '500', true, true]);
     expect(strong.size).toBeGreaterThan(ordinary.size);
     expect(strong.left).toBe(ordinary.left);
     expect(strong.height).toBeGreaterThan(strong.size * 2);
@@ -1347,4 +1391,32 @@ test('a row that is a link underlines nothing, shows its focus and takes a press
       await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
     expect(await page.evaluate('window.pressed')).toBe('badge');
   });
+});
+
+test('a static card drops and regains the name of its optional heading', async () => {
+  await routed('static', async () => {
+    for (const shown of [true, false, true]) {
+      await fixtureReady(page, 'heading', `!!document.querySelector('[data-testid=static] header')===${shown}`);
+      expect(await page.evaluate(`(()=>{
+        const list=document.querySelector('[data-testid=static]');
+        return list.querySelector('[role=list]').getAttribute('aria-labelledby')===(list.querySelector('header')?.id??null);
+      })()`)).toBe(true);
+      await page.evaluate("document.querySelector('[data-testid=toggle]').click()");
+    }
+  });
+});
+
+test('the opening inset moves the next slot even when the ordinary height stays fixed', async () => {
+  // The 8 px heading exactly replaces a later card's top margin. Only the first slot changes height.
+  await navigate(page, 'fixed-false');
+  for (const shown of [true, false, true]) {
+    await fixtureReady(page, 'heading', `!!document.querySelector('[data-testid=short] header')===${shown}`);
+    await page.evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
+    expect(await page.evaluate(`(()=>{
+      const [first,next]=document.querySelectorAll('[data-testid=short] [data-section-pos]');
+      const box=n=>n.getBoundingClientRect();
+      return [box(first).height,box(next).top-box(first).top];
+    })()`)).toEqual(shown ? [82, 82] : [98, 98]);
+    await page.evaluate("document.querySelector('[data-testid=toggle]').click()");
+  }
 });

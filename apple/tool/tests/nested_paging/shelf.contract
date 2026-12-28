@@ -1,0 +1,11 @@
+component App:
+  view:
+    scroll height=640 overflow-x="hidden" overflow-y="scroll":
+      column height=1794 flex-shrink=0 background-color="#ffffff":
+        view height=160
+        view height=134 overflow="hidden":
+          view height=4
+          scroll display="flex" flex-direction="row" height=120 flex-shrink=0 overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory" -exact-scroll-clip-margin=8:
+            for color in ["#ff0000", "#00ff00", "#0000ff", "#ff00ff", "#00ffff"] key=color:
+              view width=175 height=120 flex-shrink=0 background-color=color box-shadow="0 -10px 0 #000000, 0 10px 0 #000000" scroll-snap-align="start"
+        view height=1500

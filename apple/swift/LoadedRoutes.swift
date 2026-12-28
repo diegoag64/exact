@@ -19,9 +19,11 @@ private final class LoadedRoutes {
 
   let insets: ExactInsetReaders
   var sizes: [UInt32: (style: UIModalPresentationStyle, width: CGFloat)] = [:]
+  var placements: [UInt32: Int] = [:]
   var preferences: [UInt32: Preferences] = [:]
   var routes: [UInt32: [Stop]] = [:]
-  var fitted: Set<UInt32> = []
+  var hasFit = false
+  var pages: [UInt32: [Stop]] = [:]
 
   init(_ session: UnsafeMutableRawPointer) {
     insets = exact_session_inset_readers(session)
@@ -39,31 +41,61 @@ private final class LoadedRoutes {
         table.preferences[route] = Preferences(
           edgeAttached: edge, scrollExpands: expands?.pointee,
           widthFollows: follows?.pointee, undimmed: limit)
+      },
+      { raw, route, placement in
+        guard let raw else { return }
+        let table = Unmanaged<LoadedRoutes>.fromOpaque(raw).takeUnretainedValue()
+        table.placements[route] = Int(placement)
       })
-    exact_session_route_stops(session, context) {
-      raw, route, index, unit, value in
+    exact_session_route_stops(session, context) { raw, route, index, unit, value in
       guard let raw, let unit else { return }
       let table = Unmanaged<LoadedRoutes>.fromOpaque(raw).takeUnretainedValue()
-      let name = String(cString: unit)
-      let id: Detent.Identifier
-      switch name {
-      case "medium": id = .medium
-      case "large": id = .large
-      default: id = .init("exact.route.\(route).\(name).\(index)")
-      }
-      if name == "fit" { table.fitted.insert(route) }
       table.routes[route, default: []].append(
-        Stop(declared: index, unit: name, value: value, id: id))
+        table.stop("route", route, index, String(cString: unit), value))
+    }
+    exact_session_page_stops(session, context) { raw, page, index, unit, value in
+      guard let raw, let unit else { return }
+      let table = Unmanaged<LoadedRoutes>.fromOpaque(raw).takeUnretainedValue()
+      table.pages[page, default: []].append(
+        table.stop("page", page, index, String(cString: unit), value))
     }
   }
 
-  func identifier(_ route: UInt32, _ index: Int) -> Detent.Identifier? {
-    guard index > 0 else { return nil }
-    return routes[route]?.first { $0.declared == index - 1 }?.id
+  private func stop(_ scope: String, _ key: UInt32, _ index: Int, _ name: String, _ value: Double)
+    -> Stop
+  {
+    if name == "fit" { hasFit = true }
+    let id: Detent.Identifier
+    switch name {
+    case "medium": id = .medium
+    case "large": id = .large
+    default: id = .init("exact.\(scope).\(key).\(name).\(index)")
+    }
+    return Stop(declared: index, unit: name, value: value, id: id)
+  }
+
+  @MainActor func stops(_ host: SessionView, _ route: UInt32, _ visit: UInt64) -> [Stop]? {
+    if let declared = routes[route] { return declared }
+    guard !pages.isEmpty, let tag = host.controllers[visit]?.viewIfLoaded?.tag,
+      let node = UInt32(exactly: tag), let page: ExactSceneSite = host.snapshot?.row(node, .site)
+    else { return nil }
+    return pages[page.site]
+  }
+
+  @MainActor func fits(_ host: SessionView, _ entry: ExactSceneEntry) -> Bool {
+    stops(host, entry.route, entry.visit)?.contains { $0.unit == "fit" } == true
   }
 
   @MainActor
   func apply(_ route: UInt32, to sheet: UISheetPresentationController) {
+    if #available(iOS 27.0, *), let placement = placements[route] {
+      switch placement {
+      case 1: sheet.preferredPlacement = .leading
+      case 2: sheet.preferredPlacement = .center
+      case 3: sheet.preferredPlacement = .trailing
+      default: sheet.preferredPlacement = .automatic
+      }
+    }
     guard let options = preferences[route] else { return }
     if options.edgeAttached { sheet.prefersEdgeAttachedInCompactHeight = true }
     if let expands = options.scrollExpands {
@@ -72,14 +104,14 @@ private final class LoadedRoutes {
     if let follows = options.widthFollows {
       sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = follows
     }
-    if let limit = identifier(route, options.undimmed) {
+    if let limit = routes[route]?.first(where: { $0.declared == options.undimmed - 1 })?.id {
       sheet.largestUndimmedDetentIdentifier = limit
     }
   }
 
   @MainActor
   func detents(_ host: SessionView, _ route: UInt32, _ visit: UInt64) -> [Detent]? {
-    routes[route]?.map { stop in
+    stops(host, route, visit)?.map { stop in
       switch stop.unit {
       case "medium": return .medium()
       case "large": return .large()
@@ -128,7 +160,17 @@ private final class LoadedRoutes {
   -> UISheetPresentationController.Detent.Identifier?
 {
   guard let row: ExactSceneChrome = view.snapshot?.row(root.node, .chrome),
-    row.selected_detent > 0
+    row.selected_detent > 0,
+    row.sheet_stops == 0 || row.sheet_stops & (1 << (row.selected_detent - 1)) != 0
   else { return nil }
-  return loadedRoutes(view)?.identifier(root.route, Int(row.selected_detent))
+  return loadedRoutes(view)?.stops(view, root.route, root.visit)?.first {
+    $0.declared == Int(row.selected_detent) - 1
+  }?.id
+}
+
+/// The stops of the route in declaration order.
+@MainActor private func sheetStopIds(_ view: SessionView, _ root: ExactSceneEntry)
+  -> [UISheetPresentationController.Detent.Identifier]?
+{
+  loadedRoutes(view)?.routes[root.route]?.sorted { $0.declared < $1.declared }.map(\.id)
 }

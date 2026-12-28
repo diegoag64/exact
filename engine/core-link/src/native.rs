@@ -139,7 +139,7 @@ pub fn admit_appkit_with_sites(
         host: AdmissionHost::AppKit,
     });
     let reach = Reach::Development;
-    link_product::<false>(p, false, images, false, target, true, reach, sites).map(drop)
+    link_product::<false>(p, false, images, false, target, true, reach, false, sites).map(drop)
 }
 
 /// Return the generated links and their property mask for archive selection.
@@ -152,11 +152,25 @@ pub fn emit_apple_with_sites(
     reach: Reach,
     gaps: &mut ProductGaps,
 ) -> Result<(String, u32), String> {
+    emit_apple_product(p, images, tier2, host, scene_admission, reach, false, gaps)
+}
+
+/// An App Intent consumes the tools table at packaging. Keep its entry points visible to every link analysis.
+pub fn emit_apple_product(
+    p: &Plan,
+    images: bool,
+    tier2: bool,
+    host: AdmissionHost,
+    scene_admission: Option<bool>,
+    reach: Reach,
+    intents: bool,
+    gaps: &mut ProductGaps,
+) -> Result<(String, u32), String> {
     let target = Some(NativeTarget {
         host,
         scene_admission,
     });
-    link_product::<true>(p, false, images, tier2, target, true, reach, gaps)
+    link_product::<true>(p, false, images, tier2, target, true, reach, intents, gaps)
         .map(|(src, _, mask)| (src, mask))
 }
 
@@ -316,8 +330,13 @@ pub fn enable_plan_updates(links: &mut String) {
         INLINE_SIDES,
         GRID_ROWS,
         ITEM_ORDER,
+        SAFE_ALIGNMENT,
+        FIXED_BOXES,
         TEXT_FIT,
+        NUMERALS,
         FACE_OPTIONS,
+        TEXT_SIZE_LIMIT,
+        DECORATION_INK,
         TEXT_LANGUAGE,
         REREADS,
         SHARED_ANSWERS,
@@ -670,6 +689,16 @@ pub fn admit_ios_with_sites(
     archive: IosArchive,
     sites: &mut ProductGaps,
 ) -> Result<Admission, String> {
+    admit_ios_product(plan, with_images, archive, false, sites)
+}
+
+pub fn admit_ios_product(
+    plan: &Plan,
+    with_images: bool,
+    archive: IosArchive,
+    intents: bool,
+    sites: &mut ProductGaps,
+) -> Result<Admission, String> {
     let links = DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Ios);
     let links = super::split_readers(links, archive == IosArchive::Account);
     admit_product(
@@ -678,6 +707,7 @@ pub fn admit_ios_with_sites(
         links,
         with_images,
         archive != IosArchive::Origin,
+        intents && archive == IosArchive::Standalone,
         sites,
     )
     .map(|(admission, _)| admission)
@@ -689,6 +719,7 @@ pub(super) fn admit_product(
     mut links: super::Links,
     with_images: bool,
     product: bool,
+    intents: bool,
     sites: &mut ProductGaps,
 ) -> Result<(Admission, u32), String> {
     *sites = ProductGaps::default();
@@ -702,15 +733,21 @@ pub(super) fn admit_product(
         links.property_mask |= exact_core_plan::IMAGES;
     }
     let mut reported = Reports::new();
-    let admission = links.admit_on(target, plan, |site, key| {
+    let mut admission = links.admit_on(target, plan, |site, key| {
         if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) {
             let (count, sites) = reported.entry(key.into()).or_default();
             *count += 1;
             sites.insert(site);
         }
     })?;
-    if host == AdmissionHost::UIKit && admission.missing.contains_key("table.profiles") {
+    if intents && host == AdmissionHost::UIKit {
+        admission.missing.remove("table.tools");
+    }
+    if matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && !admission.missing.is_empty()
+    {
         super::check_decorations(plan, host)?;
+    }
+    if host == AdmissionHost::UIKit && admission.missing.contains_key("table.profiles") {
         super::check_atoms(plan)?;
     }
     reported.retain(|key, _| admission.missing.contains_key(key));
@@ -748,8 +785,10 @@ pub(super) fn emit_for(
 ) -> Result<(String, bool), String> {
     let mut sites = ProductGaps::default();
     let reach = if dev { Reach::Development } else { Reach::Plan };
-    link_product::<true>(p, term, images, tier2, target, colours, reach, &mut sites)
-        .map(|(src, data, _)| (src, data))
+    link_product::<true>(
+        p, term, images, tier2, target, colours, reach, false, &mut sites,
+    )
+    .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn uses_open_srgb(
@@ -758,7 +797,7 @@ pub(super) fn uses_open_srgb(
     field: Option<exact_core_plan::paint::PaintField>,
 ) -> bool {
     use exact_core_plan::paint::PaintField as F;
-    id == StyleId::TextColor
+    matches!(id, StyleId::TextColor | StyleId::TextDecorationColor)
         || matches!(
             field,
             Some(F::Background | F::PressBackgroundColor | F::CaretColor | F::Border(_))
@@ -1118,7 +1157,7 @@ pub use android::{
 };
 
 /// On iOS, macOS and Linux, which play a transition and cannot yet skip it for one update.
-pub const MOTION_REPAIR: &str = "Remove `motion(transition=\"none\")` from this entry. Only the web and Android skip the transitions of one update. Here, bind `transition` to a state that each action sets, as in `transition=(still ? \"none\" : \"opacity 200ms ease\")`.";
+pub const MOTION_REPAIR: &str = "Remove `motion(transition=\"none\")` from this entry. The web, Android, iOS and macOS skip the transitions of one update. Here, bind `transition` to a state that each action sets, as in `transition=(still ? \"none\" : \"opacity 200ms ease\")`.";
 
 /// What an app can do where the host does not say when a motion ends.
 pub const MOTION_THEN_REPAIR: &str = "Remove `motion(…, then=…)` from this entry. Only the web runs an action when a motion ends. Here, run the action from a gated task's `after(ms, action)`, with the length that the motion declares.";

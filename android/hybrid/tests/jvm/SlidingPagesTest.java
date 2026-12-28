@@ -12,6 +12,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import kotlin.Unit;
 import static exact.android.CanvasPredictiveBackKt.*;
@@ -38,6 +39,12 @@ final class SlidingPagesTest {
 
     /** The element that the third page grows out of, or 0. */
     private int source = 0;
+
+    /** Whether the third page says how it comes in and goes away. */
+    private boolean plays;
+
+    /** The box that is scrolled 100 down, or 0. */
+    private int scrolls;
 
     /** Give the thumbnail its name after the closing page has been recorded. */
     private boolean returnsName;
@@ -113,6 +120,11 @@ final class SlidingPagesTest {
     /** `still` is what `motion(transition="none")` adds. */
     private void change(boolean still, int[] removed, int... pages) {
         for (int id : pages) scene.getNodes().get(id).setFlags(direction | (id == pages[pages.length - 1] ? 0 : FLAG_COVERED));
+        if (scrolls != 0) {
+            var port = scene.getNodes().get(scrolls);
+            port.setFlags(port.getFlags() | FLAG_SCROLLS);
+            port.setScrollY(100);
+        }
         var buf = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN);
         buf.putLong(now).putInt(0).put((byte) 0).putInt(1).putInt(1).putInt(removed.length);
         for (int id : removed) buf.putInt(id);
@@ -131,6 +143,11 @@ final class SlidingPagesTest {
             buf.put((byte) 0).put((byte) 0).put((byte) (1 | back)).put((byte) 0);
         }
         if (source != 0) buf.putInt(0x5A535243).putInt(1).putInt(3).putInt(source);
+        if (plays) {
+            byte[] wire = Base64.getEncoder().encode("lean".getBytes());
+            buf.putInt(0x4F4D4750).putInt(1).putInt(3);
+            for (int part = 0; part < 2; part++) buf.putFloat(200).putInt(wire.length).put(wire);
+        }
         if (still) buf.putInt(0x45584D54);
         scene.applyDelta(Arrays.copyOf(buf.array(), buf.position()));
         canvas.onSceneUpdated();
@@ -254,6 +271,161 @@ final class SlidingPagesTest {
         same(0, pictures(draw, "page-leaving").size(), "it is gone");
         same(true, shows(draw, RED) && layer(draw) > 100, "the page beneath fades in");
         trial.rests(RED, "the page beneath is in place");
+    }
+
+    /** The page is drawn as its keyframes say, live while it opens and as a picture while it closes. */
+    private static void playsKeyframes() {
+        // 10 px across, 20 down and a quarter of the height, half as wide, twice as high, turned.
+        PageKeyframesNative.LOOKS.put("lean", new double[][]{{10, 20, 0, 25, 0.5, 2, 30, 0.5}});
+        var trial = new SlidingPagesTest();
+        trial.plays = true;
+        trial.open();
+        var draw = trial.after(100);
+        same(true, shows(draw, RED) && shows(draw, GREEN) && layer(draw) == 255, "both pages show, the old one as it was");
+        var page = pictures(draw, "pb-exit").get(0);
+        same(0.5f, page.alpha, "the new page is half there");
+        var placed = draw.ops.subList(0, draw.drawn.get(page)).stream()
+            .filter(op -> List.of("translate", "rotate", "scale").contains(op.op) && (op.l != 0 || op.t != 0))
+            .map(op -> op.op + " " + op.l + " " + op.t).toList();
+        same(List.of("translate 10.0 195.0", "rotate 30.0 200.0", "scale 0.5 2.0"), placed, "where its keyframes have it");
+        trial.rests(GREEN, "the new page is in place");
+        trial.close();
+        draw = trial.after(100);
+        var picture = pictures(draw, "page-leaving").get(0);
+        same(List.of(10f, 195f, 0.5f, 2f, 30f, 0.5f),
+            List.of(picture.x, picture.y, picture.scaleX, picture.scaleY, picture.rotation, picture.alpha), "the old page goes the same way");
+        same(true, shows(draw, RED) && layer(draw) == 255, "over the page beneath");
+        trial.rests(RED, "the page beneath is in place");
+    }
+
+    /** How a page looks that has gone down this part of its height. */
+    private static double[] look(double part, double opacity) {
+        return new double[]{0, 0, 0, part * 100, 1, 1, 0, opacity};
+    }
+
+    /** A field on the page beneath shows once the page that sinks has left its place. */
+    private static void uncoversAField() {
+        var looks = new double[21][];
+        for (int at = 0; at <= 20; at++) looks[at] = look(at / 20.0, 1);
+        PageKeyframesNative.LOOKS.put("lean", looks);
+        var trial = new SlidingPagesTest();
+        trial.plays = true;
+        trial.view(2, KIND_FIELD);
+        trial.open();
+        trial.rests(GREEN, "the new page is in place");
+        trial.close();
+        for (float[] seen : new float[][]{{0, 0}, {50, 0}, {50, 1}, {50, 1}}) {
+            trial.after((int) seen[0]);
+            same(seen[1], uncovered(trial.canvas, 22), "the field while its page is uncovered");
+        }
+        trial.rests(RED, "the page beneath is in place");
+        same(1f, uncovered(trial.canvas, 22), "the field at rest");
+    }
+
+    /** Each view shows once the page that sinks has left the place where it is seen. */
+    private static void uncoversAViewWhereItIsSeen() {
+        var looks = new double[21][];
+        for (int at = 0; at <= 20; at++) looks[at] = look(at / 20.0, 1);
+        PageKeyframesNative.LOOKS.put("lean", looks);
+        // The view is laid out 200 down. The upper page is 35 further down every 10 ms.
+        for (String way : List.of("page scrolled", "box scrolled", "moved")) {
+            var trial = new SlidingPagesTest();
+            trial.plays = true;
+            trial.view(2, KIND_VIDEO);
+            int above = 200;
+            if (way.endsWith("scrolled")) {
+                int port = way.startsWith("page") ? 2 : 20;
+                if (port == 20) {
+                    trial.scene.getNodes().get(2).setChildren(new int[]{20});
+                    trial.scene.getNodes().get(20).setHeight(700);
+                    trial.scene.getNodes().get(20).setChildren(new int[]{22});
+                    trial.scene.getNodes().get(22).setParentId(20);
+                }
+                trial.scrolls = port;
+                above = 100;
+            } else {
+                above = 120;
+                var turn = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+                turn.putInt(0x45585446).put((byte) 3).putInt(0).putInt(1).putInt(22);
+                turn.putFloat(0).putFloat(-80).putFloat(0).putFloat(0).putFloat(0).putFloat(0).flip();
+                trial.scene.getTransforms$main().applyTail(turn, trial.scene);
+            }
+            trial.open();
+            trial.rests(GREEN, "open");
+            trial.close();
+            int bottom = above + 100;
+            for (int ms = 10; ms <= 180; ms += 10) {
+                trial.after(10);
+                float top = ms * 3.5f;
+                same(top >= bottom ? 1f : 0f, uncovered(trial.canvas, 22), way + " after " + ms + " ms");
+            }
+        }
+    }
+
+    /** A page with a view stays in place. Where its keyframes do not fade it, the old page fades as it does without blocks. */
+    private static void fadesOverAViewWithoutMoving() {
+        PageKeyframesNative.LOOKS.put("lean", new double[][]{look(1, 1), look(0.5, 1), look(0, 1)});
+        for (int page : new int[]{2, 3}) {
+            var trial = new SlidingPagesTest();
+            trial.plays = true;
+            if (page == 2) trial.view(2, KIND_FIELD);
+            trial.page(3, GREEN);
+            if (page == 3) trial.view(3, KIND_FIELD);
+            trial.change(new int[0], 2, 3);
+            var why = "a view on page " + page;
+            var picture = trial.goesOver(GREEN, "opens, " + why);
+            trial.after(60);
+            same(List.of(true, 0f), List.of(picture.alpha > 0 && picture.alpha < 1, picture.x + 0f), "on its way, " + why + ": " + picture.alpha);
+            trial.rests(GREEN, "open, " + why);
+        }
+    }
+
+    /** A page that fades under a finger, because its picture goes to the page beneath, fades on from there. */
+    private static void fadesOnAfterTheSwipe() {
+        PageKeyframesNative.LOOKS.put("lean", new double[][]{look(0, 1), look(0.5, 1)});
+        var trial = withASharedElement();
+        trial.flown(1);
+        trial.restsWithPicture(true, "open");
+        trial.plays = true;
+        trial.change(new int[0], 2, 3);
+        onPredictiveBackStarted(trial.canvas, 0, 0, false);
+        onPredictiveBackProgressed(trial.canvas, 0.5f, 0, 0);
+        float held = pictures(trial.after(0), "pb-exit").get(0).alpha;
+        same(0.125f, held, "the page fades with the finger");
+        LayoutNative.part = 0;
+        long token = onPredictiveBackInvoked(trial.canvas);
+        trial.closePicture();
+        onPredictiveBackCommitSettled(trial.canvas, token, false);
+        for (int ms : new int[]{0, 10, 50}) {
+            float alpha = pictures(trial.after(ms), "pb-exit").get(0).alpha;
+            same(true, ms == 0 ? alpha == held : alpha > 0 && alpha < held, "it fades on after " + ms + " ms, from " + held + " to " + alpha);
+            held = alpha;
+        }
+        trial.flown(1);
+        trial.restsWithPicture(false, "closed");
+    }
+
+    /** A page that a swipe let go while it could not be seen shows again if its keyframes say so. */
+    private static void showsAgainAfterTheSwipe() {
+        for (boolean seen : new boolean[]{true, false}) {
+            var looks = new double[21][];
+            for (int at = 0; at <= 20; at++) looks[at] = look(0, at > 10 || seen && at == 0 ? 1 : 0);
+            PageKeyframesNative.LOOKS.put("lean", looks);
+            var trial = new SlidingPagesTest();
+            trial.plays = true;
+            trial.open();
+            trial.rests(GREEN, "open");
+            onPredictiveBackStarted(trial.canvas, 0, 0, false);
+            trial.after(0);
+            onPredictiveBackProgressed(trial.canvas, 0.4f, 0, 0);
+            same(false, shows(trial.after(16), GREEN), "the finger holds a page that cannot be seen");
+            long token = onPredictiveBackInvoked(trial.canvas);
+            trial.close();
+            onPredictiveBackCommitSettled(trial.canvas, token, false);
+            var draw = trial.after(60);
+            same(true, shows(draw, GREEN) && shows(draw, RED), "the page shows again, seen before: " + seen);
+            trial.rests(RED, "closed");
+        }
     }
 
     private static void turnsRoundOnTheWay() {
@@ -1107,6 +1279,12 @@ final class SlidingPagesTest {
         staysStillForTouchExploration();
         opens();
         closes();
+        playsKeyframes();
+        uncoversAField();
+        uncoversAViewWhereItIsSeen();
+        fadesOverAViewWithoutMoving();
+        fadesOnAfterTheSwipe();
+        showsAgainAfterTheSwipe();
         turnsRoundOnTheWay();
         waitsForTheChange();
         takesTheFinger();

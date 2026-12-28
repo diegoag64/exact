@@ -29,13 +29,13 @@ private class Layer(buf: ByteBuffer) : GradientLine(buf, (RADIAL or MORE).inv())
         return RadialGradient(0f, 0f, 1f, colors, positions, Shader.TileMode.CLAMP).apply { setLocalMatrix(place) }
     }
 
-    fun composite(below: Int): Int {
-        if (!radial) return bottomColor(below)
-        return over(radialBottom(), below)
+    fun composite(below: Int, y: Float): Int {
+        if (!radial) return edgeColor(below, y)
+        return over(radialEdge(y), below)
     }
 
-    private fun radialBottom(): Int {
-        val at = hypot((0.5f - startX) / (endX - startX), (1f - startY) / (endY - startY))
+    private fun radialEdge(y: Float): Int {
+        val at = hypot((0.5f - startX) / (endX - startX), (y - startY) / (endY - startY))
         val next = positions.indexOfFirst { it >= at }
         if (next <= 0) return if (next == 0) colors.first() else colors.last()
         val part = (at - positions[next - 1]) / (positions[next] - positions[next - 1])
@@ -73,5 +73,5 @@ internal open class GradientSpec(buf: ByteBuffer) {
         return result
     }
 
-    fun bottomColor(surface: Int): Int = layers.fold(surface) { below, layer -> layer.composite(below) }
+    fun edgeColor(surface: Int, y: Float): Int = layers.fold(surface) { below, layer -> layer.composite(below, y) }
 }

@@ -125,7 +125,12 @@ pub struct ConstraintSpace {
 }
 
 impl ConstraintSpace {
-    pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
+    /// Only a question for widths knows of late heights, and hands them on.
+    pub fn intrinsic_input(
+        &self,
+        epoch: Epoch,
+        height_known: crate::HeightKnown,
+    ) -> crate::IntrinsicInput {
         crate::IntrinsicInput {
             writing: self.writing,
             epoch,
@@ -139,6 +144,7 @@ impl ConstraintSpace {
             ignore_inline_bounds: self.ignore_own_bounds[0],
             max_content_only: false,
             fits_nested_table: false,
+            height_known,
         }
     }
 }

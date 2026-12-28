@@ -224,7 +224,7 @@ impl SolverFrame for IntrinsicRoot {
                 solver: Solver::Flex,
                 kind: QuestionKind::Intrinsic(IntrinsicInput {
                     epoch: ctx.tree.epoch(node),
-                    ..Default::default()
+                    ..IntrinsicInput::new(HeightKnown::First)
                 }),
             });
         }

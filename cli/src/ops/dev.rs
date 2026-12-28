@@ -45,6 +45,13 @@ pub fn run(request: &Request) -> Outcome {
     }
 
     let host = request.host;
+    let preview = request.string("preview");
+    if preview.is_some() && host != Some("macos") {
+        return Outcome::refused(vec![refused(
+            "To open a named preview, use exact dev macos --preview <name>.",
+            None,
+        )]);
+    }
     if host == Some("linux") {
         return super::linux::dev(request);
     }
@@ -128,6 +135,7 @@ pub fn run(request: &Request) -> Outcome {
     let interactive = term.is_some();
 
     let mut macos = MacosRunner::new(app.clone());
+    macos.preview = preview.map(str::to_owned);
     if let (Some("web"), Some(s)) = (host, server.as_ref()) {
         open_browser(&s.url());
     }
@@ -185,6 +193,9 @@ pub fn run(request: &Request) -> Outcome {
                     key @ (b'i' | b'I') => {
                         inputs.opens(Some("ios"));
                         let chosen = ios.choose(sim_arg, key == b'I', Some(&mut term));
+                        if ios.active_sim.is_some() {
+                            observe_ios(&mut inputs, &app);
+                        }
                         if let Err(err) = chosen.and_then(|host| ios.stamp_and_launch(host)) {
                             report_ios_error(request, err);
                         }
@@ -215,7 +226,8 @@ pub fn run(request: &Request) -> Outcome {
                 if let Some(s) = server.as_mut() {
                     let built = if manual { s.rebuild() } else { s.refresh() };
                     report_build(inputs, built);
-                } else if ios.active_sim.is_some() {
+                }
+                if ios.active_sim.is_some() {
                     observe_ios(inputs, &app);
                 }
                 if manual {
@@ -351,10 +363,11 @@ fn run_once(request: &Request) -> Outcome {
     }
     if host == Some("macos") {
         let cache = dev_cache(app, "dev-macos");
-        let product = match build::build_dev_generation_observing(app, &cache, None, None) {
-            Ok(product) => product.bundle,
-            Err(err) => return Outcome::refused(macos_refusals(request, err)),
-        };
+        let product =
+            match build::build_dev_selection(app, &cache, None, None, request.string("preview")) {
+                Ok(product) => product.bundle,
+                Err(err) => return Outcome::refused(macos_refusals(request, err)),
+            };
         remove_older_hosts(&cache, &product);
         let text = format!("exact dev --once: macOS dev host build passed. To open the app, leave out --once.\nApp: {}\n", product.display());
         return dev_result(host, None, 1, None, false, text);
@@ -452,6 +465,7 @@ struct IosRunner {
     run_root: PathBuf,
     generation: u64,
     current: Option<Publication>,
+    edits: Option<tempfile::TempDir>,
     modules: ios::Modules,
     watch: interactive::WatchApp,
     current_dir: Option<PathBuf>,
@@ -474,6 +488,7 @@ impl IosRunner {
             run_root,
             generation: 0,
             current: None,
+            edits: None,
             modules: ios::Modules::default(),
             watch: interactive::WatchApp::default(),
             current_dir: None,
@@ -537,10 +552,18 @@ impl IosRunner {
             return Ok(());
         }
         let host = self.preflight(io::stderr())?;
-        self.stamp_and_launch(Some(host))
+        self.stamp(Some(host), self.running.is_some())
     }
 
     fn stamp_and_launch(&mut self, host: Option<InteractiveHost>) -> exact_apple_tool::Result<()> {
+        self.stamp(host, false)
+    }
+
+    fn stamp(
+        &mut self,
+        host: Option<InteractiveHost>,
+        saving: bool,
+    ) -> exact_apple_tool::Result<()> {
         let (Some(sim), Some(host)) = (self.active_sim.clone(), host) else {
             return Ok(());
         };
@@ -550,7 +573,7 @@ impl IosRunner {
         self.generation += 1;
         let gen_dir = self.run_root.join(format!("gen-{}", self.generation));
         eprintln!(
-            "exact dev (iOS): building and launching on {} ({})...",
+            "exact dev (iOS): building for {} ({})...",
             sim.name,
             sim.os_label()
         );
@@ -566,17 +589,54 @@ impl IosRunner {
             }
         };
         let built = bundle_digest(&bundle);
-        let open = self.launched_pid.is_some_and(pid_alive);
-        if open && built.is_some() && built == self.running {
+        let open = self.launched_pid.filter(|pid| pid_alive(*pid));
+        if open.is_some() && built.is_some() && built == self.running {
             eprintln!("exact dev (iOS): nothing in the app changed, so it keeps running");
             self.follow_watch(&sim, &bundle);
             drop(publication);
             let _ = fs::remove_dir_all(gen_dir);
             return Ok(());
         }
+        if let Some(pid) = open.filter(|_| saving) {
+            if let (Some(edits), Some(current)) = (&self.edits, &self.current) {
+                let result = ios::publish(
+                    edits.path(),
+                    ios::bundle(current),
+                    publication.as_ref().and_then(ios::bundle),
+                    &mut self.running,
+                    built,
+                );
+                if let Err(why) = result {
+                    drop(publication);
+                    let _ = fs::remove_dir_all(gen_dir);
+                    return Err(
+                        format!("{why} Press r or restart `exact dev ios` to rebuild.").into(),
+                    );
+                }
+                self.follow_watch(&sim, &bundle);
+                drop(publication);
+                let _ = fs::remove_dir_all(gen_dir);
+                eprintln!("exact dev (iOS): applied the save in place [pid {pid}]");
+                return Ok(());
+            }
+        }
+        let (url, accepts_edits) = interactive::launch_details(&self.app, &bundle)?;
+        let edits = (cfg!(unix) && publication.is_some() && accepts_edits)
+            .then(|| {
+                let mut builder = tempfile::Builder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(fs::Permissions::from_mode(0o700));
+                }
+                builder.prefix("exact-edit-").tempdir_in("/tmp")
+            })
+            .transpose()?;
+        let socket = edits.as_ref().map(|dir| dir.path().join("edit"));
         interactive::boot_and_raise(&sim)?;
-        let url = interactive::first_url(&self.app, &bundle)?;
-        let pid = interactive::launch_bundle(&sim, &bundle, &identifier, &url)?;
+        let pid =
+            interactive::launch_with_edits(&sim, &bundle, &identifier, &url, socket.as_deref())?;
+        self.edits = edits;
 
         // Swap the live publication only after stamp, install, and launch succeed so the
         // previous generation stays locked until replaced and no directory deadlock occurs.
@@ -664,6 +724,7 @@ impl Drop for IosRunner {
 }
 
 struct MacosRunner {
+    preview: Option<String>,
     app: PathBuf,
     cache_dir: PathBuf,
     generation: u64,
@@ -679,6 +740,7 @@ impl MacosRunner {
         Self {
             app,
             cache_dir,
+            preview: None,
             generation: 0,
             current_bundle: None,
             running: None,
@@ -701,11 +763,12 @@ impl MacosRunner {
         eprintln!("exact dev (macOS): stamping and launching native AppKit host...");
         let next_gen = self.generation + 1;
         let mut paths = Vec::new();
-        let product = build::build_dev_generation_observing(
+        let product = build::build_dev_selection(
             &self.app,
             &self.cache_dir,
             Some(next_gen),
             Some(&mut paths),
+            self.preview.as_deref(),
         );
         inputs.observe(SourceTarget::Macos, paths, product.is_ok());
         let product = product?;
@@ -831,7 +894,12 @@ fn ios_refusals(request: &Request, error: exact_apple_tool::Failure) -> Vec<Diag
 fn report_macos_error(request: &Request, error: BuildError) {
     if matches!(
         error,
-        BuildError::Source(_) | BuildError::Presentation(_) | BuildError::Tool(_)
+        BuildError::Source(_)
+            | BuildError::Presentation(_)
+            | BuildError::Tool(_)
+            | BuildError::GroupIdentity(_)
+            | BuildError::GroupProfile(_)
+            | BuildError::ExternalSigning
     ) {
         for refusal in macos_refusals(request, error) {
             eprint!("{}", exact_diag::render(&refusal));
@@ -844,8 +912,11 @@ fn report_macos_error(request: &Request, error: BuildError) {
 fn macos_refusals(request: &Request, error: BuildError) -> Vec<Diagnostic> {
     match error {
         BuildError::Source(findings) => findings,
-        BuildError::Presentation(failure) => {
-            super::release::macos_build_refusal(&request.cwd, *failure).findings
+        error @ (BuildError::Presentation(_)
+        | BuildError::GroupProfile(_)
+        | BuildError::GroupIdentity(_)
+        | BuildError::ExternalSigning) => {
+            super::release::macos_refusal(request, true, error).findings
         }
         BuildError::Tool(log) => {
             vec![crate::module_error(&request.cwd, &log, &request.argv)
@@ -1110,12 +1181,20 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
-/// Watch the files outside the app's folder, which a web build reports when there is one.
 fn observe_ios(inputs: &mut InputWatch, app: &Path) {
     let entry = app.join("app.contract");
     let (built, paths) = contract::CompileSession::new()
         .observe_source_paths(|session| session.compile_path_ported_for_target(&entry, "ios"));
-    inputs.observe(SourceTarget::Web, paths, built.is_ok());
+    if let Ok(product) = &built {
+        let plan = match product {
+            contract::PortCompiled::Ordinary(plan, _) => plan,
+            contract::PortCompiled::Collection(app) => app.plan.plan(),
+        };
+        inputs.draws_ios_canvas(exact_apple_tool::selection::app_drawers_requested(
+            plan, app, false,
+        ));
+    }
+    inputs.observe(SourceTarget::Ios, paths, built.is_ok());
 }
 
 fn report_build(inputs: &mut InputWatch, outcome: server::BuildOutcome) {

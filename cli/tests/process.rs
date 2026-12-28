@@ -13,6 +13,9 @@ mod android_updates;
 #[cfg(unix)]
 #[path = "process/app_folder.rs"]
 mod app_folder;
+#[cfg(unix)]
+#[path = "process/element_actions.rs"]
+mod element_actions;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "process/linux.rs"]
 mod linux;
@@ -337,7 +340,7 @@ fn check_admits_the_editor_buffer_for_the_selected_host_or_preview() {
 }
 
 #[test]
-fn android_check_uses_the_packagers_collection_port() {
+fn android_check_takes_a_collection_of_an_app_with_an_id() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("app.contract");
     let collection = include_str!("../../contract/corpus/origin-collection.contract");
@@ -362,7 +365,8 @@ fn android_check_uses_the_packagers_collection_port() {
     let report = check(&["android"]);
     assert_eq!(report["verdict"], "findings", "{report}");
     let finding = &report["findings"][0];
-    assert_eq!(finding["actual"], "[lower-collection-port]");
+    let message = finding["message"].as_str().unwrap();
+    assert!(message.contains("Set `app.id` in app.json"), "{report}");
     let range = &finding["range"];
     assert_eq!(range["file"], "notes.contract");
     assert_eq!(
@@ -370,6 +374,10 @@ fn android_check_uses_the_packagers_collection_port() {
             [range["start"].as_u64().unwrap() as usize..range["end"].as_u64().unwrap() as usize],
         "collection"
     );
+    let manifest = r#"{"app":{"id":"com.example.notes","name":"Notes"}}"#;
+    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
+    let report = check(&["android"]);
+    assert_eq!(report["verdict"], "pass", "{report}");
 }
 
 #[test]
@@ -1005,5 +1013,52 @@ fn apple_refusals_name_the_developer_directory_without_the_sdk() {
         let targets = &setup["result"]["targets"];
         assert_eq!(targets["macos"]["ready"], true);
         assert_eq!(targets["ios"]["ready"], ios);
+    }
+}
+
+#[test]
+fn ios_tool_requires_explicit_deployment_target_and_apple_door() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.contract"),
+        r#"component App:
+  state count = 0
+  tool addNote writes additive "Add a note." = add
+    returns count
+  action add(title: string):
+    count = count + 1
+  view:
+    text count.toString()
+"#,
+    )
+    .unwrap();
+    for (door, floor, reason) in [
+        ("apple", true, ""),
+        ("web", true, "apple door"),
+        ("apple", false, "minimumOS"),
+    ] {
+        let mut manifest = serde_json::json!({
+            "id":"org.example.notes","app":{"id":"org.example.notes","name":"Notes"},
+            "intents":{"tools":{"addNote":{"title":"Add Note","apple":{},"doors":[door]}}}
+        });
+        if floor {
+            manifest["host"] = serde_json::json!({"ios":{"minimumOS":"17.0"}});
+        }
+        std::fs::write(dir.path().join("app.json"), manifest.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(dir.path())
+            .args(["check", "ios", "--json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.success(), reason.is_empty(), "{report}");
+        if !reason.is_empty() {
+            let finding = &report["findings"][0];
+            assert!(
+                finding["message"].as_str().unwrap().contains(reason),
+                "{report}"
+            );
+            assert_eq!(finding["range"]["line"], 3, "{report}");
+        }
     }
 }

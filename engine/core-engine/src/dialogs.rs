@@ -273,6 +273,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let openings = dialogs.pending.iter().filter(modal).map(|c| c.target);
             shows.extend(openings.filter(|node| bound.contains(node)));
         }
+        let presented = self.view.dialogs.presented.iter().copied();
+        let popovers: Vec<_> = presented.filter(|&id| self.is_open_popover(id)).collect();
         let dialogs = &mut self.view.dialogs;
         let turnovers = &mut dialogs.turnovers;
         turnovers.retain(|(node, _)| bound.contains(node));
@@ -295,6 +297,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         return false;
                     }
                 }
+            }
+            // The host leaves the popover open, so nothing closes for the rules below.
+            if command.action == Close && popovers.contains(&id) {
+                return false;
             }
             let source = command.popover.and_then(|p| p.source);
             let pos = open.iter().position(|&(node, _)| node == id);
@@ -480,7 +486,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         )
                 }
                 DialogAction::Toggle => open || self.dialog_can_open(c.target, projected, false),
-                _ => open,
+                DialogAction::Close => open && !self.is_open_popover(c.target),
+                DialogAction::Hide => open,
             }
         };
         if d.in_flight
@@ -505,6 +512,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             || d.invoker_shows
                 .iter()
                 .any(|&(id, modal)| self.dialog_can_open(id, false, modal))
+    }
+
+    /// Whether the Android host presents this open dialog as a popover. HTML sends a popover no
+    /// `cancel`, and `close()` leaves it open.
+    pub(super) fn is_open_popover(&self, node: Node) -> bool {
+        // A build without popovers does not report which panels are modal.
+        let reported = cfg!(all(
+            exact_android_canvas,
+            exact_dialogs,
+            any(exact_popovers, not(exact_core_product))
+        ));
+        let scene = self.view.scene.snapshot();
+        reported
+            && matches!(scene.row::<exact_scene::Dialog>(node), Some((d, _)) if d.kind == 3)
+            && !scene.modal_dialog(node)
     }
 
     /// Whether an item opens the dialog (LLP 1259.003).
@@ -550,6 +572,48 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         d.pending.iter().chain(fl).any(|c| c.action == s)
     }
 
+    /// As `set_presented_dialogs`, for a companion that holds the `parked` inputs.
+    pub fn present_dialogs<'a>(
+        &mut self,
+        open: &[Node],
+        parked: impl Iterator<Item = &'a mut ParkedInput>,
+    ) {
+        let dialogs = &mut self.view.dialogs;
+        let shown = |node: &Node| dialogs.presented.contains(node);
+        let mut opened = Vec::new();
+        dialogs.turnovers.retain_mut(|(node, turnover)| {
+            if open.contains(node) {
+                if shown(node) && *turnover != Turnover::Opening {
+                    return true;
+                }
+                opened.push(*node);
+                return false;
+            }
+            if *turnover == Turnover::Leaving {
+                *turnover = Turnover::Opening;
+            }
+            true
+        });
+        dialogs.presented = open.to_vec();
+        if opened.is_empty() {
+            return;
+        }
+        // The new opening can reuse both the node and its generation. Any close that already
+        // waits belongs to an earlier opening. Keep its turn.
+        let queue = self.queue.iter_mut();
+        for queued in queue.chain(parked.map(|input| &mut input.item)) {
+            let input = match &queued.event {
+                Event::Shown { input, .. } => input.as_ref(),
+                event => event,
+            };
+            if matches!(input, Event::Native { target, kind, .. }
+                if opened.contains(&target.node) && *kind == exact_scene::NativeEvent::Close)
+            {
+                queued.delivery = NativeDelivery::RetiredClose;
+            }
+        }
+    }
+
     /// True when `Event::Back` on the live stack top will intercept through an active back guard.
     pub fn back_top_is_guarded(&self) -> bool {
         self.view.sites.back_guards && self.find_active_back_guard().is_some()
@@ -573,34 +637,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     fn set_presented_dialogs(&mut self, open: &[Node]) {
-        let dialogs = &mut self.view.dialogs;
-        let shown = |node: &Node| dialogs.presented.contains(node);
-        dialogs.turnovers.retain_mut(|(node, turnover)| {
-            if open.contains(node) {
-                if shown(node) && *turnover != Turnover::Opening {
-                    return true;
-                }
-                // The new opening can reuse both the node and its generation. Any close
-                // already in the queue belongs to an earlier opening. Keep its FIFO turn.
-                for queued in &mut self.queue {
-                    let input = match &queued.event {
-                        Event::Shown { input, .. } => input.as_ref(),
-                        event => event,
-                    };
-                    if matches!(input, Event::Native { target, kind, .. }
-                        if target.node == *node && *kind == exact_scene::NativeEvent::Close)
-                    {
-                        queued.delivery = NativeDelivery::RetiredClose;
-                    }
-                }
-                return false;
-            }
-            if *turnover == Turnover::Leaving {
-                *turnover = Turnover::Opening;
-            }
-            true
-        });
-        dialogs.presented = open.to_vec();
+        self.present_dialogs(open, core::iter::empty());
     }
 }
 

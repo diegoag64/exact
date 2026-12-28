@@ -51,6 +51,44 @@ fn press(engine: &mut CoreEngine, id: &str) {
     assert_eq!(engine.run(), Verdict::Accepted);
 }
 
+#[test]
+fn a_derive_can_start_reading_the_page_in_the_same_turn_that_changes_it() {
+    const APP: &str = r#"
+routes nav:
+  main "/"
+  setup "/setup"
+  admin "/admin":
+    when allowed else redirect main
+component App:
+  state allowed = false
+  state enabled = false
+  derive home = top(nav).name == "main"
+  derive ready = enabled && home
+  action enter:
+    nav = push(nav, path("setup"))
+  action finish:
+    enabled = true
+    nav = back(nav)
+  view:
+    column:
+      if home:
+        button "Enter" press=enter testId="enter"
+      else:
+        button "Done" press=finish testId="finish"
+      if ready:
+        text "Available" testId="ready"
+"#;
+    let mut engine = opened(APP, "/");
+    assert!(find(&mut engine, "ready").is_none());
+    press(&mut engine, "enter");
+    // Before guard settlement, ready starts reading home while it is still false.
+    press(&mut engine, "finish");
+    assert!(find(&mut engine, "enter").is_some());
+    assert!(find(&mut engine, "ready").is_some());
+    press(&mut engine, "enter");
+    assert!(find(&mut engine, "ready").is_none());
+}
+
 const SESSION: &str = r#"
 type Session = {
   signedIn: bool,
@@ -947,7 +985,7 @@ fn a_guard_asks_again_after_a_reset_in_another_window() {
     press(first, "out");
     second.sync_auth_fence();
     let asked = second.take_work();
-    assert_eq!(targets(&asked), ["session"]);
+    assert_eq!(targets(&asked), ["other", "session"]);
     press(second, "private");
     assert_eq!(
         find(second, "ask"),
@@ -1016,4 +1054,41 @@ component App:
             }
         }
     }
+}
+
+#[test]
+fn restoring_equal_values_waits_for_the_background_tab() {
+    let source = SESSION.replace(
+        "component App:",
+        "component App:\n  state collapsed = false restore",
+    );
+    let saved = opened(&source, "/").export_nav_snapshot().unwrap();
+    let mut engine = opened(&source, "/");
+    let turn = engine.next_turn_index();
+    engine.restore_nav_snapshot(&saved).unwrap();
+    assert_eq!(
+        engine.slot_by_name("@route_hold"),
+        Some(&exact_plan::Value::Bool(true))
+    );
+    assert_eq!(engine.next_turn_index(), turn + 1);
+    assert!(find(&mut engine, "page").is_some());
+
+    let refuse = |engine: &mut CoreEngine| {
+        let call = engine.take_work().remove(0).capability;
+        let answer = Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"signedIn":false}"#.to_vec(),
+        };
+        assert_eq!(engine.deliver(&call, answer), Verdict::Accepted);
+    };
+    refuse(&mut engine);
+    assert_eq!(engine.url(), "/login");
+    let mut denied = opened(&source, "/");
+    refuse(&mut denied);
+    assert!(denied
+        .restore_nav_snapshot(&saved)
+        .unwrap_err()
+        .contains("route_guards"));
+    assert_eq!(denied.url(), "/");
 }

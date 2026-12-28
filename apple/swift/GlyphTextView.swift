@@ -79,7 +79,7 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerD
   }
 
   // EXGL carries UTF-8 offsets, but a paint-only change can leave the wire unchanged.
-  private static func inlinePaint(_ snapshot: Snapshot, _ id: UInt32) -> (
+  private static func inlinePaint(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> (
     highlights: [ExglWire.Ink], inks: [ExglWire.Ink]
   ) {
     var highlights: [ExglWire.Ink] = []
@@ -89,11 +89,13 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerD
         if let paint: ExactScenePaint = snapshot.row(child, .paint),
           (paint.background_light | paint.background_dark) & 255 != 0
         {
+          let pair = systemPair(host, paint.background_light, paint.background_dark)
           highlights.append(
-            .init(bytes: bytes, light: paint.background_light, dark: paint.background_dark))
+            .init(bytes: bytes, light: pair.0, dark: pair.1))
         }
         if let ink: ExactSceneTextColour = snapshot.row(child, .textcolour) {
-          inks.add(bytes, ink.light, ink.dark)
+          let pair = systemPair(host, ink.light, ink.dark)
+          inks.add(bytes, pair.0, pair.1)
         }
       }
     #endif
@@ -103,7 +105,7 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerD
   func apply(wire: String, ink: UIColor, host: SessionView, snapshot: Snapshot, id: UInt32) {
     self.host = host
     host.ensureTier2EnvironmentObserver()
-    let next = Self.inlinePaint(snapshot, id)
+    let next = Self.inlinePaint(host, snapshot, id)
     if wire == wireString && ink == inkColor && next == (highlights, inlineInks) { return }
     (highlights, inlineInks) = next
     inkColor = ink
@@ -217,13 +219,18 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerD
 
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
+    if previous?.accessibilityContrast != traitCollection.accessibilityContrast,
+      let id = UInt32(exactly: tag), host?.views[id] === self
+    {
+      host?.syncGlyphTextFace(id)
+    }
     if traitCollection.hasDifferentColorAppearance(comparedTo: previous) {
       setNeedsDisplay()
     }
   }
 
-  #if CANONICAL
-    override class var layerClass: AnyClass { CanonicalTextLayer.self }
+  #if UNIFORM
+    override class var layerClass: AnyClass { UniformTextLayer.self }
   #endif
 
   override func draw(_ rect: CGRect) {
@@ -328,8 +335,12 @@ extension SessionView {
       exact_snapshot_side_text(s.raw, SceneTable.glyphlines.rawValue, UInt64(id), $0)
     }
     let colour: ExactSceneTextColour? = s.row(id, .textcolour)
-    let ink = colour.map { GlyphTextView.packedColor($0.light, $0.dark) } ?? .label
+    let ink = labelInk(colour)
     view.apply(wire: wire, ink: ink, host: self, snapshot: s, id: id)
     bringTier2OverlayToFront()
   }
+}
+
+private func systemPair(_: some UIView, _ light: UInt32, _ dark: UInt32) -> (UInt32, UInt32) {
+  (light, dark)
 }

@@ -513,3 +513,258 @@ fn a_swiped_picker_returns_nothing_and_opens_again_as_a_new_visit() {
     assert_eq!(host.engine.url(), "/");
     assert_eq!(draft(&mut host), "Unsaved / Travel");
 }
+
+#[test]
+fn bar_axis_changes_without_replacing_the_action() {
+    let mut host = presented(
+        r#"routes nav:
+  home "/"
+component App:
+  state reset = false
+  action play:
+    reset = !reset
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Review"
+            button "12 of 40" testId="count" press=play -exact-bar-axis="horizontal-only"
+          row role="toolbar" toolbarPlacement="bottom":
+            button "Play" testId="play" press=play -exact-bar-axis=(reset ? "automatic" : "vertical-preferred")
+"#,
+    );
+    let count = host.node("count");
+    let play = host.node("play");
+    for expected in [2, 0, 2] {
+        let axis = |id| (host.scene.row::<ChromeItem>(id).unwrap().0.flags >> 18) & 3;
+        assert_eq!((axis(count), axis(play)), (1, expected));
+        assert!(host.apply(&Op::Press("play")).contains("Accepted"));
+        host.apply(&Op::Present);
+    }
+}
+
+#[test]
+fn search_tokens_report_ids_in_option_order_without_editing_the_query() {
+    use exact_scene::{state, Authored, FormControl, Text};
+    let mut host = presented(
+        r#"routes nav:
+  home "/"
+type Token = { id: string, label: string, active: bool }
+component App:
+  state tokens = [Token(id="a", label="Study", active=true), Token(id="b", label="Study", active=true), Token(id="語", label="Tag", active=false)]
+  state query = "海辺"
+  state result = ""
+  action edit(value: string):
+    query = value
+  action filters(ids: string[]):
+    tokens = tokens.map(t => t with { active: ids.includes(t.id) })
+    result = ids.join(",")
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Words"
+            input id="q" type="search" value=query input=edit aria-label="Search" testId="q"
+            select multiple change=filters aria-controls="q" toolbarPlacement="search" testId="tokens":
+              for t in tokens key=t.id:
+                option t.label value=t.id selected=t.active
+          text result testId="ids"
+"#,
+    );
+    let tokens = host.node("tokens");
+    let query = host.node("q");
+    let ids = host.node("ids");
+    assert_ne!(
+        host.scene.row::<ChromeItem>(tokens).unwrap().0.flags & 1024,
+        0
+    );
+    assert_eq!(host.scene.row::<FormControl>(tokens).unwrap().0.flags, 288);
+    let children = &host.scene.item(tokens).unwrap().children;
+    for (&child, (id, title)) in
+        children
+            .iter()
+            .zip([("a", "Study"), ("b", "Study"), ("語", "Tag")])
+    {
+        let value = &host.scene.row::<exact_scene::Label>(child).unwrap().1;
+        assert_eq!(value.split('\0').next(), Some(id));
+        assert_eq!(host.scene.row::<Text>(child).unwrap().1, title);
+    }
+    for stale in ["b", "b\0a\0", "absent\0", "a\0a\0"] {
+        assert_eq!(
+            host.apply(&Op::Type("tokens", stale.into())),
+            "(Queued, Dropped)"
+        );
+    }
+    for (wire, expected, flags) in [
+        ("b\0", "b", [false, true, false]),
+        ("a\0b\0語\0", "a,b,語", [true; 3]),
+        ("", "", [false; 3]),
+    ] {
+        assert_eq!(
+            host.apply(&Op::Type("tokens", wire.into())),
+            "(Queued, Accepted)"
+        );
+        host.apply(&Op::Present);
+        assert_eq!(host.scene.row::<Text>(query).unwrap().1, "海辺");
+        assert_eq!(
+            host.scene.row::<Text>(ids).map_or("", |r| r.1.as_str()),
+            expected
+        );
+        let children = &host.scene.item(tokens).unwrap().children;
+        assert!(children
+            .iter()
+            .map(|id| host
+                .scene
+                .row::<Authored>(*id)
+                .is_some_and(|r| r.0.state & state::CHECKED != 0))
+            .eq(flags));
+    }
+}
+
+#[test]
+fn search_tokens_allow_one_empty_id_and_refuse_ambiguous_values() {
+    let source = r#"component App:
+  state other = ""
+  state result = ""
+  action edit(value: string):
+    other = value
+  action filters(ids: string[]):
+    result = ids.join(",")
+  view:
+    column:
+      input id="q" type="search" value=other input=edit aria-label="Search" testId="q"
+      select multiple change=filters aria-controls="q" toolbarPlacement="search" testId="tokens":
+        option "Study" value="a" selected=true
+        option "Study" value=other selected=false
+      text result testId="result"
+"#;
+    let mut host = presented(source);
+    let tokens = host.node("tokens");
+    assert_eq!(
+        host.apply(&Op::Type("tokens", "a\0\0".into())),
+        "(Queued, Accepted)"
+    );
+    host.apply(&Op::Present);
+    let result = host.node("result");
+    assert_eq!(host.scene.row::<exact_scene::Text>(result).unwrap().1, "a,");
+    assert!(
+        host.scene
+            .row::<exact_scene::Authored>(tokens)
+            .is_some_and(|r| r.0.state & exact_scene::state::HIDDEN != 0),
+        "exposed inline picker"
+    );
+    let results = ["a", "b\0c"].map(|invalid| {
+        let mut host = presented(source);
+        let edit = host.apply(&Op::Type("q", invalid.into()));
+        let next = host.apply(&Op::Take);
+        format!("{edit} {next}")
+    });
+    assert!(
+        results
+            .iter()
+            .all(|r| r.contains("distinct") && r.contains("NUL")),
+        "{results:?}"
+    );
+}
+
+#[test]
+fn a_pushed_route_shows_the_title_of_its_back_control() {
+    let source = r#"routes nav:
+  home "/":
+    edit "/edit"
+component App:
+  state word = "Cancel"
+  state shown = true
+  action open:
+    nav = push(nav, "/edit")
+  action leave:
+    nav = back(nav)
+  action rename:
+    word = word == "Cancel" ? "Discard" : (word == "Discard" ? " " : "Cancel")
+  action hide:
+    shown = !shown
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" ROOT:
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}`:
+            header:
+              button "Close" id="back" testId="close" press=leave
+              h2 "Home"
+            button "Open" testId="open" press=open
+        else:
+          column navigationKey=`${e.id}` ROUTE:
+            header:
+              button id="back" testId="back" press=leave:
+                image "symbol:close"
+                text word
+              h2 "Edit"
+            button "Rename" testId="rename" press=rename
+            button "Hide" testId="hide" press=hide
+"#;
+    let text = r#"navigationBackDisplay="text""#;
+    let chosen = r#"navigationBackDisplay=(shown ? "text" : "automatic")"#;
+    let title = |host: &mut Host| {
+        let back = host.node("back");
+        let row = host.scene.row::<ChromeItem>(back);
+        row.filter(|(item, _)| item.flags & (1 << 20) != 0)
+            .map(|(item, spec)| {
+                assert_eq!(item.header, 0, "the bar has no second item for Back");
+                spec.clone()
+            })
+    };
+    let open = |source: &str, root: &str, route: &str| {
+        let mut host = presented(&source.replace("ROOT", root).replace("ROUTE", route));
+        let close = host.node("close");
+        let close = host.scene.row::<ChromeItem>(close).unwrap().0;
+        assert_eq!(close.flags & (1 << 20), 0, "the first page has no Back");
+        assert!(host.apply(&Op::Press("open")).contains("Accepted"));
+        host.apply(&Op::Present);
+        host
+    };
+    let cancel = Some("6:Cancel0:0:".to_owned());
+    for (root, route, expected) in [
+        ("", "", None),
+        ("", text, cancel.clone()),
+        (text, "", cancel.clone()),
+        (text, r#"navigationBackDisplay="automatic""#, None),
+        (
+            "",
+            r#"navigationBackDisplay="text" navigationBar="none""#,
+            None,
+        ),
+    ] {
+        assert_eq!(
+            title(&mut open(source, root, route)),
+            expected,
+            "{root} / {route}"
+        );
+    }
+    // An image makes a change to the title refresh the whole button.
+    let inline = source
+        .replace(
+            "header:\n              button id",
+            "row:\n              button id",
+        )
+        .replace(r#"image "symbol:close""#, "");
+    for (view, root, route) in [
+        (source, "", chosen),
+        (source, chosen, ""),
+        (inline.as_str(), "", chosen),
+    ] {
+        let mut host = open(view, root, route);
+        for (press, expected) in [
+            ("hide", None),
+            ("hide", cancel.clone()),
+            ("rename", Some("7:Discard0:0:".to_owned())),
+            ("rename", Some("0:0:0:".to_owned())),
+            ("rename", cancel.clone()),
+        ] {
+            assert!(host.apply(&Op::Press(press)).contains("Accepted"));
+            host.apply(&Op::Present);
+            assert_eq!(title(&mut host), expected, "{press}");
+        }
+    }
+}

@@ -3,6 +3,8 @@ use exact_core_engine::HostInputs;
 use exact_core_plan::vocab::{NodeType, PropId};
 use exact_core_plan::{native_tables, StyleColumn};
 use exact_engine_api::{StyledPlatform, Viewport};
+#[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
+use exact_plan::input::IntoPlan;
 use exact_plan::input::{PlanInput, PlanRef};
 #[cfg(not(exact_core_product))]
 use exact_plan::Plan;
@@ -71,6 +73,11 @@ pub fn check_colour_boot_admission(
 #[no_mangle]
 pub static EXACT_MARKDOWN: u8 = 1;
 
+/// The core engine below a collection, for code that is generic over the engine.
+pub(crate) fn core(engine: &mut CoreEngine) -> &mut CoreEngine {
+    engine
+}
+
 pub(crate) fn decode(bytes: &[u8]) -> Result<PlanInput, String> {
     decode_with_markdown(bytes, !cfg!(exact_no_markdown))
 }
@@ -121,13 +128,15 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     use exact_core_link as link;
     use exact_core_plan::{
         native_tables, needs_date_picker, open_url_required, presentation, share_required,
-        vocab::StyleId,
+        show_file_required, vocab::StyleId,
     };
     let native = cfg!(exact_native);
     let reason = if !cfg!(exact_android_open_url) && open_url_required(plan) {
         "Android openURL requires --cfg exact_android_open_url"
     } else if !cfg!(exact_android_share) && share_required(plan) {
         "Android share requires --cfg exact_android_open_url --cfg exact_android_share"
+    } else if !cfg!(all(exact_android_open_url, exact_show_file)) && show_file_required(plan) {
+        "Android showFile requires --cfg exact_android_open_url --cfg exact_show_file"
     } else if !cfg!(exact_android_haptics) && exact_core_plan::haptic_commands_required(plan) {
         "Android haptic requires --cfg exact_android_haptics"
     } else if cfg!(target_os = "android")
@@ -234,6 +243,12 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "aria-keyshortcuts requires --cfg exact_native --cfg exact_android_shortcuts"
     } else if !(native && cfg!(exact_date_input)) && needs_date_picker(plan) {
         "date and time inputs require --cfg exact_native --cfg exact_date_input"
+    } else if !(native && cfg!(all(exact_file_input, exact_file_cancel, exact_file_error)))
+        && exact_core_plan::needs_file_picker(plan)
+    {
+        "a file input requires --cfg exact_native --cfg exact_file_input --cfg exact_file_cancel --cfg exact_file_error"
+    } else if !(native && cfg!(exact_show_picker)) && exact_core_plan::uses_show_picker(plan) {
+        "showPicker requires --cfg exact_native --cfg exact_show_picker"
     } else if let Err(error) = link::check_android_commands(
         plan,
         cfg!(exact_field_commands),
@@ -270,6 +285,8 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android atomFaces require --cfg exact_native --cfg exact_inline_atoms"
     } else if !(native && cfg!(exact_atom_press)) && exact_core_plan::atom_press(plan) {
         "Android atompress requires --cfg exact_native --cfg exact_atom_press"
+    } else if !(native && cfg!(exact_markdown_field)) && link::plan_uses_markdown_field(plan) {
+        "Android markup in a textarea requires --cfg exact_native --cfg exact_markdown_field"
     } else if let Err(error) = link::check_canvas_atoms(plan, cfg!(exact_tier2_text)) {
         error
     } else if !(native && cfg!(exact_backdrop_blur)) && link::plan_uses_progressive_blur(plan) {
@@ -297,6 +314,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         && link::plan_uses_vertical_input(plan)
     {
         "-exact-text-axis requires --cfg exact_vertical_input"
+    } else if cfg!(target_os = "android")
+        && !cfg!(exact_window_requests)
+        && exact_core_plan::window_requests_required(plan)
+    {
+        "screencapture and screenbrightness require --cfg exact_window_requests"
     } else if cfg!(debug_assertions)
         && !(native && cfg!(all(exact_scene_admission, exact_caret_color)))
         && link::binds_style(plan, &[StyleId::CaretColor])
@@ -396,12 +418,47 @@ pub(crate) fn boot_in_app(
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
     wake: impl Fn() + Send + Sync + 'static,
-) -> Result<CoreEngine, String> {
+) -> Result<crate::ActiveEngine, String> {
+    #[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
+    if let Some(kept) = app.collection.get() {
+        let wake = std::sync::Arc::new(wake);
+        let answered = wake.clone();
+        return crate::collection::start(
+            app,
+            kept,
+            session_id,
+            platform,
+            viewport,
+            move || answered(),
+            move |app, platform, plan| {
+                let mut engine = from_plan(&plan.into_input(), session_id, platform, viewport)?;
+                attach(&mut engine, app, is_primary, rooted, move || wake());
+                Ok(engine)
+            },
+        );
+    }
     let mut engine = from_plan(&app.app.plan_input(), session_id, platform, viewport)?;
+    attach(&mut engine, app, is_primary, rooted, wake);
+    #[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
+    let engine = crate::ActiveEngine::Core(engine);
+    Ok(engine)
+}
+
+fn attach(
+    engine: &mut CoreEngine,
+    app: &crate::window::AndroidApp,
+    is_primary: bool,
+    rooted: bool,
+    wake: impl Fn() + Send + Sync + 'static,
+) {
     engine.set_rooted(rooted);
     #[cfg(any(test, exact_android_delivery))]
     if app.release_sequence != 0 {
         engine.update_host_facts(|facts| facts.delivery.seq = app.release_sequence);
+    }
+    #[cfg(any(test, all(exact_android_delivery, exact_update_refusals)))]
+    if !app.refused().0.is_empty() {
+        engine.update_host_facts(|facts| facts.delivery.refused = app.refused().clone());
     }
     // Attaching shares the installed store with the app's other windows (LLP 1172.009 E7).
     #[cfg(any(test, exact_root_settings))]
@@ -409,7 +466,6 @@ pub(crate) fn boot_in_app(
         engine.set_root_settings(settings.clone());
     }
     engine.attach_app(app.app.clone(), is_primary, wake);
-    Ok(engine)
 }
 
 #[cfg(feature = "ibex-carrier")]

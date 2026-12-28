@@ -21,9 +21,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[cfg(feature = "build")]
 pub use build::{
-    app_lock, app_patches, built, built_drawing, built_drawing_in, built_queries, construct,
-    contents, drawing_module, environment, named_source, others_of, query_inputs, Generated,
-    Inputs, Supply,
+    app_lock, app_patches, built, built_drawing, built_drawing_from, built_drawing_in,
+    built_queries, construct, contents, drawing_module, environment, named_source, others_of,
+    query_inputs, Generated, Inputs, Supply,
 };
 pub use process::{Carrier, Heard};
 

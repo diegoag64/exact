@@ -1,3 +1,4 @@
+import AVFAudio
 import UIKit
 
 extension VoiceModule {
@@ -77,7 +78,12 @@ extension VoiceModule {
           stage = "Restart"
         }
       case "Restart":
-        if shows("Half") {
+        if shows("Half"), shows("Playing") {
+          let audio = AVAudioSession.sharedInstance()
+          guard audio.category == .playAndRecord, audio.categoryOptions.contains(.defaultToSpeaker)
+          else {
+            return report("Playback took the recorder's session: \(audio.category.rawValue)", codes)
+          }
           center.post(name: .init("InterruptVoice"), object: nil)
           stage = "Interrupt"
         }

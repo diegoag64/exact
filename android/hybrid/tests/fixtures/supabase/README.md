@@ -169,6 +169,6 @@ iOS and macOS keep a device-only item in the data protection Keychain.
 Android keeps the encryption key in the [Keystore](https://developer.android.com/privacy-and-security/keystore)
 and the encrypted record in [noBackupFilesDir](https://developer.android.com/identity/data/autobackup).
 `exact test` supplies replies to the app. The [JVM test](../../jvm/SupabaseTest.kt)
-uses test keys and a stand-in for the project. The [Swift test](../../../../../apple/tool/tests/native_views/Supabase.swift)
-runs the generated calls with a test store. Neither test uses a real Apple
-identity or a live Supabase project.
+uses test keys and a stand-in for the project. The Swift test,
+`apple/tool/tests/native_views/Supabase.swift`, runs the generated calls with a
+test store. Neither test uses a real Apple identity or a live Supabase project.

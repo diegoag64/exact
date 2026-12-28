@@ -226,11 +226,6 @@ entry!(exact_account_view_image_sizes(v, records: *const exact_scene::NaturalIma
     ok
 });
 
-entry!(exact_account_view_development_sites(v, bytes: *const u8, len: usize) -> bool {
-    let table = if len == 0 { &[] } else { slice::from_raw_parts(bytes, len) };
-    v.call(|engine| engine.development_sites(table)).is_some()
-});
-
 entry!(exact_account_view_open(v, url: *const u8, len: usize) -> bool {
     let opened = v.call(|engine| {
         let url = location(url, len)?;

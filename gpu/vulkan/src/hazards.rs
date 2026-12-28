@@ -1,8 +1,11 @@
 //! Submission-local changes to the image and buffer access records (LLP 1187 D2).
+mod initial;
+
+use crate::ranges::Ranges;
 use crate::{Counters, ffi, resources::Texture};
 use ash::vk;
 use exact_gpu_device::{Stages, TextureUsage};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 pub(super) type Stage = vk::PipelineStageFlags2;
 pub(super) type Access = vk::AccessFlags2;
@@ -14,7 +17,9 @@ pub(super) struct Scope(pub Stage, pub Access);
 
 /// The stages an access record distinguishes. Visibility is kept per stage, so a barrier that
 /// reached one (stage, access) pair is never taken to cover another.
-const STAGES: [Stage; 11] = [
+const STAGES: [Stage; 13] = [
+    Stage::TASK_SHADER_EXT,
+    Stage::MESH_SHADER_EXT,
     Stage::VERTEX_ATTRIBUTE_INPUT,
     Stage::INDEX_INPUT,
     Stage::DRAW_INDIRECT,
@@ -28,9 +33,9 @@ const STAGES: [Stage; 11] = [
     Stage::HOST,
 ];
 
-/// One subresource or buffer: its layout, its last write, the stages that read it since that
+/// One subresource or buffer interval: its layout, its last write, the stages that read it since that
 /// write, and what has been made visible to each stage since the last write or transition.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct State {
     layout: Layout,
     write: Scope,
@@ -105,7 +110,7 @@ impl State {
 pub(super) struct Hazards {
     images: BTreeMap<Subresource, State>,
     swap_images: BTreeMap<(u32, u32), State>,
-    buffers: BTreeMap<u32, State>,
+    buffers: BTreeMap<u32, Ranges<State>>,
 }
 
 impl Hazards {
@@ -116,7 +121,7 @@ impl Hazards {
     }
 
     pub fn remove_image(&mut self, index: u32, texture: &Texture) {
-        let all = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
+        let all = texture.range(0, texture.levels, 0, texture.desc.array_layers());
         for (mip, layer) in subresources(all) {
             self.images.remove(&(index, mip, layer));
         }
@@ -159,7 +164,7 @@ impl<'a> Accesses<'a> {
     }
 
     pub fn initialize_transient_image(&mut self, id: u32, texture: &Texture) {
-        let range = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
+        let range = texture.range(0, texture.levels, 0, texture.desc.array_layers());
         for (mip, layer) in subresources(range) {
             self.changes
                 .images
@@ -167,21 +172,57 @@ impl<'a> Accesses<'a> {
         }
     }
 
-    pub fn initialize_image(&mut self, id: u32, texture: &Texture, scope: Scope) {
-        let range = texture.range(0, texture.levels, 0, texture.desc.layers.max(1));
-        for (mip, layer) in subresources(range) {
-            self.changes
-                .images
-                .insert((id, mip, layer), State::default());
+    /// Ends the use of the destroyed texture whose memory `next` is bound to: its reads and
+    /// writes come before the clear of `next`, whose first barrier follows this one.
+    pub fn take_over<'t>(
+        &mut self,
+        encoder: &ffi::Encoder,
+        count: &mut Counters,
+        next: &Texture,
+        texture: impl Fn(u32) -> &'t Texture,
+    ) {
+        let next = next.raw.allocated();
+        let ids = self.changes.images.keys().map(|(id, ..)| *id);
+        let (id, old) = ids
+            .map(|id| (id, texture(id)))
+            .find(|(_, old)| {
+                !old.desc.usage.contains(TextureUsage::TRANSIENT)
+                    && old.raw.allocated().shares_memory(next)
+            })
+            .expect("a reused texture follows one that this frame created and destroyed");
+        for (mip, layer) in subresources(old.range(0, old.levels, 0, old.desc.array_layers())) {
+            // Removed, since the next texture to take this memory follows `next`, not `old`.
+            let mut state = self.changes.images.remove(&(id, mip, layer)).unwrap();
+            let layout = Layout::TRANSFER_DST_OPTIMAL;
+            if let Some((_, source)) = state.enter(layout, TRANSFER_WRITE, true) {
+                let one = old.range(mip, 1, layer, 1);
+                // The contents are discarded with the texture.
+                let from = Layout::UNDEFINED;
+                self.image_barrier(old.raw.raw(), one, from, layout, source, TRANSFER_WRITE);
+            }
         }
-        self.image(
-            id,
-            texture,
-            range,
-            Layout::TRANSFER_DST_OPTIMAL,
-            scope,
-            true,
-        );
+        self.flush(encoder, count);
+    }
+
+    pub fn initialize_image(&mut self, id: u32, texture: &Texture) {
+        let range = texture.range(0, texture.levels, 0, texture.desc.array_layers());
+        let reused = texture.raw.allocated().reused;
+        for (mip, layer) in subresources(range) {
+            let barrier = initial::initial_transition(
+                texture.raw.raw(),
+                texture.range(mip, 1, layer, 1),
+                reused,
+            );
+            self.changes.images.insert(
+                (id, mip, layer),
+                State {
+                    layout: barrier.new_layout,
+                    write: Scope(barrier.dst_stage_mask, barrier.dst_access_mask),
+                    ..State::default()
+                },
+            );
+            self.images.push(barrier);
+        }
     }
 
     pub fn swap_image(
@@ -210,6 +251,26 @@ impl<'a> Accesses<'a> {
                 source
             };
             self.image_barrier(picture.image, range, old, layout, source, scope);
+        }
+    }
+
+    /// Hands what the submission drew into memory that the window system shows to that system.
+    pub fn show<'t>(&mut self, family: u32, texture: impl Fn(u32) -> Option<&'t Texture>) {
+        let drawn: Vec<_> = self.changes.images.keys().map(|(id, ..)| *id).collect();
+        for id in drawn {
+            let Some(texture) = texture(id).filter(|texture| texture.is_shown()) else {
+                continue;
+            };
+            let end = Scope(Stage::BOTTOM_OF_PIPE, Access::NONE);
+            let range = texture.range(0, 1, 0, 1);
+            if let Some((old, source)) = self.state((id, 0, 0)).enter(Layout::GENERAL, end, false) {
+                self.image_barrier(texture.raw.raw(), range, old, Layout::GENERAL, source, end);
+                let barrier = self.images.last_mut().unwrap();
+                barrier.src_queue_family_index = family;
+                barrier.dst_queue_family_index = vk::QUEUE_FAMILY_FOREIGN_EXT;
+                // That system does not give it back, so a later frame does not keep what it has.
+                self.state((id, 0, 0)).layout = Layout::UNDEFINED;
+            }
         }
     }
 
@@ -299,18 +360,35 @@ impl<'a> Accesses<'a> {
         }
     }
 
-    pub fn buffer(&mut self, id: u32, buffer: &ffi::Buffer, scope: Scope, write: bool) {
-        let state = entry(&self.old.buffers, &mut self.changes.buffers, id);
-        if let Some((_, source)) = state.enter(Layout::UNDEFINED, scope, write) {
-            self.buffers.push(buffer_barrier(buffer, source, scope));
-        }
+    pub fn buffer(
+        &mut self,
+        id: u32,
+        buffer: &ffi::Buffer,
+        range: Range<u64>,
+        scope: Scope,
+        write: bool,
+    ) {
+        let states = self
+            .changes
+            .buffers
+            .entry(id)
+            .or_insert_with(|| self.old.buffers.get(&id).cloned().unwrap_or_default());
+        states.visit(range, |bytes, state| {
+            if let Some((_, source)) = state.enter(Layout::UNDEFINED, scope, write) {
+                self.buffers
+                    .push(buffer_barrier(buffer, bytes, source, scope));
+            }
+        });
     }
 
     /// Makes transfer writes to the staging chunks visible to host reads before completion.
-    pub fn host_reads<'b>(&mut self, chunks: impl IntoIterator<Item = &'b ffi::Buffer>) {
-        for buffer in chunks {
+    pub fn host_reads<'b>(
+        &mut self,
+        chunks: impl IntoIterator<Item = (&'b ffi::Buffer, Range<u64>)>,
+    ) {
+        for (buffer, range) in chunks {
             self.buffers
-                .push(buffer_barrier(buffer, TRANSFER_WRITE, HOST_READ));
+                .push(buffer_barrier(buffer, range, TRANSFER_WRITE, HOST_READ));
         }
     }
 
@@ -338,13 +416,14 @@ fn entry<'a, K: Ord + Copy>(
 
 pub(super) fn buffer_barrier(
     buffer: &ffi::Buffer,
+    range: Range<u64>,
     source: Scope,
     destination: Scope,
 ) -> vk::BufferMemoryBarrier2<'static> {
     vk::BufferMemoryBarrier2::default()
         .buffer(buffer.raw())
-        .offset(0)
-        .size(vk::WHOLE_SIZE)
+        .offset(range.start)
+        .size(range.end - range.start)
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .src_stage_mask(source.0)
@@ -362,7 +441,6 @@ pub(super) const SAMPLED: Scope = Scope(SHADER_STAGES, Access::SHADER_SAMPLED_RE
 pub(super) const COMPUTE_SAMPLED: Scope = Scope(Stage::COMPUTE_SHADER, Access::SHADER_SAMPLED_READ);
 pub(super) const COMPUTE_STORAGE_WRITE: Scope =
     Scope(Stage::COMPUTE_SHADER, Access::SHADER_STORAGE_WRITE);
-#[cfg(test)]
 pub(super) const COMPUTE_STORAGE_RW: Scope = Scope(
     Stage::COMPUTE_SHADER,
     Access::from_raw(Access::SHADER_STORAGE_READ.as_raw() | Access::SHADER_STORAGE_WRITE.as_raw()),

@@ -34,6 +34,11 @@ impl FrRemainder {
         self.0 = pending - raw as f32;
         unit(raw)
     }
+
+    /// Whether the shares add up to the space given out.
+    pub fn is_spent(&self) -> bool {
+        self.0 == 0.
+    }
 }
 
 pub(crate) fn share(total: i64, weight: i128, denominator: i128) -> i64 {
@@ -94,8 +99,10 @@ fn breadth(
             };
             Flex((f64::from(factor) * ONE_FR as f64) as u64)
         }
+        // A percentage of no height is no limit. The track still does not stretch, as `auto` would.
         G::FitContent(v) => {
-            resolve_length(*v, basis, calc)?.map_or(Auto, |v| Fit(v.max(LayoutUnit::ZERO)))
+            Fit(resolve_length(*v, basis, calc)?
+                .map_or(LayoutUnit::MAX, |v| v.max(LayoutUnit::ZERO)))
         }
         G::Length(v) => {
             resolve_length(*v, basis, calc)?.map_or(Auto, |v| Fixed(v.max(LayoutUnit::ZERO)))

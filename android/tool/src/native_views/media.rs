@@ -2,7 +2,7 @@
 
 use super::{bindings, slice_of, write, Result, INVOKE, RUNTIME};
 use exact_module_schema::local::media::{
-    AUDIO, PLAYBACK, PLAYBACK_LEVEL, START, START_VIDEO, VIDEO,
+    AUDIO, CAMERA, PHOTO, PLAYBACK, PLAYBACK_LEVEL, START, START_VIDEO, STILL, STILL_PHOTO, VIDEO,
 };
 use exact_module_schema::{codegen::generate_kotlin_package, ModuleSchema};
 use std::path::Path;
@@ -45,6 +45,34 @@ pub(super) fn stage(
     };
     let mut targets = Vec::new();
     let (mut open, mut close) = (String::new(), "");
+    if schema.slice(CAMERA).is_some() {
+        staged.camera = true;
+        let mut photo = slice_of(schema, CAMERA);
+        photo.shapes.clear();
+        let mut condition = format!("operation == \"{PHOTO}\"");
+        let preview = if schema.slice(STILL).is_some() {
+            let (name, text) = source!("StillPhoto.kt");
+            add(name, text)?;
+            photo.operations.extend(slice_of(schema, STILL).operations);
+            condition.push_str(&format!(" || operation == \"{STILL_PHOTO}\""));
+            "StillPreview"
+        } else {
+            "Preview"
+        };
+        let (name, text) = source!("Viewfinder.kt");
+        add(name, text)?;
+        let package = "exact.modules.exact_media.photo";
+        let mut binding = bindings(&photo, package, None)?.ok_or("Missing photo operation")?;
+        if schema.slice(VIDEO).is_some() {
+            let (name, text) = source!("MoviePreview.kt");
+            add(name, text)?;
+        } else {
+            binding.push_str("\ninternal typealias Shutter = CameraShutter\n");
+        }
+        binding.push_str(&format!("\ninternal typealias LivePreview = {preview}\n"));
+        add("PhotoBindings.kt", &binding)?;
+        targets.push((condition, package));
+    }
     if schema.slice(PLAYBACK).is_some() {
         let mut level = slice_of(schema, PLAYBACK);
         level.shapes.clear();
@@ -93,8 +121,13 @@ pub(super) fn stage(
         let bindings = bindings(&part, "exact.android.app", Some((KOTLIN_PACKAGE, class)))?
             .ok_or("Missing recording operations")?;
         add(&format!("{class}Bindings.kt"), &bindings)?;
+        let preview = if slice == VIDEO && schema.slice(CAMERA).is_some() {
+            "{ context, lost -> exact.modules.exact_media.photo.borrowCamera(context, lost) }"
+        } else {
+            ""
+        };
         staged.held.push_str(&format!(
-            "    private val {field} = {KOTLIN_PACKAGE}.{class}()\n"
+            "    private val {field} = {KOTLIN_PACKAGE}.{class}({preview})\n"
         ));
         staged.closes.push(if slice == VIDEO {
             "camera.close()"

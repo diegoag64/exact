@@ -1,5 +1,5 @@
 import { decodeRefusal, readSidecar } from './refusal.mjs';
-import { bindEncoder, encodeWire, gpuTimestamps, recordedFrame, webGpuDeviceDescriptor } from './ring/ring.mjs';
+import { bindEncoder, computeCommands, encodeWire, gpuTimestamps, recordedFrame, webGpuDeviceDescriptor } from './ring/ring.mjs';
 import { decodeReplies } from './ring/shared/replies.mjs';
 import { decodeReport, encode } from './wire.mjs';
 import { record } from './record.mjs';
@@ -37,7 +37,7 @@ const ask = async (allowFallback, foundAdapter) => {
   if (!navigator.gpu) throw Error('WebGPU unavailable; fix: enable WebGPU in a secure browser');
   const adapter = foundAdapter ?? await navigator.gpu.requestAdapter(); current();
   if (!adapter || (adapter.info.isFallbackAdapter && !allowFallback)) throw Object.assign(Error('hardware adapter required; fix: enable hardware WebGPU or explicitly allow fallback'), { adapter });
-  const desc = webGpuDeviceDescriptor(adapter, gpuTimestamps ? ['texture-compression-astc', 'texture-compression-bc', 'timestamp-query', 'indirect-first-instance'] : ['texture-compression-astc', 'texture-compression-bc', 'indirect-first-instance']);
+  const desc = webGpuDeviceDescriptor(adapter, ['texture-compression-astc', 'texture-compression-bc', 'indirect-first-instance', ...(computeCommands ? ['texture-formats-tier1'] : []), ...(gpuTimestamps ? ['timestamp-query'] : [])]);
   const found = await adapter.requestDevice(desc); if (stopped) found.destroy(); current(); raw = found; return found;
 };
 let asked = ask(false), compiled = WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url), { signal: lifetime.signal }));

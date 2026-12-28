@@ -692,6 +692,27 @@ fn three_stream_contracts_honor_idle_zero_ticks_e11_e12_and_gap_retention() {
         DoorError::OverflowError { capacity: 1 }
     );
 
+    assert_eq!(ll_over.terminal_error(), None);
+    assert_eq!(
+        ll_over.drain_batch(1, |_| Err(StreamRefusal::DoorSuspended)),
+        Ok(0)
+    );
+    assert_eq!(
+        ll_over.drain_batch(1, |items| {
+            assert_eq!(items, &[1]);
+            Ok(())
+        }),
+        Ok(1)
+    );
+    assert_eq!(
+        ll_over.terminal_error(),
+        Some(&DoorError::OverflowError { capacity: 1 })
+    );
+    assert_eq!(
+        ll_over.drain_batch(1, |_| unreachable!()),
+        Err(DoorError::OverflowError { capacity: 1 })
+    );
+
     // 3. LossTolerant: Gap retained across E11 suspension and delivered in order on resume.
     let mut lt = LossTolerantStream::<u32>::new(2);
     lt.push(100); // seq 1

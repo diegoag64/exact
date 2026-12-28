@@ -40,6 +40,12 @@ fn detents(plan: &Plan, route_one_based: u32) -> impl Iterator<Item = &str> {
     route.into_iter().flat_map(|route| plan.sheet_stops(route))
 }
 
+fn page_fits(plan: &Plan, declaration: Option<u32>) -> bool {
+    declaration
+        .and_then(|id| plan.nodes.get(id as usize))
+        .is_some_and(|node| crate::native_tables::page_fits(plan, &node))
+}
+
 fn route_uses_fit_content_detent(plan: &Plan, route_one_based: u32) -> bool {
     detents(plan, route_one_based).any(|stop| stop == "fit-content")
 }
@@ -143,7 +149,14 @@ impl SavedPane {
                 (!self.intrinsic_height).then_some(owner.size.height - top - bottom),
             ))
         } else {
-            self.bounds.map(|b| (b.left, 0, b.width, b.height))
+            self.bounds.map(|b| {
+                (
+                    b.left,
+                    0,
+                    b.width,
+                    b.height.filter(|_| !self.intrinsic_height),
+                )
+            })
         }
     }
 
@@ -169,9 +182,9 @@ impl SavedPane {
             Some(Auto),
             // The explicit height and top already constrain a mounted sheet. Leave
             // its authored bottom live so a reactive change to auto is observable.
-            height
-                .filter(|_| !self.owner.is_some_and(|b| b.minimum_margins.is_some()))
-                .map(|_| Auto),
+            (self.intrinsic_height
+                || height.is_some() && !self.owner.is_some_and(|b| b.minimum_margins.is_some()))
+            .then_some(Auto),
             Some(Keyword(1)),
             Some(Length(width)),
             height.map(|h| self.page_height(h)),
@@ -493,15 +506,19 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             .unwrap_or_default();
         // A fit detent measures the content. Feeding its current sheet height back
         // as a constraint would lock that measurement to the last selected stop.
-        let intrinsic_height = owner.is_some()
-            && modal_route.is_some_and(|route| route_uses_fit_content_detent(&self.plan, route))
-            && !(owner.is_some_and(|block| block.minimum_margins.is_some())
-                && self.core.computed_style(slot).is_some_and(|style| {
-                    // After the first report the controller supplies the pinned height.
-                    let pinned = pane.owner.is_some() && !pane.intrinsic_height;
-                    style.insets[2] == StyleValue::Length(0)
-                        && (pinned || style.height == StyleValue::Auto)
-                }));
+        let page_fit = modal_route.is_some_and(|route| detents(&self.plan, route).next().is_none())
+            && page_fits(&self.plan, self.node_site(slot).map(|id| id.0));
+        let intrinsic_height = page_fit
+            || owner.is_some()
+                && modal_route
+                    .is_some_and(|route| route_uses_fit_content_detent(&self.plan, route))
+                && !(owner.is_some_and(|block| block.minimum_margins.is_some())
+                    && self.core.computed_style(slot).is_some_and(|style| {
+                        // After the first report the controller supplies the pinned height.
+                        let pinned = pane.owner.is_some() && !pane.intrinsic_height;
+                        style.insets[2] == StyleValue::Length(0)
+                            && (pinned || style.height == StyleValue::Auto)
+                    }));
         let page = modal_route.is_none()
             && owner.is_some_and(|block| block.minimum_margins.is_some())
             && self.reader().get(slot).is_some_and(|row| {
@@ -756,6 +773,7 @@ fn projected_bounds(column: &ColumnRect) -> Option<PaneBounds> {
 }
 
 fn set_pane_bounds(
+    page_fit: bool,
     turn: &mut Turn<'_>,
     saved: &mut BTreeMap<SlotId, SavedPane>,
     slot: SlotId,
@@ -771,6 +789,9 @@ fn set_pane_bounds(
     let previous_size = pane.container();
     if DESKTOP && hidden(pane.bounds) != hidden(bounds) {
         turn.set_covered(slot, hidden(bounds))?;
+    }
+    if pane.owner.is_none() {
+        pane.intrinsic_height = page_fit;
     }
     pane.bounds = bounds;
     pane.compact_width = compact_width;
@@ -802,7 +823,7 @@ fn set_placeholder_bounds(
         StylePropId::DISPLAY,
         Some(StyleOperand::Value(StyleValue::Display(display))),
     )?;
-    set_pane_bounds(turn, saved, slot, placeholder_layout(bounds), None, false)
+    set_pane_bounds(false, turn, saved, slot, placeholder_layout(bounds), None, false)
 }
 
 pub(super) fn stage_columns(
@@ -973,7 +994,7 @@ pub(super) fn route_columns(
             pane.stand(turn, page)?;
         }
     }
-    let mut visit_bounds: Vec<(u64, Option<PaneBounds>)> = Vec::new();
+    let mut visit_bounds: Vec<(u64, Option<PaneBounds>, bool)> = Vec::new();
     for item in &projected {
         if let Some(group) = item.modal_group {
             let fit_content = item.presentation == StackPresentation::Sheet
@@ -987,7 +1008,9 @@ pub(super) fn route_columns(
                     // UIKit reports the insets of each controller instead.
                     clear: cfg!(exact_android_canvas),
                 });
-            visit_bounds.push((item.visit_id, modal_size));
+            let page_stops = item.presentation == StackPresentation::Sheet
+                && detents(plan, item.route).next().is_none();
+            visit_bounds.push((item.visit_id, modal_size, page_stops));
         }
     }
 
@@ -1054,7 +1077,7 @@ pub(super) fn route_columns(
             };
             for item in &projected[active.active_start..active.active_end] {
                 if item.modal_group.is_none() {
-                    visit_bounds.push((item.visit_id, col_bounds(item.column)));
+                    visit_bounds.push((item.visit_id, col_bounds(item.column), false));
                 }
             }
             placeholder_bounds = active.placeholder.and_then(|(_, col)| col_bounds(col));
@@ -1062,17 +1085,21 @@ pub(super) fn route_columns(
     }
 
     let saved = &mut state.split_saved_styles.saved;
-    visit_bounds.small_sort_by_key(|&(visit, _)| visit);
+    visit_bounds.small_sort_by_key(|v| v.0);
     for (&(slot, visit, outlet), covered) in outlet_keyed.iter().zip(covered) {
-        let entry = visit_bounds.binary_search_by_key(&visit, |&(v, _)| v).ok();
+        let entry = visit_bounds.binary_search_by_key(&visit, |v| v.0).ok();
         let width = compact
             .filter(|(id, _)| *id == outlet && entry.is_none())
             .map(|(_, w)| w);
+        let bounds = entry.and_then(|i| visit_bounds[i].1);
+        let page_fit = entry.is_some_and(|i| visit_bounds[i].2)
+            && page_fits(plan, turn.declaration(slot));
         set_pane_bounds(
+            page_fit,
             turn,
             saved,
             slot,
-            entry.and_then(|i| visit_bounds[i].1),
+            bounds,
             width,
             covered,
         )?;

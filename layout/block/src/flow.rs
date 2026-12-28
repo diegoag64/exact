@@ -1067,7 +1067,12 @@ impl Child {
                     let mut probe = self.space;
                     probe.ignore_own_size[0] = true;
                     probe.ignore_own_bounds[0] = true;
-                    return MeasuredBlockFrame::intrinsic_question(ctx, self.node, &probe);
+                    return MeasuredBlockFrame::intrinsic_question(
+                        ctx,
+                        self.node,
+                        &probe,
+                        f.height_known(ctx),
+                    );
                 }
                 if !self.float && !self.justify.fits_content() && f.rects().is_empty() {
                     self.l = f.metrics.start.x;
@@ -1129,7 +1134,12 @@ impl Child {
                             || s.uses_stretch(1)
                                 && s.aspect_ratio.is_some()
                                 && !s.leaf_sizing.is_replaced());
-                    return MeasuredBlockFrame::intrinsic_question(ctx, self.node, &probe);
+                    return MeasuredBlockFrame::intrinsic_question(
+                        ctx,
+                        self.node,
+                        &probe,
+                        f.height_known(ctx),
+                    );
                 }
                 self.reset_band(f);
             }

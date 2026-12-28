@@ -327,6 +327,14 @@ fn authored_nodes(
                     ),
                 );
             }
+            if crate::grouped::is_prop(&binding, PropId::SharedElement) {
+                if let Some([why, fix]) =
+                    crate::routes::slide::shared_refusal(plan, exact_plan::NodesId(site as u32))
+                {
+                    census
+                        .record_refusal(format!("binding:{}", index.0), refusal(STATIC, why, fix));
+                }
+            }
             if !props::hatch(&binding) {
                 continue;
             }

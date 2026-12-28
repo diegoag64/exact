@@ -5,8 +5,9 @@ import android.hardware.camera2.CameraManager
 import java.nio.file.Files
 
 open class Context {
-    val cacheDir = Files.createTempDirectory("clip").toFile()
+    val cacheDir by lazy { Files.createTempDirectory("clip").toFile() }
     val applicationContext get() = this
+    var mainExecutor = java.util.concurrent.Executor { it.run() }
     val granted = mutableSetOf<String>()
 
     fun checkSelfPermission(name: String) =

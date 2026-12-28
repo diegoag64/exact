@@ -6,6 +6,9 @@ typealias ButtonSubtitleShow = @MainActor (inout UIButton.Configuration, UIButto
 /// Makes a finished configuration draw its texts in the colours that the app wrote.
 typealias ButtonInkKeep = @MainActor (inout UIButton.Configuration) -> Void
 
+@inline(__always) private func buttonClipContains(_: some UIButton, _: CGPoint) -> Bool { true }
+@inline(__always) private func clearButtonClip(_: some UIButton) {}
+
 final class SceneButton: SceneButtonBase {
   weak var host: SessionView?
   var slop = UIEdgeInsets.zero
@@ -43,14 +46,16 @@ final class SceneButton: SceneButtonBase {
     }
   }
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    bounds.inset(by: slop).contains(point)
+    bounds.inset(by: slop).contains(point) && buttonClipContains(self, point)
   }
 }
 
 extension SessionView {
   func resetRecycledButton(_ view: UIView) {
     guard let button = view as? SceneButton else { return }
+    applyButtonRole(button, nil)
     button.slop = .zero
+    clearButtonClip(button)
     #if IMAGES
       button.symbolImage = nil
       button.symbolKey = nil
@@ -73,6 +78,8 @@ extension SessionView {
     guard let snapshot = snapshot, let button = views[id] as? SceneButton else { return }
     var ids = snapshot.subtree([id])
     // Resolve the symbol before the title so the two fonts stay independent.
+    let replace = buttonReplacement(self, snapshot, button)
+    defer { replace?() }
     _ = symbolUpdate?(snapshot, &ids, button)
     let slop: ExactSceneSlop? = snapshot.row(id, .slop)
     button.slop = slop.map { negatedEdgeInsets($0.top, $0.left, $0.bottom, $0.right) } ?? .zero
@@ -82,7 +89,7 @@ extension SessionView {
     let subtitle = buttonSubtitle(self, snapshot, id, ids, face)
     let title = subtitle?.title ?? (caption.first != nil ? caption.title : nil)
     let titleNode = caption.first ?? id
-    let traits = traitCollection
+    let traits = limitedTraits(self, id)
     let explicitFont =
       snapshot.font(titleNode) != nil ? measuredTitleFont(platformFont(titleNode), traits) : nil
     // Two lines of different colours paint themselves over the colour of the button.
@@ -132,6 +139,7 @@ extension SessionView {
     defer { shrinkButtonTitle(self, button, id) }
     if button.configuration != nil, button.faceSignature == signature { return }
     button.faceSignature = signature
+    applyButtonRole(button, face)
     var config = buttonConfiguration(style: style, size: size)
     // The metrics of a control size are captured with UIKit's own font.
     if size == 0 { applyMeasuredTitleFont(&config, traits) }
@@ -222,6 +230,8 @@ extension SessionView {
   #endif
 }
 
+@inline(__always) private func applyButtonRole<T>(_: T, _: ButtonFaceOverride?) {}
+
 @inline(__always) private func sceneButtonFace<T>(_: T, _: UInt32) -> ButtonFaceOverride? { nil }
 /// The second of the two texts that a button stacks, as the button's subtitle.
 @MainActor @inline(__always) private func buttonSubtitle<T: UIView>(
@@ -230,6 +240,9 @@ extension SessionView {
 @MainActor @inline(__always) private func buttonInkKeeper<T: UIView>(
   _: T, _: UInt32, _: ExactSceneNode?, _: Bool
 ) -> ButtonInkKeep? { nil }
+@MainActor @inline(__always) private func buttonReplacement<T: UIView>(
+  _: T, _: Snapshot, _: SceneButton
+) -> (() -> Void)? { nil }
 @MainActor @inline(__always) private func refreshButtonInk<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func shrinkButtonTitle<T: UIView>(
   _: T, _: UIButton, _: UInt32
@@ -249,3 +262,7 @@ extension SessionView {
 // An app with `lang` links the concrete overloads.
 @inline(__always) private func captionKey<T>(_ key: T, _: Snapshot, _: UInt32) -> T { key }
 @inline(__always) private func markLanguage<T>(_: inout T, _: Snapshot, _: UInt32) {}
+
+/// An app with `-exact-max-text-size` links the concrete overload.
+@MainActor @inline(__always)
+func limitedTraits<T: UIView>(_ host: T, _: UInt32) -> UITraitCollection { host.traitCollection }

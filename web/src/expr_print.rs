@@ -124,13 +124,7 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     format!("({condition}?{yes}:{no})")
 }
 
-pub(crate) fn primitive_arity(op: Opcode) -> Option<usize> {
-    match op {
-        Opcode::Neg | Opcode::Not | Opcode::CountScalars => Some(1),
-        Opcode::Eq | Opcode::Ne => Some(2),
-        _ => js_binary_operator(op).map(|_| 2),
-    }
-}
+pub(crate) use exact_plan_analysis::arguments::primitive_arity;
 
 pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> String {
     if matches!(op, Opcode::Eq | Opcode::Ne) {
@@ -476,15 +470,28 @@ pub(crate) fn page_read(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
     Some(format!("resources[{id}].{field}"))
 }
 
-pub(crate) fn request_expr(plan: &Plan, code: exact_plan::Code) -> Checked<String> {
+fn request_scope(plan: &Plan) -> Scope {
     let page = !plan.resource_pages.is_empty();
-    let scope = super::Scope {
+    Scope {
         page,
         turns: page,
         visit: (!plan.visit_inputs.is_empty()).then_some("p0"),
         ..Default::default()
+    }
+}
+
+pub(crate) fn request_expr(plan: &Plan, code: exact_plan::Code) -> Checked<String> {
+    super::lower(plan, code, &request_scope(plan))
+}
+
+/// Why [`request_expr`] refuses `code`, for a caller that does not need the script. A chain of
+/// derives can double in print at each link, so the search stops at the limit of a probe.
+pub(crate) fn request_refusal(plan: &Plan, code: exact_plan::Code) -> Option<String> {
+    let scope = Scope {
+        budget: Some(Default::default()),
+        ..request_scope(plan)
     };
-    super::lower(plan, code, &scope)
+    super::lower(plan, code, &scope).err()
 }
 
 /// Whether an action with this call can lengthen a stored list, so that each turn starts from

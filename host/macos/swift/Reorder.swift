@@ -36,6 +36,24 @@ extension SessionView {
   let preview = ReorderPreview()
   private var grips: [UInt32: Grip] = [:]
   private var source: Grip?
+  private var dragCursor: NSCursor?
+
+  override func cursor(_ hit: NSView?) -> NSCursor? {
+    dragCursor ?? super.cursor(hit)
+  }
+
+  private func showCursor(_ cursor: NSCursor) {
+    guard dragCursor !== cursor, let host = sessionView else { return }
+    dragCursor = cursor
+    host.currentCursor = cursor
+    host.currentCursor.set()
+  }
+
+  private func restoreCursor(_ event: NSEvent?) {
+    guard dragCursor != nil, let event else { return }
+    dragCursor = nil
+    sessionView?.updatePointerTarget(windowPoint: event.locationInWindow)
+  }
 
   override func revalidate(_ host: SessionView) {
     guard let scene = host.snapshot else { return }
@@ -87,21 +105,31 @@ extension SessionView {
   override fileprivate func grip(_ id: UInt32) -> Bool { grips[id] != nil }
 
   override fileprivate func track(_ c: Contact, _ phase: UInt32) -> Bool {
-    if phase == 0 { source = grips[c.target.node] }
-    guard let source, let host = sessionView else { return false }
+    guard let host = sessionView else { return false }
+    if phase == 0 {
+      source = grips[c.target.node]
+    }
+    guard let source else { return false }
     let point = host.pointerRoot.convert(c.last.locationInWindow, from: nil)
     let now = CACurrentMediaTime()
-    let bits = feedReorder(UInt64(c.target.node), phase, point, now)
+    let copy = source.allowsCopy && c.last.modifierFlags.contains(.option)
+    let bits = feedReorder(UInt64(c.target.node), phase == 2 && copy ? 5 : phase, point, now)
     guard held === c else { return true }
     if c.dragged || phase == 2 { (c.button?.owner as? SceneControlView)?.setPressed(false) }
     if phase == 2 {
       held = nil
+      restoreCursor(c.last)
       self.source = nil
       _ = dispatch(host, source)
+      if copy {
+        preview.cancel(self)
+        return true
+      }
     } else if bits & 2 == 0 {
       self.source = nil
       return false
     }
+    if bits & 4 != 0 && source.allowsCopy { showCursor(copy ? .dragCopy : .closedHand) }
     if phase == 2 || bits & 4 != 0 || preview.overlay != nil, preview.start(self, now) {
       schedule(host)
     }
@@ -110,6 +138,12 @@ extension SessionView {
 
   override fileprivate func key(_ event: NSEvent, _ active: () -> NSWindow?) -> Bool {
     guard let host = sessionView, let window = active() else { return false }
+    if event.type == .flagsChanged {
+      if dragCursor != nil {
+        showCursor(event.modifierFlags.contains(.option) ? .dragCopy : .closedHand)
+      }
+      return false
+    }
     if event.keyCode == 53, source != nil { return end(host) }
     guard held == nil, event.keyCode == 125 || event.keyCode == 126, macMouseModifiers(event) == 12,
       let box = window.firstResponder as? SceneBoxView, let grip = grips[box.nodeId],
@@ -129,7 +163,9 @@ extension SessionView {
   func lostGrip() { if source != nil { cancel() } }
 
   override func cancel() {
+    let last = held?.last
     super.cancel()
+    restoreCursor(last)
     source = nil
     preview.cancel(self)
   }

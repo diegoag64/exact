@@ -47,9 +47,14 @@ pub(crate) fn package(
     }
     .with_version_env()?;
     let expected = resolve_expectations(&opts)?;
+    let features = match (stage, plan) {
+        (None, Some(plan)) => Some(Features::for_app(plan, app)?),
+        _ => None,
+    };
+    let features = features.as_ref();
     if assets.is_some() {
         let plan = plan.ok_or("Missing Android plan")?;
-        check_resources(stage, plan, installed)?;
+        check_resources(stage, plan, installed, features.map_or("", |f| &f.streams))?;
         link(sdk, dir, &expected, &opts, plan)?;
     } else {
         let pack = stage.ok_or("Missing Android stage")?;
@@ -58,7 +63,7 @@ pub(crate) fn package(
             "copy linked resources",
         )?;
     }
-    let from_host_jars = assemble(sdk, stage, dir, assets, plan, expected.min_sdk)?;
+    let from_host_jars = assemble(sdk, stage, dir, assets, features, expected.min_sdk)?;
     if stage.is_some() {
         let apk = io(fs::read(dir.join("aligned.apk")), "read aligned APK")?;
         let archive = hybrid_directory(Cursor::new(&apk), 4)?;
@@ -72,15 +77,26 @@ pub(crate) fn package(
     opts.apk = sign_aligned(sdk, dir, &key)?;
     let sizes = verify_hybrid_apk(&opts)?;
     if let (None, Some(export)) = (stage, std::env::var_os("EXACT_ANDROID_EXPORT")) {
-        let dest = PathBuf::from(export);
-        io(fs::create_dir(&dest), "create Android export")?;
-        io(
-            fs::copy(dir.join("host.so"), dest.join("libexact_android.so")),
-            "export verified host",
-        )?;
+        export_host(dir, Path::new(&export))?;
     }
     io(fs::rename(opts.apk, output), "publish verified APK")?;
     Ok(sizes)
+}
+
+/// Copies the unstripped libraries, as `package-apk.sh` does.
+fn export_host(dir: &Path, dest: &Path) -> Result<()> {
+    io(fs::create_dir(dest), "create Android export")?;
+    let copy = |from: &str, to| {
+        io(
+            fs::copy(dir.join(from), dest.join(to)),
+            "export verified host",
+        )
+    };
+    copy("host.so", "libexact_android.so")?;
+    if dir.join(crate::windows_host::SOUND).is_file() {
+        copy(crate::windows_host::SOUND, "libexact_sound.so")?;
+    }
+    Ok(())
 }
 
 /// Return whether D8 compiled the payload so verification can check unshrunk classes.
@@ -89,12 +105,12 @@ fn assemble(
     stage: Option<&Path>,
     dir: &Path,
     assets: Option<&Path>,
-    plan: Option<&Plan>,
+    features: Option<&Features>,
     min_sdk: u32,
 ) -> Result<bool> {
     let payload = dir.join("payload");
     io(fs::create_dir(&payload), "stage hybrid APK inputs")?;
-    let jars = prepare_host(sdk, stage, dir, assets, plan, min_sdk)?;
+    let jars = prepare_host(sdk, stage, dir, assets, features, min_sdk)?;
     let from_host_jars = jars.is_some();
     if let Some(jars) = jars {
         run(
@@ -123,12 +139,16 @@ fn assemble(
     }
     let library = payload.join(HYBRID_LIB);
     crate::build::strip_library(sdk, &dir.join("host.so"), &library)?;
+    let sound = dir.join(crate::windows_host::SOUND);
+    if sound.is_file() {
+        crate::build::strip_library(sdk, &sound, &payload.join(sounds::LIB))?;
+    }
     // Windows AAPT2 -A writes backslashes in nested asset names. Package mode uses slashes.
     run(
         aapt()
             .current_dir(dir)
             .args([
-                "package", "-u", "-0", "dex", "-0", "so", "-0", "plan", "-0", "exls",
+                "package", "-u", "-0", "dex", "-0", "so", "-0", "plan", "-0", "exls", "-0", "wav",
             ])
             // Staging already filtered the assets. AAPT defaults also drop _* and CVS directories.
             .args(["--ignore-assets", "!.git"])
@@ -147,11 +167,12 @@ fn prepare_host(
     stage: Option<&Path>,
     dir: &Path,
     assets: Option<&Path>,
-    plan: Option<&Plan>,
+    features: Option<&Features>,
     min_sdk: u32,
 ) -> Result<Option<[PathBuf; 2]>> {
     use crate::windows_host::{compile_rust, KOTLIN};
     use crate::{host_code, kotlin_lib, HostCode, HOST_JARS, STAGED_HOST};
+    let staged = Features::default();
     let (src, lib, features) = if let Some(pack) = stage {
         io(
             fs::copy(pack.join(STAGED_HOST), dir.join("host.so")),
@@ -164,20 +185,20 @@ fn prepare_host(
                 let pack = absolute()?;
                 return Ok(Some(HOST_JARS.map(|name| pack.join(name))));
             }
-            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, Features::default()),
+            HostCode::Kotlin(lib) => (absolute()?.join("kotlin"), lib, &staged),
         }
     } else {
         let root = contract::root::checkout();
         let src = tool_path(&root.join(KOTLIN))?;
         let lib = kotlin_lib(&src)?;
-        let features = Features::for_plan(plan.ok_or("Missing Android plan")?);
+        let features = features.ok_or("Missing Android plan")?;
         let input = assets
             .ok_or("Missing Android assets")?
             .join("assets/app.plan");
-        compile_rust(&root, sdk, dir, &input, &features, min_sdk)?;
+        compile_rust(&root, sdk, dir, &input, features, min_sdk)?;
         (src, lib, features)
     };
-    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, &features).map(Some)
+    compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, features).map(Some)
 }
 
 fn compile_kotlin(
@@ -318,7 +339,8 @@ fn link(
         let named = r#"<application android:icon="@mipmap/exact_app_icon""#;
         xml = xml.replacen("<application", named, 1);
     }
-    let resources = icon || manifest.television();
+    crate::activity::stage_languages(plan, &dir.join("icon"), &mut xml)?;
+    let resources = icon || manifest.television() || plan.locales.len() > 1;
     if resources {
         let mut compile = sdk.command(&sdk.aapt2);
         compile.current_dir(dir).args(["compile", "--dir", "icon"]);
@@ -337,12 +359,18 @@ fn link(
 }
 
 pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
-    check_resources(stage, plan, false)
+    check_resources(stage, plan, false, "")
 }
 
-pub(crate) fn check_resources(stage: Option<&Path>, plan: &Plan, installed: bool) -> Result<()> {
+/// `streams` has the rows of `event_streams` for a build without a stage.
+pub(crate) fn check_resources(
+    stage: Option<&Path>,
+    plan: &Plan,
+    installed: bool,
+    streams: &str,
+) -> Result<()> {
     let Some(stage) = stage else {
-        return exact_core_link::check_android_source_plan(plan);
+        return exact_core_link::check_android_source_plan(plan, streams);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;
@@ -356,7 +384,11 @@ fn check_plan(bytes: &[u8], plan: &Plan, installed: bool) -> Result<()> {
         let item = item?;
         match item.name {
             HYBRID_PLAN if stored.is_none() && item.method == 0 => stored = Some(item.data),
-            "AndroidManifest.xml" | "resources.arsc" | HYBRID_ADMISSION | HYBRID_LAUNCH_EXLS => {}
+            "AndroidManifest.xml"
+            | "resources.arsc"
+            | crate::activity::LOCALES
+            | HYBRID_ADMISSION
+            | HYBRID_LAUNCH_EXLS => {}
             name if is_bundled_asset(name, &BUNDLED_IMAGE_EXTS) => {}
             name => return Err(format!("Cannot relink Android host entry {name}")),
         }

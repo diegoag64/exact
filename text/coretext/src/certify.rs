@@ -5,6 +5,7 @@
 //! Any opaque AAT table (`morx`, `mort`, `kerx`), unknown lookup type, class-0
 //! active rule, or truncated table fails closed to `FaceSafety::Unsafe`.
 use crate::ffi::{CGGlyph, CtFont};
+pub(crate) mod follow;
 mod tables;
 use tables::{parse_kern, parse_layout_table, u16_be, u32_be};
 

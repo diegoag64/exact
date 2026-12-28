@@ -89,6 +89,8 @@ pub struct Canvas {
     /// Holds the messages and the description for the app.
     pub link: Link,
     serial: u64,
+    /// The last frame submitted, whose storage the next is written in.
+    frame: Frame,
     view: ([u32; 2], f32),
     record: Option<String>,
     pixels: Vec<u8>,
@@ -128,6 +130,7 @@ impl Canvas {
             gpu,
             link,
             serial: 0,
+            frame: Frame::default(),
             view: ([0; 2], 0.0),
             record: None,
             pixels: Vec::new(),
@@ -195,10 +198,9 @@ impl Canvas {
             }
             self.view = (size, scale);
         }
-        let mut frame = Frame {
-            commands: Vec::new(),
-            bytes: Vec::new(),
-        };
+        let mut frame = std::mem::take(&mut self.frame);
+        frame.commands.clear();
+        frame.bytes.clear();
         let clock = FrameClock {
             began: HostTime(began),
             target: HostTime(began.saturating_add(period)),
@@ -221,6 +223,7 @@ impl Canvas {
                 self.copies += 1;
             }
         }
+        self.frame = frame;
         let mut record = String::new();
         let told = self.world.record(&mut record).map_err(why)?;
         if told.sequence.is_some() {

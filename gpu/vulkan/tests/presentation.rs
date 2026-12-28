@@ -55,6 +55,24 @@ mod trace {
     }
 }
 
+#[test]
+fn win32_requires_its_own_surface_extension() {
+    let platform = SurfacePlatform::Win32;
+    assert_eq!(
+        platform.extensions(),
+        [c"VK_KHR_surface", c"VK_KHR_win32_surface"]
+    );
+    let reason = platform
+        .listed(|name| name != c"VK_KHR_win32_surface")
+        .unwrap_err();
+    assert!(
+        reason.contains("VK_KHR_win32_surface")
+            && reason.contains("SurfacePlatform::Win32")
+            && reason.contains("fix: "),
+        "{reason}"
+    );
+}
+
 #[derive(Default)]
 struct Belt {
     spare: Option<(ReadbackId, Vec<u8>)>,

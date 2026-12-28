@@ -59,7 +59,8 @@ pub(crate) fn run_seeds(
         {
             continue;
         }
-        if from == "arranged ? nil : row" && stdout.contains("CHROME_ARRANGEMENT_REQUIRES_IOS_27_1")
+        if (from == "arranged ? nil : row" || failure == "stale bar axis")
+            && stdout.contains("CHROME_ARRANGEMENT_REQUIRES_IOS_27_1")
         {
             continue;
         }

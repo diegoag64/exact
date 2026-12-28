@@ -591,10 +591,18 @@ pub(crate) fn started(out: impl std::io::Read) -> Result<(), String> {
 }
 
 pub fn press(request: &Request) -> Outcome {
-    run(request, |r, client| match r.host {
-        Some(host) => step(client, host, Record::Press(target(r).into())),
-        None => {
-            let node = find(client, target(r))?;
+    run(request, |r, client| match (r.host, r.string("action")) {
+        (Some(host), None) => step(client, host, Record::Press(target(r).into())),
+        (Some(host), Some(name)) => {
+            let (test_id, name) = (target(r).into(), name.into());
+            step(client, host, Record::Action { test_id, name })
+        }
+        (None, name) => {
+            let mut node = find(client, target(r))?;
+            if let Some(name) = name {
+                node = crate::test_driver::action_button(client, node, target(r), name)
+                    .map_err(|why| explained(ids::SESSION_REFUSED, why))?;
+            }
             input(client, Event::Press { node })
         }
     })
@@ -1042,6 +1050,27 @@ pub fn leases(_: &Request) -> Outcome {
 /// Report progress while waiting for the verdict (LLP 1172.010 E5).
 const WALK_PROGRESS_MS: u64 = 5_000;
 
+// StartVerify replaces any ongoing walk, so check on the same connection first.
+fn check_verifier(client: &Client) -> Result<(), Diagnostic> {
+    let path = std::env::current_exe().map_err(|e| internal(&e.to_string()))?;
+    let why = match client.call(Op::VerifierExecutable { path }) {
+        Ok(Answer::VerifierExecutable(true)) => return Ok(()),
+        Ok(Answer::VerifierExecutable(false)) => "the app's session runs another build of Exact",
+        // A session of an earlier Exact does not know the question.
+        Err(r) if r.code == Code::Malformed => {
+            "the app's session cannot confirm that it runs this build of Exact"
+        }
+        Err(r) => return Err(refused(r)),
+        Ok(answer) => return Err(unexpected(answer)),
+    };
+    let fix = Fix::command(
+        "When the session can end, close it and retry verification",
+        Applicability::None,
+        ["exact", "close"],
+    );
+    Err(record(ids::SESSION_REFUSED, why, fix))
+}
+
 /// Only `--handle` can succeed before the walk has a verdict (LLP 1172.025 A8).
 pub fn verify(request: &Request) -> Outcome {
     let platform = match target_platform(request) {
@@ -1050,6 +1079,7 @@ pub fn verify(request: &Request) -> Outcome {
     };
     let connected = app(request).and_then(|app| start(&app, &["verify"]));
     acted(request, connected, |client| {
+        check_verifier(client)?;
         let op = Op::StartVerify(api::VerifyRequest {
             depth: request.integer("depth").map(|d| d as u32),
             states: request.integer("states").map(|n| n as u64),

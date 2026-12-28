@@ -125,7 +125,7 @@ impl Parser<'_> {
         let m = self.mark();
         let mut cond = self.binary(0)?;
         // vNext: `x ?? d` nullish coalescing over `option<T>` (`LLP 1218.000` D2, `1223.000` D1).
-        while self.eat_punct("??") {
+        if self.eat_punct("??") {
             cond = self.nullish(start, cond)?;
         }
         if self.eat_punct("?") {
@@ -134,10 +134,19 @@ impl Parser<'_> {
         Ok(cond)
     }
 
+    /// A chain groups from the right, so every value but the last may be an option. JavaScript
+    /// groups from the left and gives the same value.
     #[inline(never)]
     fn nullish(&mut self, start: usize, value: Expr) -> R<Expr> {
         let below = self.last;
-        let rhs = self.binary(0)?;
+        let next = self.pos;
+        let mut rhs = self.binary(0)?;
+        if self.eat_punct("??") {
+            self.nest()?;
+            let rest = self.nullish(next, rhs);
+            self.depth -= 1;
+            rhs = rest?;
+        }
         let span = value.span();
         self.built(below.max(self.last), span)?;
         let mut expr = self.build_nullish_coalesce(value, rhs, span);

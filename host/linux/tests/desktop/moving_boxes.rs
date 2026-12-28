@@ -1,4 +1,5 @@
 use super::*;
+use exact_linux_api::{origin, MotionWindow};
 
 const SOURCE: &str = r##"keyframes turn:
   from rotate="0deg" scale=1 translate="0 0"
@@ -140,6 +141,11 @@ fn seeded_unplayed_motion_is_refused_by_its_own_name() {
             "animation_timeline",
         ),
         (
+            "infinite\"\n",
+            "both\" animation-timeline=\"view()\"\n",
+            "animation_timeline",
+        ),
+        (
             "rotate=(open ? \"90deg\"",
             "rotate=(open ? \"x 90deg\"",
             "rotate",
@@ -154,6 +160,32 @@ fn seeded_unplayed_motion_is_refused_by_its_own_name() {
         assert_ne!(source, SOURCE);
         let why = admit(&source).unwrap_err();
         assert!(why.contains(name), "{to}: {why}");
+    }
+}
+
+#[test]
+fn seeded_color_moves_on_a_text_and_only_there() {
+    let text = "        text \"Inside\"";
+    for (style, on_text) in [
+        ("transition=\"color 1s\"", true),
+        ("transition=\"all 1s\"", true),
+        ("animation=\"tint 1s\"", true),
+        ("transition=\"color 1s\"", false),
+        ("animation=\"tint 1s\"", false),
+    ] {
+        let color = r##"color=(open ? "#ff0000" : "#00ff00")"##;
+        let moved = if on_text {
+            format!("{text} {color} {style}")
+        } else {
+            format!("        box {color} {style}")
+        };
+        let answer = admit(&SOURCE.replace(text, &moved));
+        if on_text {
+            assert!(answer.is_ok(), "{style}: {:?}", answer.err());
+        } else {
+            let why = answer.err().unwrap();
+            assert!(why.contains("on a text"), "{style}: {why}");
+        }
     }
 }
 
@@ -227,6 +259,131 @@ fn seeded_last_matching_entry_decides_whether_a_property_is_refused() {
             (answer, _) => panic!("{style} {transition}: {:?}", answer.err()),
         }
     }
+}
+
+const SUMMARY: &str = "  resource summary = heading(draft) as shape string else empty()\n";
+
+/// The collection of a sample, whose first box is `list`. An `app.ts` can answer a part of it.
+fn collection(dir: &Path, sample: &str, list: &str, scripted: bool) -> Vec<u8> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/notes")
+        .join(sample);
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let file = dir.join("app.contract");
+    let source = source
+        .replacen(
+            "  resource wall",
+            &format!("{SUMMARY}  resource wall"),
+            scripted as usize,
+        )
+        .replacen("column gap=8:", list, 1);
+    std::fs::write(&file, source).unwrap();
+    contract::compile_path_collection_mapped(&file)
+        .unwrap()
+        .envelope
+}
+
+fn notes(sample: &str, list: &str) -> Result<(exact_linux_api::App, exact_plan::Plan), String> {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let envelope = collection(dir, sample, list, false);
+    if sample == "release" {
+        return exact_linux_api::account::describe(dir, envelope, account::login(dir), false);
+    }
+    origin::describe(dir, envelope, false)
+}
+
+const FADE: &str = "column gap=8 opacity=(draft == \"\" ? 1 : 0.5) transition=\"opacity 1s\":";
+const SWIPE: &str = "gesture=\"swipe(left, knee=56, commit=110)\" swipeleft=done";
+
+#[test]
+fn seeded_collection_that_fades_has_a_window_with_the_player() {
+    let (app, plan) = notes("fixtures/local", FADE).unwrap();
+    let provider = app.provider(&plan);
+    assert_eq!(provider, Provider::MotionWindow(MotionWindow::Origin));
+    assert_eq!(provider.runner(), "exact-linux-origin-motion");
+    assert!(provider.collection());
+    let package = encode(&app, &plan).unwrap();
+    origin::decode_moving(&package).unwrap();
+    assert!(origin::decode(&package).is_err());
+}
+
+#[test]
+fn seeded_window_without_a_player_names_the_part_of_the_app() {
+    let swipe = format!("column gap=8 {SWIPE}:");
+    let home = swipe.replace("=done", "=home");
+    let both = format!(
+        "{} box width=9 height=9 {SWIPE}",
+        "column gap=8 opacity=0.5 transition=\"opacity 1s\":\n     "
+    );
+    for (sample, list, refusal) in [
+        (
+            "release",
+            FADE,
+            "an app with an account plays no transition",
+        ),
+        ("release", &home, "an app with an account takes no gesture"),
+        (
+            "fixtures/local",
+            &swipe,
+            "an app with a collection takes no gesture",
+        ),
+        (
+            "fixtures/local",
+            &both,
+            "an app with a collection takes no gesture",
+        ),
+    ] {
+        let why = notes(sample, list).err().unwrap();
+        assert!(why.contains(refusal), "{list}: {why}");
+    }
+    let project = tempfile::tempdir().unwrap();
+    let scripted = collection(project.path(), "fixtures/local", &swipe, true);
+    let scripted = origin::scripted_plan(&scripted).err();
+    let refusal = "an app with a collection and app.ts takes no gesture";
+    assert!(scripted.unwrap().contains(refusal));
+}
+
+#[test]
+fn seeded_drag_that_an_animation_names_is_admitted_with_the_player() {
+    let card = "      box width=9 height=9 gesture=\"swipe(right, knee=64)\" swiperight=toggle -exact-drag-timeline=\"--grade x\"\n";
+    let mark = "infinite\"\n";
+    let view = "      box width=20 height=20 background-color=\"#0000ff\" animation=\"breathe";
+    let source = SOURCE
+        .replace("    column:\n", "    column timeline-scope=\"--grade\":\n")
+        .replace(view, &format!("{card}{view}"))
+        .replace(
+            mark,
+            "both\" animation-timeline=\"--grade\" animation-range=\"0px 64px\"\n",
+        );
+    let plan = contract::compile(&source).unwrap();
+    let app = admit(&source).unwrap();
+    assert_eq!(app.provider(&plan), Provider::Motion);
+    decode(&encode(&app, &plan).unwrap()).unwrap();
+    // Linux has no scroll timelines.
+    let scrolled = source.replace(
+        "    column timeline-scope",
+        "    scroll height=99 scroll-timeline-name=\"--page\" timeline-scope",
+    );
+    let why = admit(&scrolled).err().unwrap();
+    assert!(why.contains("scroll_timeline_name"), "{why}");
+}
+
+#[test]
+fn seeded_reordered_row_is_refused_by_its_own_name() {
+    let view = "      box width=20 height=20 background-color=\"#0000ff\" animation=\"breathe";
+    let list = r#"      list id="rows" virtualized=true reorderdrop=move height=100 estimated-item-height=44:
+        for n in rows key=n:
+          row height=44 transition="opacity 1s":
+            box reorderFor="rows" width=44 height=44 touch-action="none" aria-label="Move"
+            text n
+"#;
+    let source = SOURCE
+        .replace("  action toggle:", "  state rows = [\"a\", \"b\"]\n  action move(key: string, before: string?):\n    seen = key\n  action toggle:")
+        .replace(view, &format!("{list}{view}"));
+    let why = admit(&source).err().unwrap();
+    assert!(why.contains("A row that a drag reorders takes no"), "{why}");
 }
 
 #[test]

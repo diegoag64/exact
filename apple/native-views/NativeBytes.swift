@@ -7,6 +7,19 @@ private indirect enum ExactByteLayout {
   case list(ExactByteLayout)
   case record([String: ExactByteLayout])
 
+  // A single byte buffer needs no intermediate array of JSON numbers.
+  nonisolated static func argument(_ data: Data, named key: String) async throws -> [UInt8] {
+    let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    return try decode(object?[key])
+  }
+
+  private static func decode(_ value: Any?) throws -> [UInt8] {
+    guard let text = value as? String, let data = Data(base64Encoded: text),
+      data.base64EncodedString() == text
+    else { throw ModuleCallError.declaredRefusal(reason: "Invalid bytes in native call") }
+    return Array(data)
+  }
+
   func transcode(_ data: Data, toProvider: Bool) throws -> Data {
     let value = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     return try JSONSerialization.data(
@@ -17,12 +30,8 @@ private indirect enum ExactByteLayout {
     if value is NSNull { return value }
     switch self {
     case .bytes:
-      if toProvider, let text = value as? String, let data = Data(base64Encoded: text),
-        data.base64EncodedString() == text
-      {
-        return Array(data)
-      }
-      if !toProvider, let bytes = value as? [UInt8] { return Data(bytes).base64EncodedString() }
+      if toProvider { return try Self.decode(value) }
+      if let bytes = value as? [UInt8] { return Data(bytes).base64EncodedString() }
     case .list(let item):
       if let items = value as? [Any] { return try items.map { try item.convert($0, toProvider) } }
     case .record(let fields):

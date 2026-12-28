@@ -206,7 +206,7 @@ fn seeded_target_refusal_reports_each_unsupported_package() {
 }
 
 #[test]
-fn seeded_slice_target_refusal_reports_unsupported_android_slice_before_permissions() {
+fn seeded_slice_target_refusal_reports_an_unsupported_slice_before_permissions() {
     let app = App::new();
     app.write(
         "app.contract",
@@ -224,12 +224,12 @@ component App
         "app": {"id": "example.photos.library", "name": "PhotosLibraryApp"},
         "packages": ["@exact/photos"]
     }));
-    let actual = app.run(&["preflight", ".", "--json", "--target", "android"], 1);
+    let actual = app.run(&["preflight", ".", "--json", "--target", "macos"], 1);
     assert_eq!(actual.len(), 1, "{actual:?}");
     assert_eq!(actual[0]["code"], "contract-module-target-unsupported");
     let remedy = actual[0]["remedy"].as_str().unwrap_or("");
     assert!(
-        remedy.contains("library") && remedy.contains("android") && remedy.contains("photo picker"),
+        remedy.contains("library") && remedy.contains("macos") && remedy.contains("photo picker"),
         "{remedy}"
     );
 }
@@ -1078,6 +1078,8 @@ fn module_schema_platform_settings_are_checked_at_their_paths() {
     }
 }
 
+#[path = "preflight/device.rs"]
+mod device;
 #[path = "preflight/imports.rs"]
 mod imports;
 #[path = "preflight/local.rs"]

@@ -19,6 +19,7 @@ enum Provider {
 pub(crate) struct Fixture {
     resource: String,
     provider: Provider,
+    hinge: bool,
     events: Arc<[(u32, StreamEvent)]>,
     /// Whether the test gave these events, and whether a subscription has played them.
     given: bool,
@@ -30,7 +31,7 @@ pub(crate) fn local_streams(
 ) -> impl Iterator<Item = &exact_plan::ResourcesRow> {
     plan.resources
         .iter()
-        .filter(|row| local_stream(plan, plan.str(row.source)))
+        .filter(|row| local_stream(plan, plan.str(row.source)).is_some())
 }
 
 impl Table {
@@ -42,10 +43,11 @@ impl Table {
         if !self.streams.is_empty() {
             return Ok(());
         }
-        let mut add = |name: &str, provider| {
+        let mut add = |name: &str, provider, hinge| {
             let fixture = Fixture {
                 resource: name.to_owned(),
                 provider,
+                hinge,
                 events: Arc::default(),
                 given: false,
                 played: false,
@@ -53,13 +55,39 @@ impl Table {
             self.streams.insert(name.to_owned(), fixture);
         };
         for (name, spec) in map.event_streams()? {
-            add(name, Provider::Http(spec.resolve(plan, name)?));
+            add(name, Provider::Http(spec.resolve(plan, name)?), false);
         }
         for row in local_streams(plan) {
             let shape = Shape::from_plan(plan, row.ty)?;
-            add(plan.str(row.name), Provider::Module(shape));
+            add(
+                plan.str(row.name),
+                Provider::Module(shape),
+                contract::is_hinge(plan, plan.str(row.source)),
+            );
         }
+        self.set_hinge(None);
         Ok(())
+    }
+
+    /// Fold changes replace the initial sample too, so a new reader sees the current angle.
+    /// An explicit event schedule owns its stream for the whole test.
+    pub fn set_hinge(&mut self, degrees: Option<f64>) -> bool {
+        let mut changed = false;
+        for fixture in self.streams.values_mut().filter(|f| f.hinge && !f.given) {
+            let status = match degrees {
+                None => "none",
+                Some(0.) => "closed",
+                Some(180.) => "fullyOpen",
+                Some(_) => "partiallyOpen",
+            };
+            let value = serde_json::json!({"angle": degrees, "status": status});
+            let events = [(0, StreamEvent::Value(value.to_string()))];
+            if fixture.events.as_ref() != events {
+                fixture.events = Arc::from(events);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn arm_stream(&mut self, name: &str, events: &[(u32, StreamEvent)]) {
@@ -184,32 +212,39 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         path: &str,
         comparison: &api::TestComparison,
     ) -> Result<(), String> {
+        let api::TestComparison::Sent(expected) = comparison else {
+            return self.engine.test_matches(path, comparison);
+        };
         let plan = self.engine.read_engine().plan();
-        if let api::TestComparison::Sent(api::TestValue::Number(expected)) = comparison {
-            if local_stream(plan, path) {
-                let count = self
-                    .books
-                    .held
-                    .values()
-                    .filter(|(_, w)| w.method == CALL && w.url == path)
-                    .count();
-                return if count as f64 == *expected {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "expected {expected} subscriptions to {path}, got {count}"
-                    ))
-                };
-            }
+        let mut parts = path.splitn(2, '.');
+        let name = parts.next().unwrap_or_default();
+        let source = crate::test_faults::source_named(plan, name);
+        let Some(row) = local_stream(plan, source) else {
+            return self.engine.test_matches(path, comparison);
+        };
+        let mut calls = self
+            .books
+            .held
+            .values()
+            .filter(|(_, w)| w.method == CALL && w.url == source);
+        if let Some(argument) = parts.next() {
+            // Tickets increase with each call, even if an earlier subscription outlives it.
+            let (_, call) = calls
+                .next_back()
+                .ok_or_else(|| format!("no subscription to {name}"))?;
+            return crate::test_value::stream_argument(plan, row, argument, &call.body, expected);
         }
-        if let api::TestComparison::Sent(_) = comparison {
-            if let Some((source, _)) = path.split_once('.').filter(|(s, _)| local_stream(plan, s)) {
-                return Err(format!(
-                    "The runner keeps no arguments for the local stream `{source}`. Count its subscriptions with `expect sent {source} times == N`."
-                ));
-            }
+        let api::TestValue::Number(expected) = expected else {
+            return Err(format!("use a number in `expect sent {name} times == N`"));
+        };
+        let count = calls.count();
+        if count as f64 == *expected {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected {expected} subscriptions to {name}, got {count}"
+            ))
         }
-        self.engine.test_matches(path, comparison)
     }
 
     /// Whether `ticket` belongs to a stream of the test. Two streams can close and open each
@@ -295,6 +330,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 } else if brought.events != stream.fixture.events {
                     let source = &self.books.held[&ticket].1.url;
                     table.two_answers(source, &stream.fixture.resource, name);
+                }
+            }
+            if stream.fixture.hinge && !stream.fixture.given && !stream.fixture.events.is_empty() {
+                let events = &table.streams[&stream.fixture.resource].events;
+                if !Arc::ptr_eq(events, &stream.fixture.events) {
+                    stream.fixture.events = events.clone();
+                    stream.next = 0;
+                    stream.start = now;
                 }
             }
             stream.readers = readers;
@@ -417,7 +460,18 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 self.books.outstanding.remove(&ticket);
                 self.streams.remove(&ticket);
             }
+            let changes = verdict == Verdict::Accepted
+                && matches!(event, StreamTurn::Sample(_))
+                && self.engine.read_engine().lossless_source(&work.url);
             self.absorb(Some((ticket, Entry::Stream(ticket, event))));
+            // Keep clock firings separate in the journal so replay can stop after the sample.
+            if changes {
+                let verdict = self.engine.stream_changes(false);
+                if verdict != Verdict::Accepted {
+                    table.error(format!("Stream change was refused ({verdict:?})"));
+                }
+                self.absorb(Some((ticket, Entry::StreamChange)));
+            }
             if ended || !refused {
                 break;
             }

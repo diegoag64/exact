@@ -31,6 +31,13 @@ impl ResourceRows<'_> {
         value: &dyn Fn(usize) -> Option<Value>,
     ) {
         let row = &self.rows[index];
+        if row
+            .fetch
+            .as_ref()
+            .is_some_and(|(f, _)| plan.answers_picture(f))
+        {
+            return;
+        }
         let find = |args: &[Value]| {
             plan.answer_peers(index).find_map(|peer| {
                 let row = &self.rows[peer];

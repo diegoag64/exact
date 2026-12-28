@@ -57,7 +57,12 @@ fn live_number_styles_select_only_the_required_formatter() {
 
 #[test]
 fn number_helpers_print_the_runners_en_us_formats() {
+    let (_temp, request) = fixture(DECIMAL_COUNTER);
+    add_format_locales(&request);
+    let plan = contract::compile_path(&request.app.join("app.contract")).unwrap();
+    let names = crate::formats::table(&crate::plan::Plan::new(&plan));
     let helpers = [
+        Helper::LocalNumber,
         Helper::Decimal,
         Helper::Styled,
         Helper::Bytes,
@@ -72,41 +77,39 @@ fn number_helpers_print_the_runners_en_us_formats() {
     let oracle = crate::expr_tests::repository().join("engine/core-eval/tests/format_locales.json");
     let probe = format!(
         r#"let created = 0;
+const formats = new Set();
 const Intl = {{
     NumberFormat(...args) {{
+        if (args[1]?.useGrouping === false) formats.add(JSON.stringify(args));
         created++;
         return globalThis.Intl.NumberFormat(...args);
     }}
 }};
+{names}
 {helpers}
 const {{rows}} = JSON.parse(await Bun.file({oracle:?}).text());
-const formats = new Set();
 let compared = 0, sizes = 0, lengths = 0, relative = 0;
 for (const [locale, f, [n, style, code], expected] of rows) {{
     if (locale === "en" && f === "formatDuration") {{
-        const before = created;
         const shown = $duration(n === "-0" ? -0 : n, style, code);
         if (shown !== expected) throw Error(`formatDuration(${{n}}, ${{style}}, ${{code}}): ${{shown}}, the runner ${{expected}}`);
-        created = before;
         lengths++;
     }}
     if (locale === "en" && f === "relativeTime") {{
-        const before = created;
         if ($relativeTime(n, style) !== expected) throw Error(`relativeTime(${{n}}, ${{style}}): ${{$relativeTime(n, style)}}, the runner ${{expected}}`);
-        created = before;
         relative++;
     }}
     if (locale !== "en" || f !== "formatNumber") continue;
     const value = n === "-0" ? -0 : n;
     if (style === "file") {{
-        const before = created;
         if ($fileSize(value) !== expected) throw Error(`${{n}} bytes: ${{$fileSize(value)}}, the runner ${{expected}}`);
-        created = before;
         sizes++;
         continue;
     }}
     formats.add(JSON.stringify([style, code]));
-    const shown = style === "decimal" && code === "" ? $decimal(value) : $styled(value, style, code);
+    const plain = style === "decimal" && code === "";
+    if (plain && $localNumber(value, style, code, locale) !== expected) throw Error("localized decimal " + n);
+    const shown = plain ? $decimal(value) : $styled(value, style, code);
     if (shown !== expected) throw Error(`formatNumber(${{n}}, ${{style}}, ${{code}}): ${{shown}}, the runner ${{expected}}`);
     compared++;
 }}

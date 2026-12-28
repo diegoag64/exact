@@ -87,7 +87,8 @@ fn app_ibc_verified_against_compiled_plan_and_dex_p9_isolation() {
             if let Some((data, method)) = ibc {
                 entries.push(("assets/app.ibc", data, method));
             }
-            for (file, class) in ["classes3.dex", "classes4.dex"].into_iter().zip(classes) {
+            let extra = ["classes2.dex", "classes3.dex", "classes4.dex"];
+            for (&file, class) in extra[usize::from(include_ibex_dex)..].iter().zip(classes) {
                 entries.push((file, class, 0));
             }
             build_zip(&entries, true)
@@ -96,6 +97,37 @@ fn app_ibc_verified_against_compiled_plan_and_dex_p9_isolation() {
     let make = |plan: &[u8], ibc: Option<(&[u8], u16)>, ibex| package(plan, ibc, ibex, &[]);
     let plain_plan = minimal_plan_bytes();
     let (src_plan, valid_ibc) = app_source_plan_and_ibc();
+
+    let rust = minimal_dex("Lexact/android/RustSources;");
+    let linked = MockTools::plain("com.exact.ibc", false).with_android_exports(
+        "Java_exact_android_Native_sessionCreate T 00001000 00000010\n\
+         Java_exact_android_RustSources_createStandalone T 00001100 00000010\n\
+         Java_exact_android_RustSources_wake T 00001200 00000010\n",
+    );
+    let queries = package(&src_plan, None, false, &[&rust]);
+    check_with(&queries, &linked).expect("the linked worker answers the app sources");
+    let unlinked = make(&src_plan, None, false);
+    for (present, missing) in [("createStandalone", "wake"), ("wake", "createStandalone")] {
+        let partial = MockTools::plain("com.exact.ibc", false).with_android_exports(&format!(
+            "Java_exact_android_Native_sessionCreate T 00001000 00000010\n\
+             Java_exact_android_RustSources_{present} T 00001100 00000010\n"
+        ));
+        for (apk, method) in [(&queries, missing), (&unlinked, present)] {
+            let error = check_with(apk, &partial).unwrap_err();
+            assert!(error.contains(&format!("RustSources_{method}")), "{error}");
+        }
+    }
+    for (apk, tools) in [
+        (queries, &plain_tools),
+        (unlinked, &linked),
+        (package(plain_plan, None, false, &[&rust]), &linked),
+        (
+            package(&src_plan, Some((&valid_ibc, 0)), true, &[&rust]),
+            &linked,
+        ),
+    ] {
+        assert!(check_with(&apk, tools).unwrap_err().contains("RustSources"));
+    }
 
     // 1. Plain plan without app.ibc, IbexNative DEX, or IbexNative ELF exports passes.
     check_with(&make(plain_plan, None, false), &plain_tools)

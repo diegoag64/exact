@@ -654,22 +654,69 @@ fn modes_of(design: &Design, tuple: usize) -> String {
     out
 }
 
+/// The lowest contrast of a design's accent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccentContrast {
+    /// WCAG's ratio, truncated to the same two places as a pair's.
+    pub ratio: f64,
+    /// Whether it falls in dark.
+    pub dark: bool,
+    /// The run-time dial that the accent follows there, and its value.
+    pub at: Option<(String, f64)>,
+}
+
+impl AccentContrast {
+    /// Keep the lowest of `lowest` and what `ink` has over `under`, at each value of a dial.
+    fn lower(
+        lowest: &mut Option<AccentContrast>,
+        design: &Design,
+        [ink, under]: [Shown; 2],
+        dark: bool,
+    ) {
+        let dial = ink.dial().or(under.dial()).map(|d| &design.dials[d]);
+        let range = dial.and_then(|d| Some((d, Steps::of(d)?)));
+        let mut keep = |v: f64, at: Option<&str>| {
+            let Some(ratio) = shown_ratio(ink, under, v) else {
+                return;
+            };
+            if lowest.as_ref().is_none_or(|l| ratio < l.ratio) {
+                let at = at.map(|name| (name.to_owned(), v));
+                *lowest = Some(AccentContrast { ratio, dark, at });
+            }
+        };
+        match range {
+            Some((dial, steps)) => steps.iter().for_each(|v| keep(v, Some(&dial.name.value))),
+            None => keep(0.0, None),
+        }
+    }
+
+    /// The scheme it falls in, and the dial's value there: `dark at hue=187`.
+    pub fn place(&self) -> String {
+        let scheme = if self.dark { "dark" } else { "light" };
+        match &self.at {
+            Some((dial, v)) => format!("{scheme} at {dial}={}", exact_num::js(*v)),
+            None => scheme.to_owned(),
+        }
+    }
+}
+
 /// The lowest contrast white text has over the colour of the token that
-/// overrides `role` (by the schema's name), over the tuples and both
-/// schemes, and whether it falls in dark: what a filled button's white
+/// overrides `role` (by the schema's name), over the tuples, both schemes
+/// and the values of a run-time dial: what a filled button's white
 /// label reads at on `AccentColor` (LLP 1116.019 D3). None when no token
 /// overrides the role or its colour is the host's.
-pub fn white_over(tokens: &[Checked], role: &str) -> Option<(f64, bool)> {
-    let t = tokens.iter().find(|t| t.role.as_deref() == Some(role))?;
-    white_over_token(t)
+pub fn white_over(folding: &Folding, role: &str) -> Option<AccentContrast> {
+    let mut tokens = folding.tokens.iter();
+    let t = tokens.find(|t| t.role.as_deref() == Some(role))?;
+    white_over_token(&folding.design, t)
 }
 
 /// Minimum contrast for a prominent control's white label (LLP 1116.019 D3).
 pub const LABEL_CONTRAST: f64 = 3.0;
 
-fn white_over_token(t: &Checked) -> Option<(f64, bool)> {
-    const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
-    let mut lowest: Option<(f64, bool)> = None;
+fn white_over_token(design: &Design, t: &Checked) -> Option<AccentContrast> {
+    const WHITE: Shown = Shown::Fixed([1.0, 1.0, 1.0, 1.0]);
+    let mut lowest = None;
     for v in t.values.iter().filter_map(Value::color) {
         let sides = match v {
             Folded::One(h) => [h, h],
@@ -677,30 +724,30 @@ fn white_over_token(t: &Checked) -> Option<(f64, bool)> {
             Folded::Host(_) => continue,
         };
         for (dark, h) in [false, true].into_iter().zip(sides) {
-            if let Some(r) = ratio_rgba(WHITE, half_rgba(h)) {
-                if lowest.is_none_or(|(l, _)| r < l) {
-                    lowest = Some((r, dark));
-                }
-            }
+            AccentContrast::lower(&mut lowest, design, [WHITE, Shown::of(h)], dark);
         }
     }
     lowest
 }
 
-/// The lowest contrast of `AccentColor` as a link's text on the page, and whether it falls in
-/// dark. The page is the design's `Canvas` or `-exact-background`, else the web's own. An accent
-/// of one colour on a page the design gives no second side is read in light alone, since its app
-/// may have no dark page. None when no token overrides the accent.
-pub fn accent_as_text(tokens: &[Checked]) -> Option<(f64, bool)> {
-    const PAGE: [[f64; 4]; 2] = [[1.0; 4], [18.0 / 255.0, 18.0 / 255.0, 18.0 / 255.0, 1.0]];
+/// The lowest contrast of `AccentColor` as a link's text on the page. The page is the design's
+/// `Canvas` or `-exact-background`, else the web's own. An accent of one colour on a page the
+/// design gives no second side is read in light alone, since its app may have no dark page. None
+/// when no token overrides the accent.
+pub fn accent_as_text(Folding { design, tokens, .. }: &Folding) -> Option<AccentContrast> {
+    const NIGHT: f64 = 18.0 / 255.0;
+    const PAGE: [Shown; 2] = [
+        Shown::Fixed([1.0; 4]),
+        Shown::Fixed([NIGHT, NIGHT, NIGHT, 1.0]),
+    ];
     let role = |name: &str| tokens.iter().find(|t| t.role.as_deref() == Some(name));
     let page = role("Canvas").or_else(|| role("background"));
     let sides = |value: Option<&Value>| match value.and_then(Value::color) {
-        Some(Folded::One(h)) => Some([half_rgba(h); 2]),
-        Some(Folded::Pair(l, d)) => Some([half_rgba(l), half_rgba(d)]),
+        Some(Folded::One(h)) => Some([Shown::of(h); 2]),
+        Some(Folded::Pair(l, d)) => Some([Shown::of(l), Shown::of(d)]),
         _ => None,
     };
-    let mut lowest: Option<(f64, bool)> = None;
+    let mut lowest = None;
     for (tuple, value) in role("AccentColor")?.values.iter().enumerate() {
         let Some(ink) = sides(Some(value)) else {
             continue;
@@ -712,11 +759,7 @@ pub fn accent_as_text(tokens: &[Checked]) -> Option<(f64, bool)> {
         let pair = |v: Option<&Value>| matches!(v.and_then(Value::color), Some(Folded::Pair(..)));
         let paired = pair(Some(value)) || pair(ground.flatten());
         for side in 0..=usize::from(paired) {
-            if let Some(r) = ratio_rgba(ink[side], under[side]) {
-                if lowest.is_none_or(|(l, _)| r < l) {
-                    lowest = Some((r, side == 1));
-                }
-            }
+            AccentContrast::lower(&mut lowest, design, [ink[side], under[side]], side == 1);
         }
     }
     lowest

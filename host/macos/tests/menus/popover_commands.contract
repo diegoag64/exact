@@ -59,7 +59,7 @@ component App:
         text "Anchor to row"
       button press=nested testId="nested":
         text "Open over sheet"
-      dialog id="sheet" testId="sheet":
+      dialog id="sheet" testId="sheet" aria-label="Sheet":
         text "Sheet"
       button press=showSearch testId="search":
         text "Search"

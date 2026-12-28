@@ -165,7 +165,7 @@ pub(super) fn host_fact_answer(
                 .map(Some)
                 .map_err(unavailable)
         }
-        exact_plan::PLACED_WIDGETS => {
+        exact_plan::PLACED_WIDGETS | exact_plan::FRAMES => {
             use exact_core_plan::host_facts::{project, HostFacts};
             Ok(project(plan, row, &HostFacts::default()))
         }

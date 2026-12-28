@@ -62,6 +62,24 @@ fn a_sections_layout_is_the_platforms() {
 }
 
 #[test]
+fn a_section_checks_logical_edges_before_filling_an_optional_margin() {
+    for attrs in [
+        "class=Tight margin-top=(on ? 4 : none)",
+        "margin-top=(on ? 4 : none) margin-block=8",
+    ] {
+        let src = app(
+            "style Tight\n  margin-block=8\n",
+            &format!("list listStyle=\"inset-grouped compact\" flex=1\n  section {attrs}\n    row\n      text \"Mon\""),
+        );
+        let error = contract::compile(&src)
+            .err()
+            .expect("conflicting top margins");
+        assert_eq!(error.id, "lower-attr-value");
+        assert!(error.message.contains("margin-block") && error.message.contains("margin-top"));
+    }
+}
+
+#[test]
 fn automatic_card_inset_keeps_the_encoded_sheet() {
     let source = r#"component App:
   view:
@@ -491,62 +509,24 @@ fn a_plan_names_the_style_without_its_words() {
 }
 
 #[test]
-fn a_host_that_lacks_a_list_look_refuses_it_by_name() {
+fn grouped_looks_are_admitted_from_source_and_saved_plans() {
     let path = std::path::Path::new("app.contract");
-    let text = "text \"Today\"";
-    let strong = "strong \"Today\"";
-    for (style, title, word, line, refused) in [
-        ("inset-grouped", text, "", 0, &[][..]),
-        ("inset-grouped compact", text, "`compact`", 5, &["ios"]),
-        ("plain readable", text, "", 0, &[]),
-        ("grouped", strong, "`strong`", 8, &["ios", "macos"]),
-        // The ordinary heading of a plain list needs nothing of its host.
-        ("plain", strong, "", 0, &[]),
+    for style in [
+        "inset-grouped compact",
+        "grouped compact",
+        "grouped",
+        "plain readable",
     ] {
-        let source = history(style, title);
+        let source = history(style, r#"strong "Today""#);
         let (plan, map) = contract::compile_path_source_mapped(path, &source).unwrap();
         let saved = exact_plan::Plan::decode(&plan.encode()).unwrap();
         for target in ["ios", "macos", "android", "linux", "windows", "web"] {
-            for map in [Some(&map), None] {
-                let plan = if map.is_some() { &plan } else { &saved };
-                let checked = contract::check_plan_target(plan, target, map, path);
-                let case = format!("{style}, {title} on {target}, mapped {}", map.is_some());
-                if !refused.contains(&target) {
-                    checked.unwrap_or_else(|e| panic!("{case}: {e:?}"));
-                    continue;
-                }
-                let errors = checked
-                    .err()
-                    .unwrap_or_else(|| panic!("{case} is admitted"));
-                let [error] = errors.as_slice() else {
-                    panic!("{case}: {errors:?}")
-                };
-                assert!(error.message.contains(word), "{case}: {error}");
-                assert!(
-                    error.message.contains(&format!("`{target}`")),
-                    "{case}: {error}"
-                );
-                if map.is_some() {
-                    assert_eq!(error.span.line, line, "{case}");
-                }
+            for (plan, map) in [(&plan, Some(&map)), (&saved, None)] {
+                contract::check_plan_target(plan, target, map, path).unwrap_or_else(|errors| {
+                    panic!("{style} on {target}, mapped {}: {errors:?}", map.is_some())
+                });
             }
         }
-    }
-}
-
-/// A plan without its sources tells an app's own words from the metrics of a list's look.
-#[test]
-fn a_saved_plan_with_a_metrics_name_in_its_text_is_admitted() {
-    let words = "text (on ? \"-exact-grouped-compact-list-top\" : \"-exact-grouped-heading-font\")";
-    for (source, admitted) in [
-        (history("grouped", words), true),
-        (history("grouped compact", words), false),
-    ] {
-        let plan = contract::compile(&source).unwrap();
-        let saved = exact_plan::Plan::decode(&plan.encode()).unwrap();
-        let path = std::path::Path::new("app.contract");
-        let checked = contract::check_plan_target(&saved, "ios", None, path);
-        assert_eq!(checked.is_ok(), admitted, "{checked:?}");
     }
 }
 

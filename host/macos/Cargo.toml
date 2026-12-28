@@ -14,6 +14,7 @@ contract = { path = "../../contract/cli", default-features = false }
 contract-types = { path = "../../contract/types" }
 exact-apple-stamp = { path = "../../apple/stamp" }
 exact-apple-tool = { path = "../../apple/tool" }
+exact-core-route = { path = "../../engine/core-route" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-plan = { path = "../../plan" }
 exact-diag = { path = "../../diag" }
@@ -37,6 +38,10 @@ icu_normalizer = { version = "2.3", default-features = false, features = ["compi
 rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
+exact-delivery = { path = "../../delivery" }
+exact-trust = { path = "../../trust" }
+ring = "0.17"
+exact-module-schema = { path = "../../modules/schema" }
 base64 = "0.23"
 sha1 = "0.10"
 libc = "0.2"

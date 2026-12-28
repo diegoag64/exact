@@ -21,10 +21,10 @@ function regionWait(p,slot,token){
     if(!loaded&&!(tr&&again))return regionFailed(error,to,tr,()=>!turn.waits?.[slot]&&href===location.href);
     if(!loaded)console.error(error);
     if(tr===true&&href!==location.href)return;
-    /*field-retry{*/routeBlur.retry=loaded?again:[];/*}else{*/if(tr===true)return turn.receive({navigationType:'traverse'});/*}field-retry*/
+    /*field-retry{*//*page-fade{*/routeSlide(()=>{/*}else{*//*}page-fade*/routeBlur.retry=loaded?again:[];/*}else{*/if(tr===true)return turn.receive({navigationType:'traverse'});/*page-fade{*/routeSlide(()=>{/*}else{*//*}page-fade*//*}field-retry*/
     if(tr)traversing=tr;
     try{if(turn(...a)==='Deferred')return}finally{/*field-retry{*/routeBlur.retry=null;/*}else{*//*}field-retry*/if(tr)traversing=false}
-    /*field-retry{*/if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();/*}else{*//*}field-retry*/
+    /*field-retry{*/if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();/*}else{*//*}field-retry*//*page-fade{*/},!!tr);/*}else{*//*}page-fade*/
   }
   p.then(()=>resume(true),e=>resume(false,e));
 }

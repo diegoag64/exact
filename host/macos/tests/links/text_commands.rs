@@ -182,6 +182,7 @@ fn macos_multiline_input_links_only_for_a_textarea_record() {
   view:
     column:
       input input=editLine aria-label="Title"
+      input value=draft input=editLine aria-label="URL" -exact-text-axis="vertical" field-sizing="content"
       textarea value=draft input=edit(1) aria-label="Draft"
 "#
         );
@@ -376,14 +377,14 @@ fn check_worker(source: &str, selection: bool, replacements: bool) {
 fn macos_prompt_links_only_for_a_field_inside_an_alert() {
     let config = MacosAppConfig::defaults_for("Prompt");
     let prompt = include_str!("../mail/rename.contract");
-    let rename = prompt.find(r#"button "Rename""#).unwrap();
+    let fields = prompt.find(r#"button "Check""#).unwrap();
     let archive = prompt.find(r#"button "Archive…""#).unwrap();
     let only_prompt = prompt[..archive]
         .lines()
         .filter(|line| !line.contains(r#"type="checkbox""#))
         .collect::<Vec<_>>()
         .join("\n");
-    let only_archive = format!("{}{}", &prompt[..rename], &prompt[archive..]);
+    let only_archive = format!("{}{}", &prompt[..fields], &prompt[archive..]);
     let separate = r#"component App:
   view:
     column:

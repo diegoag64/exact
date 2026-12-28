@@ -9,6 +9,6 @@ extension SessionView {
       focusEditor(id), views[id] === editor, editor.isFirstResponder, editor.markedTextRange == nil
     else { return }
     editor.selectedTextRange = editor.textRange(
-      from: editor.beginningOfDocument, to: editor.endOfDocument)
+      from: editor.textInputStart, to: editor.endOfDocument)
   }
 }

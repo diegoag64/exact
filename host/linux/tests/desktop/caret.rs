@@ -42,6 +42,7 @@ fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
             hide_bars: true,
             leftward: false,
             joins_press: true,
+            across: false,
             quiet: None,
             program: None,
             rows: None,
@@ -146,6 +147,7 @@ fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
         hide_bars: true,
         leftward: false,
         joins_press: true,
+        across: false,
         quiet: None,
         program: None,
         rows,
@@ -154,7 +156,10 @@ fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
     let outer = scroll::Scroll::new(c.target, tx.clone());
     outer.apply(&port(None));
     let list = scroll::Scroll::new(c.target, tx);
-    list.apply(&port(Some((400, 800))));
+    list.apply(&port(Some(Box::new(scroll::MountedRows {
+        bounds: (400, 800),
+        shift: 0.,
+    }))));
     list.window.set_size_request(240, 140);
     list.content.put(&native.widget, 420., 550.);
     outer.content.put(&list.window, 320., 300.);
@@ -296,6 +301,7 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
             hide_bars: true,
             leftward: false,
             joins_press: true,
+            across: false,
             quiet: None,
             program: None,
             rows: None,

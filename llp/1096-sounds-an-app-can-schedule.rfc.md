@@ -129,9 +129,17 @@ the output back from the app that has it: hits that fall due are
 dropped until the interruption ends, the app returns or it plays a new
 sound.
 
-On iOS the first voice activates the audio session with the category of
-`audio_session` in `app.json`. A category that a player or a recording
-has set stays.
+On iOS the first voice activates the category chosen by `audio_session`
+in `app.json`. An `audio` element applies that choice on audible Play,
+including Play from the system controls. Without the key it leaves the
+session alone. With `playback` it selects the
+[long-form audio route](https://developer.apple.com/documentation/avfoundation/supporting-airplay-in-your-app)
+so a chapter can play through AirPlay.
+
+Both players hold the same session monitor as `ExactAudioHold` (LLP 1172.008)
+from reading the category through activation. Neither takes the session
+from a recorder or call. A chapter can upgrade a short sound's route to
+long-form audio. A short sound keeps the chapter's route.
 
 ## D9. Android output
 
@@ -218,7 +226,11 @@ device. It finds three starts within 0.5 ms at rates of 1, 2 and 0.5, and
 measures the pitch and pan of a change, silence after a stop, the drop
 of a late hit, a change of output and the idle stop. Its Mac Catalyst
 build runs the iOS half, with the category of the session, an
-interruption and the background.
+interruption and the background. The iOS simulator stops a short sound
+and a chapter in turn just before each writes the category. Both orders
+must leave the long-form route in place. The voice note app plays its
+first take while recording the second and checks the recording category
+and speaker option.
 
 `cargo test -p exact-android-sound` runs the same three starts, rate
 change and stop from the app's actions to the samples of the Android

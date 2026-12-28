@@ -20,6 +20,12 @@ fn realized_tab_stacks_stay_attached_and_lazy_tabs_defer_selection() {
     let bin = compile(&tab_src, "tab_stack");
     let seeds = [
         (
+            "drops-reselection",
+            "if index == selectedTabIndex, dragRests(self)",
+            "if index == selectedTabIndex",
+            "reselecting Search must send one press to the router",
+        ),
+        (
             "uses-inert",
             "snapshot.acceptsTarget(node.node, generation: node.generation),",
             "!snapshot.inert(node.node),",
@@ -558,6 +564,12 @@ fn a_docked_keyboard_covers_the_tab_bar_and_shortens_its_pages() {
             "above the keyboard the page ends at",
         ),
         (
+            "animates-hidden-tabs",
+            "if page.window != nil {",
+            "if true {",
+            "animations that move a hidden tab",
+        ),
+        (
             "covers-columns",
             "whole.size.height -= underKeyboard",
             "whole.size.height -= 0",
@@ -596,6 +608,7 @@ fn a_docked_keyboard_covers_the_tab_bar_and_shortens_its_pages() {
 const SIDEBAR_PROBE_SWIFT: &str = concat!(
     include_str!("../../../tabs/SidebarTabs.swift"),
     include_str!("../../../tabs/InertTabs.swift"),
+    include_str!("../../../tabs/SidebarSections.swift"),
     include_str!("SidebarProbe.swift"),
 );
 
@@ -605,7 +618,10 @@ fn check_seeded(probe: &str, word: &str, seeds: &[(&str, &str, &str, &str)]) {
     let tab_src = tab_bar_source();
     let tmp = tempfile::tempdir().unwrap();
     let compile = |tabs: &str, probe: &str, name: &str| {
-        let defines = ["NAVIGATION", "NATIVE_HINTS"];
+        let mut defines = vec!["NAVIGATION", "NATIVE_HINTS"];
+        if word == "SIDEBAR" {
+            defines.push("TEST_IDENTIFIERS");
+        }
         compile_tab_bar_host(tmp.path(), tabs, probe, name, &defines)
     };
     let bin = compile(&tab_src, probe, word);
@@ -622,12 +638,21 @@ fn check_seeded(probe: &str, word: &str, seeds: &[(&str, &str, &str, &str)]) {
             (*name, bin, *failure)
         })
         .collect();
-    let Some(sim) = acquire_simulator() else {
+    let device = if word == "SIDEBAR" {
+        Some(
+            super::own_simulator::create(std::path::Path::new("xcrun"), "iPad").expect(
+                "The sidebar test requires an installed iOS runtime that supports an iPad.",
+            ),
+        )
+    } else {
+        acquire_simulator()
+    };
+    let Some(sim) = device else {
         return;
     };
     let res = run_on_sim(&sim, &bin);
     let stdout = String::from_utf8_lossy(&res.stdout);
-    if stdout.contains(&format!("{word}_SKIPPED")) {
+    if word != "SIDEBAR" && stdout.contains(&format!("{word}_SKIPPED")) {
         return;
     }
     assert!(
@@ -651,6 +676,42 @@ fn check_seeded(probe: &str, word: &str, seeds: &[(&str, &str, &str, &str)]) {
 #[test]
 fn sidebar_tabs_keep_their_stacks_when_other_tabs_change() {
     let seeds = [
+        (
+            "wrapper",
+            "return child\n}",
+            "return page\n}",
+            "missing crossfade preview",
+        ),
+        (
+            "empty-root",
+            "restoreSidebarSlot(self, tab, slotControllers[idx])",
+            "_ = tab",
+            "root shows empty content",
+        ),
+        (
+            "modal-selection",
+            "modal ? tabs.selectedTab === tab : path == location",
+            "path == location",
+            "modal changed favorite",
+        ),
+        (
+            "covered-action",
+            "live.acceptsTarget(child, generation: node.generation),",
+            "true,",
+            "covered action fired",
+        ),
+        (
+            "disabled-action",
+            "row.flags & (512 | 2) == 512",
+            "row.flags & 512 != 0",
+            "disabled action fired",
+        ),
+        (
+            "replace-links",
+            "retained[key]",
+            "retained[key].flatMap { $0.title == title ? $0 : nil }",
+            "favorite lost identity",
+        ),
         (
             "one-bar",
             "? .tabBar : .tabSidebar",
@@ -704,6 +765,18 @@ fn sidebar_tabs_keep_their_stacks_when_other_tabs_change() {
             "{ setInert(view, false) }",
             "{ _ = view }",
             "[\"Stats\"] stays hidden",
+        ),
+        (
+            "shared-label",
+            "return tab.inert",
+            "return labels.contains(tab.label)",
+            "shared name on",
+        ),
+        (
+            "search-in-floating-bar",
+            "fixed.remove(at: search)",
+            "_ = search",
+            "search 6",
         ),
         (
             "hides-namesake",
@@ -846,6 +919,68 @@ fn later_and_higher_siblings_cover_the_pages_of_tabs() {
         ),
     ];
     check_seeded(LIST_PLACE_PROBE_SWIFT, "LIST_PLACE", &seeds);
+}
+
+#[test]
+fn a_bar_is_laid_out_before_the_first_push() {
+    let probe = concat!(
+        include_str!("../../../system-bars/FirstBar.swift"),
+        include_str!("FirstBarProbe.swift"),
+    );
+    check_seeded(
+        probe,
+        "FIRST_BAR",
+        &[
+            (
+                "no-glass",
+                "window.insertSubview(bar, at: 0)",
+                "",
+                "no bar was laid out in the window",
+            ),
+            (
+                "stays",
+                "bar.removeFromSuperview()",
+                "",
+                "the bar stayed in the window",
+            ),
+            (
+                "again",
+                "stacks.allSatisfy(\\.isNavigationBarHidden)",
+                "true",
+                "a shown bar did not end the request",
+            ),
+            (
+                "main-stacks",
+                "controllers.values.compactMap(\\.navigationController)",
+                "navigation.values",
+                "a shown bar did not end the request",
+            ),
+            (
+                "closed",
+                "!stacks.isEmpty, ",
+                "",
+                "a closed session laid out a bar",
+            ),
+            (
+                "kept",
+                "[weak host]",
+                "[host = Optional(host)]",
+                "the request kept its session",
+            ),
+            (
+                "scrolling",
+                "add(timer, forMode: .default)",
+                "add(timer, forMode: .tracking)",
+                "the bar was laid out during a scroll",
+            ),
+            (
+                "in-motion",
+                "$0.transitionCoordinator != nil",
+                "$0.transitionCoordinator == nil && false",
+                "the bar was laid out during a transition",
+            ),
+        ],
+    );
 }
 
 #[test]

@@ -55,7 +55,15 @@ impl CoreLeaf {
         if let Some((m, _)) = self.intrinsic.get() {
             return Ok([m.width, m.height]);
         }
-        let font = self.popup_font(font)?;
+        #[cfg(exact_host_appkit)]
+        let fit = self.extras.as_ref().and_then(|e| e.control_fit);
+        #[cfg(not(exact_host_appkit))]
+        let fit: Option<[i32; 2]> = None;
+        let font = if fit.is_some() {
+            font
+        } else {
+            self.popup_font(font)?
+        };
         let Some((w, h)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
             return Ok(default);
         };
@@ -63,9 +71,16 @@ impl CoreLeaf {
         // 40 and 32 pt respectively. A leading image needs additional space.
         // UIKit can add title insets for some scripts even with zero configured insets.
         let chrome = if cfg!(exact_host_appkit) { 48 } else { 40 };
+        let (width, height) = match fit {
+            Some([x, y]) => (w.saturating_add(x), h.max(y)),
+            None => (
+                default[0].max(w.saturating_add(chrome * 64)),
+                default[1].max(h),
+            ),
+        };
         let m = Measurement {
-            width: default[0].max(w.saturating_add(chrome * 64)),
-            height: default[1].max(h),
+            width,
+            height,
             ..Measurement::default()
         };
         self.intrinsic.set(Some((m, None)));

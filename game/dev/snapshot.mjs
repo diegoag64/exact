@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ownManifest, seedLock } from './new.mjs';
+import { pageFile } from './place.mjs';
 import { assertLock, checkCargo, readGame, sourced } from './line.mjs';
 
 export const engineHead = engineRoot => execFileSync('git', ['-C', engineRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
@@ -102,17 +103,11 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   const files = collectTree(srcDir, delivery ? 'delivery' : 'preview', output);
   // A member rewrites the manifest and lock. The page also includes resolved settings.
   const original = verifySource && !game.own ? digestOf(files) : null;
-  // Resolve the page entry and descriptor on the game's volume. Resources need exact names.
   function sourceFile(name, exact) {
     if (files.has(name)) return files.get(name);
-    const path = join(srcDir, name);
-    const info = fs.lstatSync(path, { throwIfNoEntry: false });
-    if (!info) return;
-    if (!info.isFile()) throw new Error(`${name} must be an ordinary file`);
-    const spelling = relative(fs.realpathSync.native(srcDir), fs.realpathSync.native(path)).split(sep).join('/');
-    if (spelling.startsWith('../') || (exact && spelling !== name)) return;
+    const file = pageFile(srcDir, name, exact);
     // The tree omits output directories, but the page may declare a file in one.
-    return files.get(spelling) ?? (ignoredPreview(spelling) ? fs.readFileSync(path) : undefined);
+    return file && (files.get(file) ?? fs.readFileSync(join(srcDir, file)));
   }
   if (descriptor !== undefined && (sourceFile('page.mjs')?.toString('utf8') ?? null) !== descriptor) {
     throw new Error('page.mjs changed. Restore the file or restart game dev');
@@ -124,12 +119,12 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     const entry = htmlFile ?? 'web/index.html';
     // The delivery gives a game without its own page the same default.
     const html = sourceFile(entry) ?? (htmlFile ? null : fs.readFileSync(join(engineRoot, 'game/web/index.html')));
-    if (!html) throw new Error(`Missing page file ${entry}. Check html in page.mjs`);
+    if (!html) throw new Error(`Missing page file ${entry} in the game's directory. Check html in page.mjs`);
     page.set(entry, html);
     const names = [...pageFiles].sort();
     for (const name of names) {
       const bytes = sourceFile(name, true);
-      if (!bytes) throw new Error(`Missing page file ${name}. Check files in page.mjs`);
+      if (!bytes) throw new Error(`Missing page file ${name} in the game's directory. Check files in page.mjs`);
       page.set(name, bytes);
     }
     pageDigest = digestOf(page, null, [descriptor, entry, keyMap, defaultArgs, names]);

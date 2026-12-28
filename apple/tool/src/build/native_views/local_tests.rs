@@ -32,6 +32,40 @@ type Report = {
 ";
 
 #[test]
+fn ios_links_only_the_requested_photo_sources_and_purpose() {
+    let purpose = "NSPhotoLibraryUsageDescription";
+    for (example, library) in [("choose", false), ("find", true)] {
+        let dir = root().join("modules/packages/photos/tests").join(example);
+        let built = contract::compile_path_for_build(
+            &dir.join("app.contract"),
+            Default::default(),
+            Some("ios"),
+        )
+        .unwrap();
+        let plan = built.compiled.0.unwrap().0;
+        let packages = ios(&plan, &dir).unwrap();
+        assert!(packages.calls && packages.selected() && !packages.views);
+        let sources = &packages.providers[0].sources;
+        let links = |name| sources.iter().any(|path| path.ends_with(name));
+        assert!(links("Module.swift"));
+        assert_eq!(links("Library.swift"), library, "{example}: {sources:?}");
+        assert_eq!(links("PickerProvider.swift"), !library);
+        assert_eq!(links("ExactPhotos.swift"), !library);
+        if library {
+            assert!(packages.purposes.contains_key(purpose));
+            let missing = tempfile::tempdir().unwrap();
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join("app.json")).unwrap()).unwrap();
+            manifest.as_object_mut().unwrap().remove("apple");
+            fs::write(missing.path().join("app.json"), manifest.to_string()).unwrap();
+            assert!(ios(&plan, missing.path()).unwrap_err().contains(purpose));
+        } else {
+            assert!(packages.purposes.is_empty());
+        }
+    }
+}
+
+#[test]
 fn ios_check_and_build_identify_the_missing_photo_purpose() {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();
@@ -113,6 +147,28 @@ fn swift_dispatch_preserves_underscores_in_argument_types() {
             assert_eq!(count, 1, "expected one {pattern} in {bindings}");
         }
     }
+}
+
+#[test]
+fn swift_byte_argument_uses_a_call_label_for_a_keyword() {
+    let bindings = meter_bindings("module:\n  async echo(self: bytes) -> bytes\n");
+    assert!(
+        bindings.contains("LocalMeter_EchoArgs(self: try await"),
+        "{bindings}"
+    );
+}
+
+#[test]
+fn swift_checks_cancellation_between_the_bytes_and_the_provider() {
+    let bindings = meter_bindings("module:\n  async store(image: bytes) -> string\n");
+    let (_, after) = bindings
+        .split_once("try await ExactByteLayout.argument(")
+        .unwrap_or_else(|| panic!("{bindings}"));
+    let (before, _) = after.split_once("provider.store(").unwrap();
+    assert!(
+        before.contains("try Swift.Task.checkCancellation()"),
+        "{bindings}"
+    );
 }
 
 #[test]
@@ -527,12 +583,14 @@ typealias SceneNativeEvent = ExactNativeAction
       let reply = try await LocalOneInvoke(module, "report", context, input)
       try checkRecord(reply, Data(report.utf8))
     }
-    let echo = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"YWJj"}"#.utf8))
+    let echo = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"YWJj","extra":1}"#.utf8))
     precondition(String(decoding: echo, as: UTF8.self) == #""YWJj""#)
-    do {
-      _ = try await LocalOneInvoke(module, "echo", context, Data(#"{"value":"AB=="}"#.utf8))
-      fatalError("noncanonical base64 was accepted")
-    } catch {}
+    for invalid in [#"{"value":"AB=="}"#, #"{"value":null}"#, "{}"] {
+      do {
+        _ = try await LocalOneInvoke(module, "echo", context, Data(invalid.utf8))
+        fatalError("invalid bytes were accepted")
+      } catch ModuleCallError.declaredRefusal {}
+    }
     let sdk = ExactSDKHost(anchor: host)
     let owner = module.context
     let request = CallContext(sessionId: 1, generation: 7, owner: 1, requestId: 2, origin: .userGesture, userActivation: true, foreground: true)
@@ -803,7 +861,7 @@ extension ExactModuleContext {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "builds the macOS voice meter with Xcode and delays the recorder reply"]
+#[ignore = "builds the macOS voice meter and recording reader with Xcode"]
 fn macos_recording_level_rejects_a_late_start() {
     let media = root().join("modules/packages/media");
     let app = media.join("tests/meter");
@@ -812,7 +870,8 @@ fn macos_recording_level_rejects_a_late_start() {
     else {
         panic!("expected an ordinary app")
     };
-    let packages = macos(&plan, &app).unwrap();
+    let mut packages = macos(&plan, &app).unwrap();
+    packages.picked_files = true;
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path();
     let sdk = crate::run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"])).unwrap();
@@ -849,6 +908,7 @@ fn macos_recording_level_rejects_a_late_start() {
             out.join("ExactMediaBindings.swift"),
             media.join("swift/ExactMedia.swift"),
             media.join("swift/Voice.swift"),
+            media.join("swift/RecordingProvider.swift"),
             media.join("swift/RecordingLevel.swift"),
             media.join("tests/ios/AudioInput.swift"),
             media.join("tests/macos/RecordingTest.swift"),
@@ -902,7 +962,7 @@ fn seeded_ios_location_follows_the_selected_recorder() {
         packages.emit_registration(&mut out, Composition::Embedded);
         out
     };
-    let launch = "host.module(LocalRecorderProvider()) { LocalRecorderLaunch(module) }";
+    let launch = "resolve(LocalRecorderProvider()) { LocalRecorderLaunch(module) }";
     assert!(registry(&recorder).contains(launch));
     assert!(recorder.providers[0].bindings.contains("?.launch()"));
     assert!(!recorder.can_reuse_host());
@@ -912,6 +972,11 @@ fn seeded_ios_location_follows_the_selected_recorder() {
         out.iter().any(|path| path.ends_with("ModuleLaunch.swift"))
     };
     assert!(hooked(&recorder));
+    assert!(recorder.can_register());
+    let mut installed = String::new();
+    recorder.emit_registration(&mut installed, Composition::Installed(app));
+    assert!(installed.contains(launch));
+    assert!(!installed.contains("AppModuleHost"));
 
     let map = app.join("modules/map");
     fs::create_dir_all(map.join("ios")).unwrap();

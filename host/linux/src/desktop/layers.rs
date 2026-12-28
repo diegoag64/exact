@@ -77,6 +77,17 @@ impl Stack {
     }
 }
 
+/// Whether an element handles a pointer event.
+pub(super) fn hears_pointer(meta: &exact_core_engine::TerminalNodeMeta) -> bool {
+    #[cfg(feature = "commands")]
+    return meta.pointer.any();
+    #[cfg(not(feature = "commands"))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 /// Whether an element answers a secondary click.
 pub(super) fn asks_context(meta: &exact_core_engine::TerminalNodeMeta) -> bool {
     #[cfg(feature = "context-menus")]
@@ -177,7 +188,7 @@ fn open_text_menu(label: &Label, place: graphene::Point) {
     }
 }
 
-fn bounds(widget: &Widget, within: &impl IsA<Widget>) -> Option<[i32; 4]> {
+pub(in crate::desktop) fn bounds(widget: &Widget, within: &impl IsA<Widget>) -> Option<[i32; 4]> {
     let b = widget.compute_bounds(within)?;
     Some([b.x(), b.y(), b.width(), b.height()].map(|v| v.round() as i32))
 }

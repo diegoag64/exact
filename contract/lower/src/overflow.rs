@@ -22,7 +22,7 @@ pub(crate) struct Overflow<'a>(Vec<Case<'a>>);
 pub(crate) fn record_scroll_box(
     sites: &mut crate::Sites,
     id: exact_plan::NodesId,
-    tag: &crate::tags::Tag,
+    tag: (&str, &crate::tags::Tag),
     attrs: &[Attr],
 ) {
     if requests_scroll(tag, attrs) {
@@ -30,10 +30,14 @@ pub(crate) fn record_scroll_box(
     }
 }
 
-fn requests_scroll(tag: &crate::tags::Tag, attrs: &[Attr]) -> bool {
+/// A box whose tag adds only a role scrolls like a `column`. A `dialog`, a `label` and a
+/// `details` keep their view, because hosts give those tags a behavior of their own.
+fn requests_scroll((name, tag): (&str, &crate::tags::Tag), attrs: &[Attr]) -> bool {
     let scrolls = |value| matches!(value, Some("auto" | "scroll"));
+    let plain = crate::warnings::BOXES.contains(&name)
+        || matches!(name, "blockquote" | "fieldset" | "ul" | "ol" | "li");
     tag.node_type == NodeType::View
-        && tag.fixed_props.is_empty()
+        && plain
         && attrs.iter().any(|a| a.name.starts_with("overflow"))
         && Overflow::declared(attrs, ("visible", "visible"), style_input)
             .into_iter()

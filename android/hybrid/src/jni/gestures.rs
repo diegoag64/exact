@@ -1,6 +1,6 @@
 //! Gesture and drag-to-reorder JNI entry points for the Android hybrid host.
 
-use super::raw::read_byte_array;
+use super::raw::{new_int_array, read_byte_array};
 use super::{
     env_fn, new_string_array, read_jstring, JArray, JBoolean, JByteArray, JClass, JDouble,
     JDoubleArray, JInt, JIntArray, JLong, JLongArray, JNIEnv, JObjectArray, JSize, JString,
@@ -10,11 +10,9 @@ use crate::gestures::{ClockRows, HybridGestureSession, STYLE_PROPERTIES};
 use std::ffi::c_void;
 use std::ptr;
 
-const FN_NEW_INT_ARRAY: usize = 179;
 const FN_NEW_DOUBLE_ARRAY: usize = 182;
 const FN_GET_LONG_ARRAY_REGION: usize = 204;
 const FN_GET_DOUBLE_ARRAY_REGION: usize = 206;
-const FN_SET_INT_ARRAY_REGION: usize = 211;
 
 #[no_mangle]
 pub unsafe extern "C" fn Java_exact_android_Native_gestureCreate(
@@ -183,15 +181,7 @@ session_jni!(Java_exact_android_Native_gestureTakeHaptics(
     if codes.is_empty() {
         return ptr::null_mut();
     }
-    let mk: extern "C" fn(JNIEnv, JSize) -> JIntArray =
-        std::mem::transmute(env_fn(env, FN_NEW_INT_ARRAY));
-    let arr = mk(env, codes.len() as JSize);
-    if !arr.is_null() {
-        let set: extern "C" fn(JNIEnv, JIntArray, JSize, JSize, *const JInt) =
-            std::mem::transmute(env_fn(env, FN_SET_INT_ARRAY_REGION));
-        set(env, arr, 0, codes.len() as JSize, codes.as_ptr());
-    }
-    arr
+    new_int_array(env, &codes)
 });
 
 session_jni!(Java_exact_android_Native_gestureTakeCommits(

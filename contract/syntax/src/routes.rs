@@ -4,6 +4,9 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// What follows a refusal of a line that is no route.
+const FORM: &str = "as in\n  routes nav:\n    list \"/\" List\n    item \"/items/:id\" Item";
+
 enum Line {
     Fragment(String, Span, Vec<Line>),
     Call(String, Span),
@@ -214,6 +217,12 @@ fn normalize_typed_pattern(raw: &str, span: Span) -> R<(String, Vec<RoutePathPar
 impl Parser<'_> {
     pub(super) fn routes_decl(&mut self) -> R<RoutesDecl> {
         let span = self.expect_word("routes")?;
+        if !matches!(self.peek_kind(), TokenKind::Ident(_))
+            || self.peek2() == &TokenKind::Punct("=")
+        {
+            let message = format!("`routes` takes the name of the router, {FORM}");
+            return self.err("syntax-expected-name", message);
+        }
         let slot = self.named_ident(span)?;
         let mut fields = Vec::new();
         self.attr_line(&mut Vec::new(), &mut fields, true, None)?;
@@ -433,6 +442,14 @@ impl Parser<'_> {
         if tab {
             self.next();
         }
+        let wrong = |p: &Self| {
+            let message = format!("a route is a name, an address and a component, {FORM}");
+            p.err("syntax-expected-name", message)
+        };
+        let is_name = matches!(self.peek_kind(), TokenKind::Ident(_));
+        if !is_name || matches!(self.peek2(), TokenKind::Punct(":" | "=" | "->")) {
+            return wrong(self);
+        }
         let name = self.named_ident(span)?;
         let notfound = name == "notfound" && !tab;
         let (pattern, path_params) = if notfound {
@@ -441,6 +458,9 @@ impl Parser<'_> {
             let raw = self.str_lit("a route pattern")?;
             normalize_typed_pattern(&raw, span)?
         };
+        if self.at_punct("->") {
+            return wrong(self);
+        }
         // Optional route-scoped typed query params: `?edit: bool = false & sort: string = "relevance"`
         let mut query_params = Vec::new();
         self.parse_route_query_params(&mut query_params)?;

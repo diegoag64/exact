@@ -6,8 +6,18 @@ fn native_panes_default_to_automatic_and_can_return_to_authored_layout() {
         ("", true),
         (r#"data-safe-area-adjustment="automatic""#, true),
         (r#"data-pane-layout="automatic""#, true),
+        (
+            r#"data-pane-layout="automatic 25% 33% 45% / 20% 40% 50%""#,
+            true,
+        ),
+        (
+            r#"data-pane-layout="automatic 40% 33% 45% / 20% 40% 50%""#,
+            false,
+        ),
         (r#"data-pane-layout="split fit""#, true),
         (r#"data-pane-layout="overlay horizontal""#, true),
+        (r#"data-pane-layout="overlay bottom trailing""#, true),
+        (r#"data-pane-layout="overlay top right""#, false),
         (r#"data-pane-layout="css""#, false),
         (r#"data-pane-layout="unsupported""#, false),
     ] {
@@ -37,8 +47,17 @@ component App:
 
 #[test]
 fn measured_pane_starts_in_its_own_controller_below_a_toolbar() {
+    for root in ["image", "button", "scroll", "column"] {
+        measured_pair(root, "split");
+    }
+    for layout in ["vertical-fit", "split fit"] {
+        measured_pair("column", layout);
+    }
+}
+
+fn measured_pair(root: &str, layout: &str) {
     let plan = compile(
-        r#"
+        &r#"
 routes nav:
   home "/"
 component App:
@@ -49,12 +68,11 @@ component App:
       for e in stack(nav) key=e.id:
         column navigationKey=`${e.id}` position="absolute" inset=0 padding-left=24:
           column height=138
-          column hatch="arranged-panes" data-pane-layout="split" testId="pair" flex=1 min-height=0 display="flex" flex-direction="row":
+          column hatch="arranged-panes" data-pane-layout="LAYOUT" testId="pair" flex=1 min-height=0 display="flex" flex-direction="row":
             scroll testId="pane" flex=1 min-width=0:
               text "First"
-            scroll testId="peer" position="absolute" top=0 left=0 width=464 height=531 box-sizing="border-box":
-              text "Second"
-"#,
+            ROOT testId="peer" position="absolute" top=0 left=0 width=464 height=531 box-sizing="border-box" aria-label="Second"
+"#.replace("ROOT", root).replace("LAYOUT", layout),
     );
     let window = sample_at(951., 669.);
     let mut e = CoreEngine::new(&plan, 1, host(window.viewport())).unwrap();
@@ -73,6 +91,19 @@ component App:
             ..Default::default()
         },
     };
+    if layout != "split" || matches!(root, "image" | "button") {
+        assert!(
+            s.row::<exact_scene::NativeViewData>(node_id(&mut e, "pair"))
+                .is_none(),
+            "{root} {layout}"
+        );
+        assert_eq!(
+            e.update_owner(pane, Some(report)),
+            Verdict::AppRefused,
+            "{root} {layout}"
+        );
+        return;
+    }
     for (overlap, expected) in [
         (0., Verdict::Accepted),
         (264., Verdict::Idle),

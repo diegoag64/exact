@@ -22,6 +22,10 @@ use plan::{check_colour_reads, depth_ops, has_draws};
 pub use report::{EffectReport, LookReport, ParameterReport, Totals};
 use std::borrow::Cow;
 
+/// An arena of up to four times this is kept whatever the frames hold.
+#[cfg(not(target_arch = "wasm32"))]
+const SPARE_BYTES: usize = 64 * 1024;
+
 /// A frame being written.
 #[derive(Default)]
 pub(crate) struct Writer {
@@ -878,15 +882,44 @@ impl Renderer {
 
     /// A writer whose byte arena holds `reserve`, what the view's last frame
     /// wrote, so a steady frame never reallocates it.
-    fn writer(&self, reserve: usize) -> Writer {
+    fn writer(&mut self, reserve: usize) -> Writer {
         let reserve = match self.fault(RenderFault::ArenaUnreserved) {
             true => 0,
             false => reserve,
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Frame {
+                mut commands,
+                mut bytes,
+            } = std::mem::take(&mut self.spare);
+            commands.clear();
+            bytes.clear();
+            // Views take turns with one arena. A burst's is released once every view's
+            // last frame is under a quarter of it.
+            let most = self.seats.iter().map(|(_, seat)| seat.arena).max();
+            let most = most.unwrap_or(0).max(SPARE_BYTES);
+            if bytes.capacity() < reserve || bytes.capacity() / 4 > most {
+                bytes = Vec::with_capacity(reserve);
+            }
+            Writer {
+                commands,
+                bytes,
+                ..Writer::default()
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
         Writer {
             bytes: Vec::with_capacity(reserve),
             ..Writer::default()
         }
+    }
+
+    /// Takes back the storage of a submitted frame for the next one. A large arena
+    /// allocated for each frame costs a page fault for every page written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reuse(&mut self, frame: Frame) {
+        self.spare = frame;
     }
 }
 

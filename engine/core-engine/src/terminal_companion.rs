@@ -220,6 +220,32 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
+    #[cfg(any(windows, test))]
+    fn caption_facts(
+        &self,
+        core: &exact_core::CoreSession,
+        row: &TextNode,
+        kind: exact_scene::Kind,
+        style: &exact_core::style_ir::ComputedStyle,
+    ) -> CaptionFacts {
+        use exact_scene::Kind;
+        let facts = CaptionFacts::read(kind, style);
+        if kind == Kind::Text && facts != CaptionFacts::default() {
+            let parent = row.layout.and_then(|l| l.parent);
+            let mut ancestors =
+                core::iter::successors(parent, |&id| core.layout_output(id)?.parent);
+            if !ancestors.any(|id| {
+                self.view
+                    .sites
+                    .site(core, id)
+                    .is_some_and(|(k, _)| k == Kind::Button)
+            }) {
+                return CaptionFacts::default();
+            }
+        }
+        facts
+    }
+
     fn has_terminal_metadata_change<const SPARSE: bool>(
         &self,
         previous: &TerminalCompanion,
@@ -269,8 +295,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let paint = reader.paint(site.declaration, row, [frame[2], frame[3]]);
             let declaration = (&*self.plan, site.declaration);
             if self.view.moves
-                && crate::terminal_motion::read(session, row.id, declaration, paint.as_ref())
-                    != prev.motion
+                && (crate::terminal_motion::own_ink(session, row.id, declaration) != prev.own_ink
+                    || crate::terminal_motion::read(session, row.id, declaration, paint.as_ref())
+                        != prev.motion)
             {
                 return true;
             }
@@ -294,7 +321,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
                 || tint(row, paint.as_ref(), prev.image_source.as_deref())
                     != (prev.tint, prev.tint_role)
-                || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
+                || paint.as_ref().and_then(|p| p.colour_scope()) != previous.colour_scope(node_num)
                 || reader.reader_extended(row.id).and_then(|e| e.content_insets()) != previous.insets.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
                 || button_style(row) != prev.button_style
@@ -303,6 +330,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             let mut opacity = 1.0;
             if let Some(style) = reader.computed_style(row.id) {
+                #[cfg(any(windows, test))]
+                if self.caption_facts(session.core(), row, kind, &style)
+                    != previous.caption(node_num)
+                {
+                    return true;
+                }
                 opacity = style.opacity();
                 let mut next = TerminalNodeMeta::default();
                 let typed = kind == exact_scene::Kind::Field || prev.paragraph.is_some();
@@ -349,19 +382,32 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if const { SELECT & exact_core_plan::HOST_COMMANDS != 0 } {
             use crate::HostCommand::*;
 
+            // A timer or an answer leaves its commands in the session. One can use the last press.
+            #[cfg(exact_show_picker)]
+            if self.window.picker.is_some() {
+                self.collect_host_commands(None);
+            }
             let text = |s: &str| alloc::vec![Value::str(s)];
             for cmd in core::mem::take(&mut self.window.pending_host_commands) {
                 let (name, args) = match cmd {
                     #[cfg(exact_mac_text_export)]
                     TextExport(..) => continue,
-                    #[cfg(any(exact_show_picker, not(exact_core_product)))]
-                    ShowPicker(_) => continue,
+                    // It resolves against the next scene, for `take_host_commands`.
+                    #[cfg(exact_show_picker)]
+                    ShowPicker { .. } => {
+                        self.window.pending_host_commands.push(cmd);
+                        continue;
+                    }
+                    #[cfg(not(any(exact_show_picker, exact_core_product)))]
+                    ShowPicker { .. } => continue,
                     #[cfg(all(exact_native, any(exact_android_frames, exact_document_commands)))]
                     Frame(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_audio_reports, exact_media_seek))]
                     SeekMedia(..) => continue,
                     #[cfg(exact_canvas_capture)]
                     CaptureCanvas(..) => continue,
+                    #[cfg(exact_show_file)]
+                    ShowFile(_) => continue,
                     #[cfg(exact_motion_transaction)]
                     StillTransitions => continue,
                     #[cfg(exact_motion_results)]
@@ -372,9 +418,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     RevealTicket(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_text_ranges))]
                     CommitRange(_) => continue,
+                    #[cfg(any(not(exact_core_product), exact_share_results))]
+                    ShareTicket(_) => continue,
                     // The terminal collects its own scroll commands.
-                    Share(_) | SetPageZoom(_) | RevealInsets(..) | TextRange(..)
-                    | RemoveAllRanges | ScrollBy(..) | Reveal(..) => continue,
+                    Share(_)
+                    | SetPageZoom(_)
+                    | RevealInsets(..)
+                    | TextRange(..)
+                    | RemoveAllRanges
+                    | FlashScrollIndicators(_)
+                    | ScrollBy(..)
+                    | Reveal(..) => continue,
                     FocusWindow => ("focus", Vec::new()),
                     HideWindow => ("hideWindow", Vec::new()),
                     CloseWindow => ("close", Vec::new()),
@@ -384,7 +438,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         let value = Value::Number(f32::from_bits(bits).into());
                         ("setWindowOpacity", alloc::vec![value])
                     }
-                    Focus(id) => ("focus", text(&id)),
+                    Focus(field) => ("focus", text(&field.id)),
                     ReplaceText(..) | Format(..) => {
                         unreachable!("text edits are only drained on Apple hosts")
                     }
@@ -708,6 +762,41 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         })
     }
 
+    pub fn terminal_composition_start(&mut self, node: u32, text: &str) -> Result<(), String> {
+        let Some((session, slot)) = self.mounted_node(node) else {
+            return Ok(());
+        };
+        let kind = EventKind::Compositionstart;
+        if session.handler(slot, kind).is_none() || self.locked_field(slot) {
+            return Ok(());
+        }
+        self.companion_dispatch_at(
+            slot,
+            kind,
+            None,
+            &[Value::str(text), Value::record(vec![Value::str("")])],
+        )
+    }
+
+    pub fn terminal_marked(&mut self, node: u32, text: &str) -> Result<(), String> {
+        let Some((_, slot)) = self.mounted_node(node) else {
+            return Ok(());
+        };
+        if self.edit_kind(slot) != Some(EventKind::Input) {
+            return self.terminal_change(node, text);
+        }
+        if self.locked_field(slot) {
+            return Ok(());
+        }
+        self.sync_geometry_frames();
+        let session = self.session.as_mut().expect("mounted field");
+        let changed = session
+            .dispatch_marked(slot, Value::str(text), None)
+            .map_err(|e| format!("marked input failed: {e:?}"))?;
+        self.after_companion_event(&changed);
+        Ok(())
+    }
+
     pub fn terminal_change(&mut self, node: u32, text: &str) -> Result<(), String> {
         if (self.mounted_node(node)).is_some_and(|(_, id)| self.locked_field(id)) {
             return Ok(());
@@ -792,7 +881,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let (buttons, pressure) = if sample.pressed { (1., 0.5) } else { (0., 0.) };
         let session = self.session.as_ref().ok_or("no session")?;
         let id = self.view.numbers.resolve(&session.reader(), node);
-        let facts = id.map_or_else(Vec::new, |id| session.pointer_facts(id, [0.; 2]));
+        let facts = id.map_or_else(Vec::new, |id| {
+            session.pointer_facts(id, [0.; 2], sample.border.map(f64::from), 0)
+        });
         let record = super::input::pointer_record(
             ("mouse", 1.),
             sample.border.map(f64::from),
@@ -1167,9 +1258,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             _ => {}
                         }
                     }
+                    #[cfg(feature = "pointer-events")]
+                    if meta.pointer.any() {
+                        meta.pointer.keeps_touch = declaration.bindings.iter().any(|id| {
+                            let b = self.plan.binding(id);
+                            b.is_style(exact_schema::StyleId::TouchAction)
+                                && b.direct_text(&self.plan) == Some("none")
+                        });
+                    }
                 }
             }
             if let Some(style) = reader.computed_style(slot_id) {
+                #[cfg(any(windows, test))]
+                if let Some(kind) = Kind::of(item.node.kind) {
+                    let caption = self.caption_facts(session.core(), row, kind, &style);
+                    if caption != CaptionFacts::default() {
+                        companion
+                            .captions
+                            .get_or_insert_with(Default::default)
+                            .insert(node_num, caption);
+                    }
+                }
                 meta.border_style = style.border_style;
                 meta.opacity = style.opacity();
                 let run = Kind::of(item.node.kind) == Some(Kind::Text)
@@ -1188,7 +1297,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let paint =
                 site_info.and_then(|(_, site)| reader.paint(site.declaration, row, box_size));
             if let Some(scope) = paint.as_ref().and_then(|p| p.colour_scope()) {
-                companion.scopes.insert(node_num, scope);
+                companion
+                    .scopes
+                    .get_or_insert_with(Default::default)
+                    .insert(node_num, scope);
             }
             meta.navigation = navigation(row);
             if meta.has_gesture {
@@ -1206,6 +1318,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             meta.motion = moves.and_then(|(_, site)| {
                 let declaration = (&*self.plan, site.declaration);
                 crate::terminal_motion::read(session, slot_id, declaration, paint.as_ref())
+            });
+            meta.own_ink = moves.is_some_and(|(_, site)| {
+                let declaration = (&*self.plan, site.declaration);
+                crate::terminal_motion::own_ink(session, slot_id, declaration)
             });
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);

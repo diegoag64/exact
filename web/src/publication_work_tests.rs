@@ -225,7 +225,8 @@ component App:
                 work.route_handler_visits.get(),
                 work.route_binding_visits.get(),
             ),
-            (2 * count + 2, count, compiled.0.bindings.len()),
+            // The page is projected again to keep early presses, which visits its nodes again.
+            (2 * (2 * count + 2), count, compiled.0.bindings.len()),
             "{count} buttons"
         );
     }

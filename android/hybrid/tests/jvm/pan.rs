@@ -7,7 +7,7 @@ fn preview_and_product_select_pan_and_viewport_scheme() {
     let script = include_str!("../../build.sh");
     let start = script.find("links=\"\"\n").unwrap();
     let end = script[start..].find("sysroot=\"\"\n").unwrap();
-    let cases = script
+    let cases = include_str!("../../host-sources.sh")
         .split_once("case \"$base\" in")
         .unwrap()
         .1
@@ -25,11 +25,13 @@ esac
 printf '%s\n' "$has_pan" "$f" "$rustflags""#,
         &script[start..start + end]
     );
-    // A release with signed updates takes other plans, so it links what a preview links.
-    for (profile, delivery, product) in [
-        ("host-dev", "0", false),
-        ("release", "0", true),
-        ("release", "1", false),
+    // A release with signed updates takes other plans, and one with a collection adds to its
+    // plan, so each links what a preview links.
+    for (profile, delivery, collection, product) in [
+        ("host-dev", "0", "0", false),
+        ("release", "0", "0", true),
+        ("release", "1", "0", false),
+        ("release", "0", "1", false),
     ] {
         for (pan, scheme) in [(false, false), (false, true), (true, false), (true, true)] {
             let bit = |value: bool| if value { "1" } else { "0" };
@@ -39,6 +41,7 @@ printf '%s\n' "$has_pan" "$f" "$rustflags""#,
                 .env("use_core", "1")
                 .env("profile", profile)
                 .env("has_delivery", delivery)
+                .env("has_collection", collection)
                 .env("has_native_views", "1")
                 .env("has_local_calls", "0")
                 .env("has_ibc", "0")

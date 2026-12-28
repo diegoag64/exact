@@ -79,7 +79,8 @@ Check and build flag invalid width and stacking literals, including those in a c
 - Set `host.android.applicationId` to use an existing package name. The default is `app.id` with each hyphen replaced by an underscore. `app.name` is the label under the icon.
 - Set `host.android.minSdkVersion` in `app.json` to an integer from 29 through 36 supported by your NDK. The default is Android 10 (API 29). Apps with a game under `worlds` or a canvas under `surfaces` default to API 33 and [require at least Android 11 (API 30)](../../../@main/game/GUIDE.md#android-below-api-33), ARM64 and Vulkan 1.1. The standalone `game.apk` still requires API 33. The target stays at API 36.
 - Every app can use the network. Other permissions come from the packages the app uses, and `app.json` names them in two places. For a standard package such as `@exact/location`, write each permission with its usage text in the top-level `permissions`. For a module of the app's own, list the names in `android.permissions`, as [Ask for access](../../../@main/modules/AUTHORING.md#ask-for-access) describes.
-- A local build shows the largest PNG in `icons` of `app.json` as its app icon, taking one with the `maskable` purpose first. Without a PNG, Android shows its default icon.
+- A local build shows the largest PNG in `icons` of `app.json` as its app icon, taking one with the `maskable` purpose first. Without a PNG, Android shows its default icon, and `exact check android` warns when `icons` lists only other formats, such as SVG.
+- To let a person choose another icon, list it in `alternate_icons` and use [`@exact/app-icon`](../../../@main/modules/PACKAGES.md#exactapp-icon).
 - `app.version` is the version name and `host.android.buildNumber` the version code. When you [export a mobile package](../../../@main/toolchain/guides/store.md), `--version`, `--build-number` and `--icon` set them and the icon instead.
 
 ## What Android shows
@@ -91,9 +92,10 @@ Exact draws most of an Android app itself, on one canvas: boxes, text, buttons, 
 - The menu that a `select` opens (`PopupMenu`, or `ListPopupWindow` when an option has a second line)
 - The calendar of a date input (`DatePickerDialog`)
 - The clock of a time input (`TimePickerDialog`), in 12 or 24 hours as the phone is set. A date with a time opens the calendar and then the clock
+- The document picker of a file input (`ACTION_OPEN_DOCUMENT`), which needs no permission
 - Pickers that a package opens, such as the photo picker
 - Web views and video
-- The share sheet
+- The share sheet, and the app that `showFile` opens
 - Haptic feedback for gestures and the `haptic` command, predictive back, dynamic color and scroll physics
 
 A [run-time dial](../forma.md#let-a-person-change-a-dial) recolours the canvas, text fields and an open sheet. To change the colour behind the system bars too, set `viewport-fit="cover"` and give the root a background that follows the dial. With the default `auto`, that area keeps the system colour. Android's own colours stay in alerts, in the menus and pickers of the list above, and in the handles and highlight of a text selection.
@@ -108,6 +110,8 @@ A `manual` popover stays open on an outside tap or Back. Give it a button with `
 
 If a `dialog` has a `popover` attribute, `showModal()` and `command="show-modal"` still open it as a modal dialog. The page dims and receives no touches until the dialog closes.
 
+A dialog closes the way it opened, as in a browser. Opened as a popover, it stays open on `close(id)`, `command="close"` and `command="request-close"`, and its `cancel` and `close` actions do not run. Hide it with `popovertargetaction="hide"` or `command="hide-popover"`. Those two do nothing to a dialog that `showModal()` or `command="show-modal"` opened.
+
 Give a `role="menu"` popover an `aria-label`. Android exposes the menu as a list with that name, as it does for a native popup menu. A `role="alertdialog"` popover uses a modal native alert. Its default allows Back only.
 
 ## Known limits
@@ -118,13 +122,15 @@ An APK holds bundled videos of up to 10 MiB each and 32 MiB together. `exact che
 
 `exact check android` refuses these, which other platforms accept:
 
-- `input type="file"`. To open and save files, [install the documents module](../../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android).
-- A `transition` that animates `opacity`, `rotate` or `translate` on a box with a `gesture` or beside an entry Android cannot play. Remove `transform-origin` from a box that slides, turns or has a `gesture`: Android moves such a box to keep the point still while it scales. See [Motion](../motion.md).
+- A `webkitdirectory` or computed `accept` on `input type="file"`. The input gives the app copies. To edit a document in place, save one or open a folder, [install the documents module](../../../@main/modules/AUTHORING.md#edit-documents-in-place-on-android).
+- A `transition` that animates `opacity` on a box with a `gesture`. Put the `opacity` and its `transition` on a `view` around that box or inside it. The box itself can animate `translate`, `scale` and, where the rotation rules below allow it, `rotate`.
+- A `transition` that animates `opacity`, `rotate`, `scale` or `translate` with an easing Android cannot play (`steps()`, `step-start`, `step-end` or `linear()`), or beside another entry Android cannot play (such as `color`). One such entry stops the whole list. See [Motion](../motion.md#animate-a-change-with-transition).
+- `transform-origin` on a box that slides, turns or has a `gesture`. Use it on a box that only scales.
 - A `rotate` that turns outside the display plane, or turns a text field, a control such as a `select`, or a scroller, also inside the box, or turns a `text` with styled parts such as a `strong`. On other boxes, texts, images and buttons, use a number of degrees such as `rotate=(distance * 5)` or choose between literal angles with `rotate=(picked ? "90deg" : "0deg")`.
 - `-exact-layout-transition` on a `scroll`, a box with `overflow="auto"` or `"scroll"`, a field, a video, a native view or a `button` with children. Put it on a `view` around the element. A `dialog` or a popover cannot play one either.
 - `copyText` unless clipboard write access is granted in `app.json`.
 - `user-select="text"` inside a `button`. Put selectable text outside the button. A paragraph with a run hidden from TalkBack offers TalkBack no selection.
-- An SVG shape with a `transition` of another value than `stroke-dashoffset`, or with a spring. A new outline, color or dash list shows at once. Bind a changing `stroke-width`, `stroke-opacity`, `stroke-dasharray` or `stroke-dashoffset` on each shape, not on its `g`.
+- An SVG shape with a computed `transition`, a `transition` of another value than `stroke-dashoffset`, or a spring, `steps()`, `step-start`, `step-end` or `linear()` easing. A new outline, color or dash list shows at once. Bind a changing `stroke-width`, `stroke-opacity`, `stroke-dasharray` or `stroke-dashoffset` on each shape, not on its `g`.
 
 An `image` decodes raster files only: name a PNG, or draw the picture with an inline `svg`.
 

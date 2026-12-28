@@ -423,7 +423,12 @@ export function clientShellTests(engines, work, publish) {
         for (const key of ['BroadcastChannel', 'setTimeout', 'requestAnimationFrame']) watch(globalThis, key);
       });
       const held = Promise.withResolvers(), waits = Promise.withResolvers(), hosts = [];
-      page.on('request', request => { if (request.url().includes('/exact-modules')) hosts.push(request.url()); });
+      // The document may ask for the module host early. The host runs only for the session.
+      await page.route('**/exact-modules*', async route => {
+        hosts.push(route.request().url());
+        const response = await route.fetch();
+        await route.fulfill({response, body: 'globalThis.hostRuns = (globalThis.hostRuns ?? 0) + 1;' + await response.text()});
+      });
       await page.route(module('page2'), async route => {
         waits.resolve();
         await held.promise;
@@ -432,7 +437,7 @@ export function clientShellTests(engines, work, publish) {
       await page.goto(origin + 'page2', {waitUntil: 'commit'});
       await waits.promise;
       assert.deepEqual(await page.evaluate(() => acts), []);
-      assert.deepEqual(hosts, []);
+      assert.equal(await page.evaluate(() => globalThis.hostRuns), undefined);
       held.resolve();
       await at('page2');
       // One session lives: each of these attaches once.
@@ -442,6 +447,7 @@ export function clientShellTests(engines, work, publish) {
       await page.getByRole('button', {name: 'Inspect'}).click();
       await page.getByTestId('info').waitFor();
       assert.equal(hosts.length, 1);
+      assert.equal(await page.evaluate(() => globalThis.hostRuns), 1);
       assert.deepEqual(asked, ['runtime', 'page2']);
       assert.deepEqual(errors, []);
     });

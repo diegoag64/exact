@@ -1,4 +1,5 @@
 use super::*;
+
 /// # Safety
 /// Revision must be live. The returned header is borrowed until release.
 #[no_mangle]

@@ -1,3 +1,6 @@
+use Surface from "./surface.contract"
+use DetentRoot from "./detent-root.contract" by platform
+
 type Frame = { x: number, y: number, width: number, height: number }
 type Insets = { top: number, right: number, bottom: number, left: number }
 type Band = { relation: string?, insets: Insets?, frame: Frame? }
@@ -20,15 +23,6 @@ fn distances(box: Reading) -> Insets? = match box.frame { case some(f) => match 
 fn available(i: Insets?) -> bool = match i { case some(v) => true, case none => false }
 fn values(i: Insets?) -> Insets = match i { case some(v) => v, case none => Insets(top=0, right=0, bottom=0, left=0) }
 fn reading(i: Insets?) -> string = match i { case some(v) => describe(v), case none => "Unavailable" }
-
-style Surface:
-  position="absolute"
-  inset=0
-  box-sizing="border-box"
-  padding-top="var(--exact-safe-area-inset-top)"
-  padding-right="var(--exact-safe-area-inset-right)"
-  padding-bottom="var(--exact-safe-area-inset-bottom)"
-  padding-left="var(--exact-safe-area-inset-left)"
 
 component EdgeChecks:
   props:
@@ -537,6 +531,9 @@ component DetentSheet:
   state hideGrabber = false
   action toggleGrabber:
     hideGrabber = !hideGrabber
+  state current = ""
+  action recordStop(stop: string):
+    current = stop
   state request = ""
   state serial = 0
   action choose(stop: string):
@@ -557,7 +554,7 @@ component DetentSheet:
   derive stop = page - values(window).bottom
   derive height = match box.frame { case some(f) => f.height, case none => 0 }
   view:
-    column navigationKey=routeKey navigationPresentation="modal" navigationBar="none" navigationSelectedDetent=selected navigationDetentRequest=serial navigationGrabber=(hideGrabber ? "hidden" : "auto") navigationScroll=name class=Surface:
+    DetentRoot(routeKey=routeKey, selected=selected, serial=serial, recordStop=recordStop, hideGrabber=hideGrabber, name=name):
       scroll id=`sheet-detents-${variant}` testId=`${name}-scroll` flex=1 min-height=0:
         column padding=16 gap=10:
           row gap=8 align-items="center":
@@ -577,6 +574,8 @@ component DetentSheet:
             row gap=6:
               text "Requested stop"
               text selected testId=(custom ? "sheet-detents-selected" : "sheet-detents-medium-selected")
+            if current != "":
+              text `Current stop ${current}` testId=`${name}-current`
             text `Controller height ${round(page * 10) / 10}`
             if available(window):
               text `Window bottom inset ${round(values(window).bottom * 10) / 10}`
@@ -727,7 +726,10 @@ component BottomToolbar:
         button "Press" press=countTap testId="nav-toolbar-press"
 
 type BarTraits = { verticalBarEdge: string? }
-type BarGeometry = { chrome: BarTraits? }
+type BarObservation = { bar: Insets? }
+type BarGeometry = { chrome: BarTraits?, observations: BarObservation? }
+
+fn railSide(bar: Insets) -> string = bar.left > 0 ? "left" : bar.right > 0 ? "right" : "none"
 
 component VerticalBar:
   props:
@@ -743,8 +745,7 @@ component VerticalBar:
   resource root = exactGeometry("vertical-bar-root") as shape BarGeometry
   resource first = exactGeometry("vertical-bar-first") as shape FirstRow
   derive edge = match root.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unavailable" }, case none => "unavailable" }
-  derive band = values(insets(entries(chain).at(0)))
-  derive side = band.right > band.left ? "trailing" : band.left > band.right ? "leading" : "unspecified"
+  derive rail = match root.observations { case some(o) => o.bar, case none => none }
   derive behavior = disabled ? "disabled" : "automatic"
   view:
     column navigationKey=routeKey navigationScroll="vertical-bar-scroll" hatch="navigation-bar" data-vertical-bar=behavior data-vertical-bar-compression=compression id="vertical-bar-root" testId="vertical-bar-root" class=NavigationSurface:
@@ -753,7 +754,7 @@ component VerticalBar:
         button "Compression" press=cycle testId="vertical-bar-compress"
       scroll id="vertical-bar-scroll" testId="vertical-bar-scroll" flex=1 min-height=0:
         column id="vertical-bar-first" testId="vertical-bar-first" padding=16 gap=12:
-          text "Switch bar layouts and check which edge UIKit reserves. Tap Compression to change which items get priority." testId="vertical-bar-intro"
+          text "Switch bar layouts and compare the content edges with the controller. UIKit can prefer an edge even when the tab rail is hidden." testId="vertical-bar-intro"
           button press=toggle buttonStyle="filled" aria-pressed=disabled align-self="flex-start" testId="vertical-bar-toggle":
             text (disabled ? "Allow the vertical bar" : "Disable the vertical bar")
           row gap=8:
@@ -763,11 +764,11 @@ component VerticalBar:
             text "Compression" flex=1
             text compression testId="vertical-bar-compression"
           row gap=8:
-            text "Controller edge" flex=1
+            text "Preferred edge" flex=1
             text edge testId="vertical-bar-edge"
           row gap=8:
-            text "Content clears that edge" flex=1
-            text (edge == "unavailable" || edge == side ? "holds" : "differs") testId="vertical-bar-side-verdict"
+            text "Tab rail" flex=1
+            text (match rail { case some(bar) => railSide(bar), case none => "unavailable" }) testId="vertical-bar-rail"
           NavigationReadings(name="vertical-bar", chain=chain, port=port, first=first)
 
 component Strip:

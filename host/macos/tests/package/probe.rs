@@ -659,6 +659,12 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     check_focus(&left, "", 3, &["blur:locked", "blur:echo", "blur:query"]);
     assert!(probe_texts(&left).contains(&"Blurs 1"), "{left}");
 
+    // A key goes to the app's listeners, never into the field with the focus.
+    let keyed = run("key:o:31;focus:query;key:o:31;type:query:ok");
+    check_focus(&keyed, "query", 3, &["key:o:31"]);
+    let reason = keyed["script"]["reasons"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("write type:<testId>:<text>"), "{keyed}");
+
     let invalid = [
         "type:day:garbage",
         "type:day:2026-02-30",
@@ -1017,7 +1023,8 @@ component Second:
   view:
     column height="100%":
       Page(name="second")
-      button "Silent" testId="silent"
+      column testId="plain-box":
+        button "Silent" testId="silent"
 
 component Page(name: string):
   state presses = 0
@@ -1042,7 +1049,7 @@ component Page(name: string):
     let host = exact_macos::build::build_or_stamp_dev_host(app, &cache).unwrap();
     let adds: String = (0..6).map(|n| format!("press:add-{n};")).collect();
     let steps = format!(
-        "press:tab-second;press:silent;{adds}type:who:Ada;scroll:main:300;scroll-settle:main"
+        "press:tab-second;wait-for:plain-box:25;press:silent;{adds}type:who:Ada;scroll:main:300;scroll-settle:main"
     );
     let hidden = [
         "press:only",
@@ -1051,6 +1058,7 @@ component Page(name: string):
         "press:gone",
         "wait-for:only:25",
         "press:root",
+        "press:plain-box",
     ];
     let report = run_with_probe_and_script(
         &host.executable,

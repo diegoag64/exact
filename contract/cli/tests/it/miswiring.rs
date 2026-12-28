@@ -60,7 +60,7 @@ fn a_swipe_action_outside_its_scroll_is_named_with_its_repair() {
     assert!(
         m.contains("`swipeTrailing` names `delete-${i}`, but no element inside this `scroll` has that `id`")
             && m.contains("Put the button inside this `scroll`")
-            && m.contains("docs/recipes/list-rows.md"),
+            && m.contains("contract vocab list-rows"),
         "{m}"
     );
     // A literal list, one name wrong, and the content's own name.
@@ -410,7 +410,7 @@ fn a_replace_the_router_refuses_at_launch_is_named_with_its_repair() {
         m.contains("if the app boots and draws its launch screen, this `replace`, pressed there before anything else changes the router, is refused and `habits` does not open")
             && m.contains("a launch at `/` opens `welcome` as the only screen of its stack")
             && m.contains("the log says \"replace cannot change the tab's root route\"")
-            && m.contains("show what `welcome` shows inside it (docs/recipes/first-launch.md)")
+            && m.contains("show what `welcome` shows inside it (`contract vocab first-launch`)")
             && m.contains("write `push`"),
         "{m}"
     );

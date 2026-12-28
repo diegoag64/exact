@@ -362,9 +362,7 @@ pub(super) fn plist_options(
 }
 
 /// The rows of the world table: a package for each of `worlds`, a type for each of `surfaces`.
-pub(super) fn worlds(
-    manifest: &serde_json::Value,
-) -> Result<std::collections::BTreeMap<String, String>> {
+pub fn worlds(manifest: &serde_json::Value) -> Result<std::collections::BTreeMap<String, String>> {
     let mut rows = world_packages(manifest)?;
     contract::surfaces::declare(manifest, &mut rows)?;
     Ok(rows)
@@ -466,6 +464,9 @@ pub(super) fn signing_inputs(
         let file = bundle.with_file_name(name);
         if bundle.join(&path).is_dir() {
             let mut extension = derive(app, manifest);
+            if path == watch::path(bundle) {
+                watch::sign_health(&bundle.join(&path), &mut extension)?;
+            }
             if share_reads_secrets && path == Path::new(share_target::EXTENSION) {
                 extension.read_keychain_of(app);
             }
@@ -763,6 +764,7 @@ pub(super) fn check_executable_markers(
 pub(super) fn prepare_bundle(bundle: &Path) -> Result<()> {
     reject_if!(bundle.is_symlink() => "product bundle cannot be a symlink");
     if bundle.join("ExactModules.json").is_file()
+        || bundle.join("Metadata.appintents").is_dir()
         || bundle.join("PlugIns").is_dir()
         || bundle.join("Frameworks").is_dir()
         || bundle.join("Watch").is_dir()

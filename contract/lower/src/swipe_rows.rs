@@ -1070,7 +1070,7 @@ pub(crate) fn unplaced(
                     if let Some(a) = delete.filter(|_| !row && at != At::Card && tag != "list") {
                         out.push(LowerError {
                             id: "lower-delete-row",
-                            message: "`delete=` is swipe to delete, for a row of a `list` or a card in a box whose children go down the page, and this element is neither, so it does nothing here: put it on a row of a grouped list's `section` or of a `list`, or on a child of a `column` or `scroll`. The web, Linux and Windows refuse it there (docs/recipes/list-rows.md)".into(),
+                            message: "`delete=` is swipe to delete, for a row of a `list` or a card in a box whose children go down the page, and this element is neither, so it does nothing here: put it on a row of a grouped list's `section` or of a `list`, or on a child of a `column` or `scroll`. The web, Linux and Windows refuse it there (`contract vocab list-rows`)".into(),
                             span: a.span,
                         });
                     }
@@ -1118,7 +1118,7 @@ pub(crate) fn unplaced(
                     if let Some(offer) = offer.filter(|_| deletes) {
                         out.push(LowerError {
                             id: "lower-row-delete-button",
-                            message: format!("if this button deletes the row, write `delete=<its press>` on the row and {offer} it as a swipe; the web, Linux and Windows refuse `delete` (docs/recipes/list-rows.md)"),
+                            message: format!("if this button deletes the row, write `delete=<its press>` on the row and {offer} it as a swipe; the web, Linux and Windows refuse `delete` (`contract vocab list-rows`)"),
                             span: *span,
                         });
                     }
@@ -1178,7 +1178,7 @@ fn section_list(all: &[Attr], children: &[Node], span: Span, out: &mut Vec<Lower
     {
         out.push(LowerError {
             id: "lower-list-section",
-            message: "this `list` holds a `section` but has no `listStyle`, so it is neither a grouped list nor a list of cells: its rows are drawn as written, with none of the platform's separators or pressed-row highlight. Sections are a grouped list's: write `listStyle=\"inset-grouped\"` (`\"grouped\"`, or `\"plain\"` for a plain list's look) on the list and put each of its children in a `section`, or drop the `section` so each child of the list is a cell; rows of your own drawing say `listStyle=\"none\"` (docs/recipes/list-rows.md)".into(),
+            message: "this `list` holds a `section` but has no `listStyle`, so it is neither a grouped list nor a list of cells: its rows are drawn as written, with none of the platform's separators or pressed-row highlight. Sections are a grouped list's: write `listStyle=\"inset-grouped\"` (`\"grouped\"`, or `\"plain\"` for a plain list's look) on the list and put each of its children in a `section`, or drop the `section` so each child of the list is a cell; rows of your own drawing say `listStyle=\"none\"` (`contract vocab list-rows`)".into(),
             span,
         });
     }

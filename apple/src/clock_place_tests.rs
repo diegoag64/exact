@@ -108,8 +108,7 @@ fn formats_use_the_language_and_the_hours_of_the_device() {
         let loaded = session.engine().unwrap();
         loaded.engine.set_wall_clock(place);
         assert!(session.open("/"), "{}", session.error);
-        let shown = presented(&mut session);
-        assert_eq!(String::from_utf8_lossy(&shown.utf8), expected);
+        assert_eq!(crate::tests::drawn(&presented(&mut session)), expected);
     }
 }
 

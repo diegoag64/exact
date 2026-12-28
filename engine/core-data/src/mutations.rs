@@ -604,6 +604,7 @@ impl<
                             request,
                             forced: false,
                             cacheable: false,
+                            picture: None,
                             #[cfg(exact_timeouts)]
                             timeout: plan.request_timeout(decl.source),
                         })

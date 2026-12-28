@@ -110,7 +110,7 @@ pub(super) fn shrunk_size(units: i32, to: i32, from: i32) -> i32 {
 /// What a point-space host measures: the text, its resolved style and the offered width,
 /// infinite for an unwrapped measurement. When `runs` is non-empty, each entry carries an
 /// inline run's text and style override over the paragraph defaults.
-#[cfg_attr(not(exact_core_product), derive(Default))]
+#[cfg_attr(any(not(exact_core_product), exact_host_appkit), derive(Default))]
 pub struct TextRequest<'a> {
     pub text: &'a str,
     pub runs: &'a [TextRunSpan<'a>],
@@ -138,6 +138,8 @@ pub struct TextRequest<'a> {
     /// platform keeps the size of the control table.
     #[cfg(not(exact_core_product))]
     pub slider: bool,
+    #[cfg(exact_host_appkit)]
+    pub control: Option<(LayoutKind, u32)>,
 }
 pub type MeasurePoints = Rc<dyn Fn(&TextRequest<'_>) -> [f32; 3]>;
 
@@ -260,6 +262,8 @@ impl PlatformText {
             min_content,
             #[cfg(not(exact_core_product))]
             slider: false,
+            #[cfg(exact_host_appkit)]
+            control: None,
         });
         if p[2] > p[1] {
             return Err(CoreFault::OutOfBounds);

@@ -460,7 +460,7 @@ fn selects<'a>(e: &'a Expr, nav: &str, scope: &mut Bound<'a>, out: &mut Vec<Lowe
                     };
                     out.push(LowerError {
                         id: "lower-select-after-push",
-                        message: format!("this `select` does not land the visit on {tab}: {why}. To open a location on its route's declared tab, write `open({nav}, url)`, which puts the route's declared chain in place of that tab's stack (docs/recipes/tabs.md)"),
+                        message: format!("this `select` does not land the visit on {tab}: {why}. To open a location on its route's declared tab, write `open({nav}, url)`, which puts the route's declared chain in place of that tab's stack (`contract vocab tabs`)"),
                         span: *span,
                     });
                 }
@@ -789,7 +789,7 @@ impl App<'_> {
 
     fn message(&self, to: &str) -> String {
         let (nav, launched) = (self.slot, self.launched);
-        format!("if the app boots and draws its launch screen, this `replace`, pressed there before anything else changes the router, is refused and `{to}` does not open: a launch at `/` opens `{launched}` as the only screen of its stack, where the router keeps the stack's root route and returns `{nav}` unchanged (the log says \"replace cannot change the tab's root route\"). A screen the person leaves for good, such as a welcome, is not a route of its own: make the main screen the root route and, while a `persist` flag is unset, show what `{launched}` shows inside it (docs/recipes/first-launch.md). To open `{to}` over `{launched}`, with a Back to it, write `push`")
+        format!("if the app boots and draws its launch screen, this `replace`, pressed there before anything else changes the router, is refused and `{to}` does not open: a launch at `/` opens `{launched}` as the only screen of its stack, where the router keeps the stack's root route and returns `{nav}` unchanged (the log says \"replace cannot change the tab's root route\"). A screen the person leaves for good, such as a welcome, is not a route of its own: make the main screen the root route and, while a `persist` flag is unset, show what `{launched}` shows inside it (`contract vocab first-launch`). To open `{to}` over `{launched}`, with a Back to it, write `push`")
     }
 }
 

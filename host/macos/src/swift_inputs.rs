@@ -12,7 +12,7 @@ pub(super) fn swift_imports(work: &Path) -> Vec<String> {
         "-I",
         root().join("apple/include").to_str().unwrap(),
         "-I",
-        root().join("canonical/apple/include").to_str().unwrap(),
+        root().join("uniform/apple/include").to_str().unwrap(),
     ])
 }
 
@@ -20,14 +20,14 @@ pub(super) fn frameworks(s: &SelectedPlan) -> Vec<String> {
     let mut names = vec!["AppKit", "CoreText", "QuartzCore", "Security"];
     names.extend(s.archive_plan.images.then_some("ImageIO"));
     names.extend(s.webview.then_some("WebKit"));
-    names.extend((s.video || s.worlds).then_some("AVFoundation"));
+    names.extend((s.audio || s.video || s.worlds).then_some("AVFoundation"));
     names.extend(s.archive_plan.sounds.then_some("AVFAudio"));
     names.extend(s.video_controls.then_some("AVKit"));
-    if s.worlds || s.canonical {
+    if s.worlds || s.uniform {
         names.extend(["Metal", "MetalPerformanceShaders"]);
     }
     names.extend(s.worlds.then_some("GameController"));
-    names.extend(s.canonical.then_some("Accelerate"));
+    names.extend(s.uniform.then_some("Accelerate"));
     names
         .into_iter()
         .flat_map(|name| strings(&["-framework", name]))
@@ -75,7 +75,8 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
         (s.field, "Field"),
         (s.field && s.recipient_fields, "Recipients"),
         (s.tier2, "GlyphText"),
-        (s.canonical, "Canonical"),
+        (s.uniform, "Uniform"),
+        (s.uniform, "DrawnTexts"),
         (s.character_ranges, "CharacterRange"),
         (s.definitions, "Definitions"),
         (s.definitions && s.tier2, "GlyphDefinitions"),
@@ -98,6 +99,7 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
         (s.native_views, "apple/native-views/NativeViewHost.swift"),
         (s.worker_engine, "apple/worker/CoreTextMeasure.swift"),
         (s.tier2, "apple/selection/GlyphLayout.swift"),
+        (s.uniform, "apple/uniform/Pages.swift"),
         (s.tier2, "apple/selection/GlyphInks.swift"),
         (
             s.tier2 && s.character_ranges,
@@ -110,10 +112,16 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
         (
             s.archive_plan.images
                 || s.video
+                || s.audio
                 || s.drag_files
                 || s.archive_plan.app_upload
                 || s.archive_plan.app_download,
             "apple/image-pipeline/ExactAppFiles.swift",
+        ),
+        (s.audio, "apple/video/AudioPlayer.swift"),
+        (
+            s.archive_plan.playback.audio_level,
+            "apple/video/AudioLevel.swift",
         ),
         (s.video_part, "apple/video/VideoPart.swift"),
         (s.video_picture, "apple/video/VideoPicture.swift"),
@@ -156,4 +164,90 @@ pub(super) fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<Pa
     sources.extend(shadow.then(|| work.join("ShadowWire.swift")));
     sources.extend(s.tier2.then(|| work.join("ExglWire.swift")));
     sources
+}
+
+#[test]
+fn only_a_named_sound_can_supply_playback_levels() {
+    use crate::{admit_plan, select::select_for_plan, MacosAppConfig};
+    use exact_module_schema::local::media::PACKAGE_ID;
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(
+        app.join("app.json"),
+        serde_json::json!({"app":{"id":"org.exact.note","name":"Note"},"packages":[PACKAGE_ID]})
+            .to_string(),
+    )
+    .unwrap();
+    let entry = app.join("app.contract");
+    let check = |plan: &exact_plan::Plan, reads: bool| {
+        let selected = select_for_plan(plan, &MacosAppConfig::defaults_for("Note"), true);
+        let sources = host_sources(&selected, app, false);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("AudioLevel.swift")),
+            reads
+        );
+        assert_eq!(
+            selected
+                .archive_plan
+                .product_rustflags()
+                .contains(&"exact_audio_level"),
+            reads
+        );
+    };
+    check(
+        &contract::compile("component App:\n  view:\n    audio \"assets/note.wav\" id=\"note\"\n")
+            .unwrap(),
+        false,
+    );
+    for id in ["note", "missing"] {
+        fs::write(
+            &entry,
+            format!(
+                r#"use playbackLevel from "{PACKAGE_ID}"
+component App:
+  resource peak = playbackLevel(id="{id}") as shape number
+  view:
+    column:
+      audio "assets/note.wav" id="note"
+      text `${{peak}}`
+"#
+            ),
+        )
+        .unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, "macos").unwrap()
+        else {
+            panic!("expected a standalone app")
+        };
+        let admission = admit_plan(&plan, app, false);
+        if id == "missing" {
+            assert!(admission
+                .unwrap_err()
+                .iter()
+                .any(|r| r.message.contains("playbackLevel needs a sound")));
+            continue;
+        }
+        admission.unwrap();
+        check(&plan, true);
+        let refusals = admit_plan(&plan, app, true).unwrap_err();
+        assert!(
+            refusals.iter().any(|r| r
+                .message
+                .contains("Build a standalone Mac app to read playbackLevel.")),
+            "{refusals:?}"
+        );
+        let config = MacosAppConfig::defaults_for("Note");
+        let shared = super::select::dynamic_dev_selection(&config.minimum_os);
+        assert!(!host_sources(&shared, app, false)
+            .iter()
+            .any(|p| p.ends_with("AudioLevel.swift")));
+        #[cfg(target_os = "macos")]
+        super::tests::typecheck_sources(
+            &config,
+            select_for_plan(&plan, &config, true),
+            Some(super::local::macos(&plan, app).unwrap()),
+        );
+    }
 }

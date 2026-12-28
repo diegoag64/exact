@@ -394,6 +394,39 @@ pub(super) fn engine<M: Measurer>(
 
 pub const ROUTES_LINKED: bool = exact_core_engine::routes(&LINKS);
 
+/// Fixed products share the session's plan validator with preload.
+pub const LAUNCH_TABLES: u128 = launch_tables(&LINKS);
+
+const fn launch_tables(links: &exact_core_plan::Links) -> u128 {
+    if links.product.is_some() {
+        links.admitted_tables_mask()
+    } else {
+        exact_plan::table_id::ALL_MASK
+    }
+}
+
+#[cfg(all(test, not(exact_core_product)))]
+#[test]
+fn launch_tables_follow_the_product() {
+    use exact_core_plan::{Decoder, Links, Product, TEXT_ROOT};
+    use exact_plan::table_id::ALL_MASK;
+
+    let fixed = Links {
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        property_mask: TEXT_ROOT,
+        decoder: Decoder::new(TEXT_ROOT, false),
+        ..LINKS
+    };
+    assert_ne!(fixed.admitted_tables_mask(), ALL_MASK);
+    assert_eq!(launch_tables(&fixed), fixed.admitted_tables_mask());
+    assert_eq!(LAUNCH_TABLES, ALL_MASK);
+}
+
 #[cfg(exact_host_appkit)]
 pub const PAGE_LINKED: bool = match LINKS.data {
     Some(data) => data.reads_page(),
@@ -493,7 +526,7 @@ fn prepare_apple(engine: &mut Interim) {
 
 /// # Safety
 /// The caller exclusively owns this live standalone session for the turn.
-#[cfg(all(any(exact_wall_clock, all(test, unix)), not(exact_apple_canvas)))]
+#[cfg(any(exact_wall_clock, all(test, unix)))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c_void) -> bool {
     let session = &mut *raw.cast::<crate::Session>();
@@ -509,3 +542,40 @@ pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c
 #[cfg(all(test, target_vendor = "apple", not(exact_core_no_std)))]
 #[path = "bundle_version_tests.rs"]
 mod bundle_version_tests;
+
+/// # Safety
+/// The session owner lends the session exclusively, a readable UTF-8 buffer and writable result and failure outputs.
+#[cfg(all(any(exact_app_intents, test), not(exact_apple_canvas)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_tool(
+    raw: *mut crate::Session,
+    action: u32,
+    result: u32,
+    fails: u32,
+    bytes: *const u8,
+    len: usize,
+    answer: *mut f64,
+    failed: *mut bool,
+) -> bool {
+    let session = &mut *raw;
+    let mut call = || {
+        let input = if len == 0 {
+            ""
+        } else {
+            core::str::from_utf8(core::slice::from_raw_parts(bytes, len))
+                .map_err(|_| String::from("App Intent input must be UTF-8"))?
+        };
+        let settle = session.settler();
+        let loaded = session.engine()?;
+        let value =
+            loaded
+                .engine
+                .local_tool(action, result, (fails != u32::MAX).then_some(fails), input);
+        settle(loaded);
+        (*answer, *failed) =
+            value.ok_or_else(|| String::from("App Intent could not read the tool outcome"))?;
+        Ok(())
+    };
+    let result = call();
+    session.record(result)
+}

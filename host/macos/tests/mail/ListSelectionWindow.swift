@@ -38,6 +38,39 @@ extension ExactMacAppDelegate {
     guard window.firstResponder is FlippedDocumentView else {
       fatalError("the focus is on \(String(describing: window.firstResponder))")
     }
+    let menus = host.menuHostStorage as! MacMenuHost
+    func open(_ id: Int) -> NSMenu {
+      precondition(host.triggerContextMenu(for: find("thread-\(id)")!, at: .zero))
+      let deadline = Date().addingTimeInterval(10)
+      while menus.activeContextMenu == nil {
+        if Date() > deadline { fatalError("No menu for thread \(id)") }
+        RunLoop.main.run(mode: .default, before: deadline)
+      }
+      let menu = menus.activeContextMenu!
+      precondition(menu.items.map(\.title) == ["Archive"])
+      return menu
+    }
+    open(5).performActionForItem(at: 0)
+    waitFor("count", "199 loaded")
+    precondition(find("thread-5") == nil && text("checked") == "3 selected")
+    let inside = open(3)
+    click(0, [], 1)
+    inside.performActionForItem(at: 0)
+    waitFor("count", "196 loaded")
+    for i in 0...5 {
+      precondition((find("thread-\(i)") == nil) == [1, 3, 4, 5].contains(i))
+    }
+    click(2, .command, 2)
+    let edit = NSApp.mainMenu!.items.compactMap(\.submenu).first {
+      $0.item(withTitle: "Archive") != nil
+    }!
+    let archive = edit.item(withTitle: "Archive")!
+    precondition(menus.validateMenuItem(archive))
+    edit.delegate?.menuWillOpen?(edit)
+    click(6, [], 1)
+    edit.performActionForItem(at: edit.index(of: archive))
+    waitFor("count", "194 loaded")
+    precondition(find("thread-0") == nil && find("thread-2") == nil && find("thread-6") != nil)
     window.sendEvent(
       NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: [],
@@ -45,9 +78,7 @@ extension ExactMacAppDelegate {
         windowNumber: window.windowNumber, context: nil, characters: "e",
         charactersIgnoringModifiers: "e",
         isARepeat: false, keyCode: 14)!)
-    waitFor("count", "197 loaded")
-    for i in 0...5 {
-      precondition((find("thread-\(i)") == nil) == [1, 3, 4].contains(i))
-    }
+    waitFor("count", "193 loaded")
+    precondition(find("thread-6") == nil)
   }
 }

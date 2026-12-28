@@ -22,7 +22,6 @@ fn apps(dir: &Path, found: &mut Vec<PathBuf>) {
 const ACCEPTED: &[(&str, Runner)] = &[
     ("apple-alerts", Runner::Standard),
     ("apple-appearance", Runner::Standard),
-    ("apple-fields", Runner::Standard),
     ("apple-images", Runner::Standard),
     ("apple-list", Runner::Standard),
     ("apple-navigation", Runner::Standard),

@@ -8,6 +8,7 @@ fn boot() -> Result<Session, String> {
     let plan = contract::compile(
         r#"component App:
   state day = "2026-04-12"
+  state language = "en"
   state earliest = "2026-01-01"
   state log = ""
   state clock = "12:30"
@@ -25,14 +26,17 @@ fn boot() -> Result<Session, String> {
   action moveStart:
     earliest = "2027-01-01"
     opens = ""
+  action french:
+    language = "fr"
   view:
-    column:
+    column lang=language:
       input type="date" value=day min=earliest max="2027-12-31" input=edit change=commit aria-label="Date" testId="date"
       input type="time" value=clock min="09:00" max="17:00" step="900" input=setClock aria-label="Time" testId="time"
       input type="datetime-local" value=at min=opens max="2027-01-09T01:00" change=setAt aria-label="At" testId="at"
       input type="date" value=day disabled=true change=commit aria-label="Disabled" testId="disabled"
       input type="date" value=day readonly=true change=commit aria-label="Readonly" testId="readonly"
       button "Move start" press=moveStart testId="move"
+      button "French" press=french testId="french"
       text log testId="log"
 "#,
     )
@@ -119,6 +123,19 @@ fn date_button_publishes_values_bounds_colours_and_ordered_events() {
         assert_eq!((node.text_color, node.background), (0xfff8fafc, 0xff1e293b));
     }
 
+    if cfg!(exact_android_canvas) {
+        // Android replaces the raw value with its localized caption after each read.
+        let button = scene.nodes.get_mut(&date).unwrap();
+        button.text = "Apr 12, 2026".into();
+        button.picker = None;
+        let french = scene.by_test_id("french").unwrap();
+        assert!(session.press(scene.revision, french, scene.nodes[&french].generation, 1));
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        let button = &scene.nodes[&date];
+        assert_eq!(button.language, "fr");
+        assert_eq!(button.text, "2026-04-12");
+        assert_eq!(button.picker, Some((2, 20454, 21183)));
+    }
     let moved = scene.by_test_id("move").unwrap();
     assert!(session.press(scene.revision, moved, scene.nodes[&moved].generation, 1));
     scene.apply(&session.take_and_acknowledge_delta().unwrap());

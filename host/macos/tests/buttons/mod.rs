@@ -322,7 +322,7 @@ fn caption_window(output: &str, routes: &str, root: &str) {
   view:
     {root}
           button press=toggle testId="badge" aria-label=(open ? "Close" : "Badges") width=64 height=46:
-            image (open ? "symbol:close" : "symbol:sf/hexagon.fill") font-size=19 font-weight=500
+            image (open ? "symbol:close" : "symbol:sf/hexagon.fill") font-size=19 font-weight=500 -exact-tint-color="light-dark(#102030, #d0e0f0)" -exact-symbol-effect="replace"
           button press=toggle testId="trail" width=180 height=48:
             image (open ? "symbol:sf/exact.unavailable" : "symbol:sf/map.fill") font-size=22 font-weight=700 -exact-tint-color="light-dark(#ff0055, #00ff55)"
             text "Trail" font-size=14 font-weight=400
@@ -345,7 +345,12 @@ fn caption_window(output: &str, routes: &str, root: &str) {
               image "symbol:sf/map.fill" font-size=18
               text "Trail" font-size=14
           row:
-            image "symbol:select-fill" testId="standalone" width=40 height=40 -exact-symbol-rendering="palette" -exact-symbol-palette="white light-dark(red, blue)"
+            image (open ? "symbol:pause-fill" : "symbol:play-fill") testId="player" alt="" width=40 height=40 -exact-symbol-rendering="palette" -exact-symbol-palette="light-dark(red, blue)" -exact-symbol-effect="replace"
+            image (open ? "symbol:pause-fill" : "symbol:play-fill") testId="edged" alt="" width=40 height=40 -exact-safe-area-extend="top" -exact-symbol-effect="replace"
+            button press=toggle testId="titled" aria-label=(open ? "Pause" : "Play"):
+              image (open ? "symbol:pause-fill" : "symbol:play-fill") font-size=18 -exact-symbol-effect="replace"
+              text (open ? "Pause" : "") font-size=14
+            image "symbol:select-fill" alt="Picture" testId="standalone" width=40 height=40 -exact-symbol-rendering="palette" -exact-symbol-palette="white light-dark(red, blue)"
             button press=toggle testId="unavailable":
               image (open ? "symbol:sf/exact.unavailable" : "symbol:sf/map.fill") font-size=18
               text "Trail" font-size=14
@@ -363,9 +368,16 @@ fn caption_window(output: &str, routes: &str, root: &str) {
             button press=toggle testId="largeMissing":
               image "symbol:sf/exact.unavailable" font-size=14
               text "Export High-Resolution Archive" font-size=22 font-weight=800
-          row:
+          row align-items="center":
             button press=toggle testId="largeBadge" aria-label="Mark complete":
               image "symbol:sf/checkmark.circle.fill" font-size=(open ? 14 : 44)
+            button testId="aligned" -exact-control-size="mini" press=toggle:
+              text "Aligned title" text-align="center" white-space="nowrap"
+            button testId="largest" buttonStyle="bordered-prominent" -exact-control-size="extra-large" press=toggle:
+              text "Continue" text-align="center" white-space="nowrap"
+            button testId="next" buttonStyle="bordered-prominent" -exact-control-size="extra-large" press=toggle:
+              image "symbol:sf/arrow.right"
+              text "Continue"
           ReviewPrompt()
 {prompt}
 "#),
@@ -612,11 +624,30 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
         view.push_str(&node(6, "box", role, " height=4"));
     }
     view.push_str(&node(6, "column", "tree", ":"));
-    view.push_str(&node(8, "box", "treeitem", " height=4"));
-    view.push_str(&node(6, "column", "table", ":"));
-    view.push_str(&node(8, "row", "row", ":"));
+    view.push_str(&node(
+        8,
+        "column",
+        "treeitem",
+        " aria-expanded=(!shifted) aria-posinset=3:",
+    ));
+    view.push_str("          box role=\"treeitem\" aria-label=\"Child\" testId=\"child\" aria-expanded=false height=4 background-color=\"red\"\n");
+    view.push_str(r##"        box role="treeitem" aria-label="Leaf" testId="leaf" height=4 background-color="#eee"
+      box role="grid" testId="unknown" aria-rowcount=-1 height=4 background-color="#eee"
+      box role="grid" testId="empty" aria-rowcount=0 height=4 background-color="#eee"
+"##);
+    view.push_str(&node(
+        6,
+        "column",
+        "table",
+        " aria-rowcount=200 aria-colcount=4:",
+    ));
+    view.push_str(&node(8, "row", "row", " aria-rowindex=3:"));
     view.push_str(&node(10, "box", "columnheader", " height=4"));
     view.push_str(&node(10, "box", "cell", " height=4"));
+    view.push_str(r#"      column role="grid" testId="grid" aria-rowcount=(shifted ? 100 : 200) aria-colcount=1:
+        row role="row" testId="gridrow" aria-rowindex=(shifted ? 8 : 3):
+          text "Cell" role="gridcell"
+"#);
     fs::write(app.path().join("app.contract"), view).unwrap();
     exercise_window(
         app.path(),
@@ -639,11 +670,21 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
       precondition(toggle.accessibilityPerformPress())
       window.layoutIfNeeded()
       precondition(host.views[id] === toggle && host.snapshot!.name(id) == caption)
+      precondition(element("treeitem").isAccessibilityDisclosed() == (caption == "More"))
+      precondition(element("grid").isAccessibilityElement())
+      precondition(element("gridrow").isAccessibilityElement())
+      precondition(element("grid").accessibilityRowCount() == (caption == "Less" ? 100 : 200))
+      precondition(element("gridrow").accessibilityIndex() == (caption == "Less" ? 7 : 2))
       precondition(toggle.frame == local && document.bounds.minY == -dy)
       precondition(toggle.convert(toggle.bounds, to: list).minY == start + dy)
       guard toggle.accessibilityLabel() == caption else {
         fatalError("expected " + caption + ", announced " + (toggle.accessibilityLabel() ?? "nil"))
       }
+    }
+    func element(_ name: String) -> NSView {
+      guard let id = host.testIds.first(where: { $0.value == name })?.key, let view = host.views[id]
+      else { fatalError("no view for \(name) \(host.sessionError())") }
+      return view
     }
     var reads = 0
     func named() -> Bool {
@@ -665,15 +706,40 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
       ("tree", .outline, nil), ("treeitem", .row, "AXOutlineRow"), ("table", .table, nil),
       ("row", .row, nil), ("columnheader", .cell, nil), ("cell", .cell, nil),
     ]
+    let disclosed = #selector(NSView.isAccessibilityDisclosed)
+    let index = #selector(NSView.accessibilityIndex)
+    let rows = #selector(NSView.accessibilityRowCount)
+    precondition(element("child").isAccessibilitySelectorAllowed(disclosed))
+    precondition(!element("child").isAccessibilitySelectorAllowed(index), "missing index")
+    precondition(!element("leaf").isAccessibilitySelectorAllowed(disclosed), "leaf")
+    precondition(!element("unknown").isAccessibilitySelectorAllowed(rows), "unknown rows")
+    precondition(!element("unknown").isAccessibilitySelectorAllowed(#selector(NSView.accessibilityColumnCount)))
+    precondition(element("empty").isAccessibilitySelectorAllowed(rows))
+    precondition(element("empty").accessibilityRowCount() == 0)
+    precondition(element("child").accessibilityDisclosureLevel() == 1, "nested tree item")
+    precondition(element("treeitem").accessibilityDisclosureLevel() == 0)
+    precondition(element("treeitem").accessibilityIndex() == 2)
+    precondition(element("treeitem").isAccessibilityDisclosed())
+    precondition(!element("child").isAccessibilityDisclosed())
+    precondition(element("table").accessibilityRowCount() == 200)
+    precondition(element("table").accessibilityColumnCount() == 4)
+    precondition(element("row").accessibilityIndex() == 2)
     for (name, role, subrole) in expected {
-      guard let id = host.testIds.first(where: { $0.value == name })?.key, let view = host.views[id]
-      else { fatalError("no view for \(name) \(host.sessionError())") }
+      let view = element(name)
       guard view.accessibilityRole() == role, view.accessibilitySubrole()?.rawValue == subrole,
         view.isAccessibilityElement(), view.accessibilityLabel() == name
       else {
         fatalError("\(name): \(String(describing: view.accessibilityRole())) \(String(describing: view.accessibilitySubrole()))")
       }
     }
+    let recycled = element("treeitem") as! SceneBoxView
+    recycled.resetForRecycle(newId: id)
+    precondition(!recycled.isAccessibilitySelectorAllowed(index), "recycled index")
+    precondition(!recycled.isAccessibilitySelectorAllowed(disclosed), "recycled disclosure")
+    precondition(!recycled.isAccessibilitySelectorAllowed(#selector(NSView.accessibilityDisclosureLevel)))
+    let table = element("table")
+    applyMacAccessSet(table, host.snapshot!, id)
+    precondition(!table.isAccessibilitySelectorAllowed(rows), "changed role")
   }
 }
 "#,
@@ -707,25 +773,23 @@ fn retired_scene_leaves_reuse_only_clean_views() {
 #[test]
 #[ignore = "sends clicks through a full-size AppKit window"]
 fn painted_controls_in_the_title_bar_receive_clicks() {
+    activation_window(true);
+}
+
+#[test]
+#[ignore = "sends activation clicks through AppKit without pointer input"]
+fn activation_without_pointer_input() {
+    activation_window(false);
+}
+
+fn activation_window(pointer: bool) {
     let app = tempfile::tempdir().unwrap();
     fs::write(
         app.path().join("app.json"),
         r#"{"app":{"name":"Title","id":"org.example.title"},"host":{"macos":{"workerEngine":false}}}"#,
     )
     .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        r#"routes nav:
-  home "/"
-component App:
-  state log = "-"
-  action record(key: string):
-    log = log + key
-  view:
-    main navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
-      for e in stack(nav) key=e.id:
-        column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
-          row height=28 padding-left=120:
+    let title = r#"          row height=28 padding-left=120:
             box display="flex" role="button" testId="box" press=record("B") width=100 height=24 background-color="-exact-fill" align-items="center" justify-content="center":
               text "Box" testId="caption"
               column width=12 height=12 cursor="pointer" testId="swatch"
@@ -738,14 +802,53 @@ component App:
             box display="flex" role="button" press=record("V") aria-label="Preview" width=60 height=24:
               scroll testId="preview" width=60 height=24:
                 text "Words"
+"#;
+    fs::write(
+        app.path().join("app.contract"),
+        r#"routes nav:
+  home "/"
+component App:
+  state log = "-"
+  state count = 0
+  action grade:
+    count = count + 1
+  action record(key: string):
+    log = log + key
+  view:
+    main navigationKey=`${top(nav).id}` viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
+$title          text `Grades: ${count}` testId="grades"
+          button "Good" press=grade testId="good" -exact-accepts-first-click=false $listener
+          button "Play" press=record("L") testId="play"
           button "Below" press=record("L") testId="below" margin-top=50
           text(log, testId="log")
-"#,
+"#
+        .replace(
+            "$title",
+            if pointer {
+                title
+            } else {
+                "          box height=28\n"
+            },
+        )
+        .replace(
+            "$listener",
+            if pointer {
+                r#"pointerdown=record("")"#
+            } else {
+                ""
+            },
+        ),
     )
     .unwrap();
     exercise_window(
         app.path(),
-        &workspace_root().join("target/macos-title"),
+        &workspace_root().join(if pointer {
+            "target/macos-title"
+        } else {
+            "target/macos-activation"
+        }),
         "Title",
         include_str!("TitleWindow.swift"),
         true,
@@ -908,12 +1011,12 @@ fn a_row_reads_its_title_before_the_label_drawn_above_it() {
         r#"{"app":{"name":"TitleFirst","id":"org.example.title-first"},"host":{"macos":{"workerEngine":false}}}"#,
     )
     .unwrap();
-    // An unnamed sheet exposes no group, so its window sorts these texts.
+    // A sheet whose name is empty exposes no group, so its window sorts these texts.
     let rest = r#"      column aria-hidden=true height=0 overflow="hidden":
         for i in range(3000) key=i:
           text "Row"
       button "Details" commandfor="details" command="show-modal"
-      dialog id="details":
+      dialog id="details" aria-label=("".trim()):
         column width=300 height=200:
           text "Tide tables for June"
           text "Harbour News, page 4" order=-1

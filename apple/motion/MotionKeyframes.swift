@@ -398,42 +398,44 @@ extension MotionHost: AppleKeyframeTracks {
   }
 
   func sampleSpec(
-    _ spec: MotionAnimSpec, atProgress p: Double, basis: KeyframeBasis
+    _ spec: MotionAnimSpec, atProgress p: Double, before: Bool = false, basis: KeyframeBasis
   ) -> MotionPose {
     var pose = MotionPose()
     let mask = Self.channelMask(of: spec)
     guard mask != 0 else { return pose }
     if mask & MotionWire.propOpacity != 0,
       let op = sampleTrack(
-        spec: spec, progress: p, resting: Float(basis.alpha), extract: { $0.opacity },
+        spec: spec, progress: p, before: before, resting: Float(basis.alpha),
+        extract: { $0.opacity },
         lerp: { a, b, t in Float(Double(a) + (Double(b) - Double(a)) * t) })
     {
       pose.opacity = min(max(op, 0), 1)
     }
     if mask & MotionWire.propTranslate != 0,
       let pt = sampleTrack(
-        spec: spec, progress: p, resting: basis.transform.offset,
+        spec: spec, progress: p, before: before, resting: basis.transform.offset,
         extract: { $0.translation(in: basis.size) }, lerp: mix)
     {
       pose.translate = (pt, basis.transform.depth)
     }
     if mask & MotionWire.propScale != 0,
       let sc = sampleTrack(
-        spec: spec, progress: p, resting: basis.transform.scale,
+        spec: spec, progress: p, before: before, resting: basis.transform.scale,
         extract: \.factors, lerp: mix)
     {
       pose.scale = sc
     }
     if mask & MotionWire.propRotate != 0,
       let deg = sampleTrack(
-        spec: spec, progress: p, resting: basis.transform.zDegrees,
+        spec: spec, progress: p, before: before, resting: basis.transform.zDegrees,
         extract: { $0.rotate.map(CGFloat.init) }, lerp: { a, b, t in a + (b - a) * CGFloat(t) })
     {
       pose.rotateDeg = deg
     }
     if mask & MotionWire.propBackground != 0,
       let bg = sampleTrack(
-        spec: spec, progress: p, resting: basis.background ?? (0, 0), extract: { $0.background },
+        spec: spec, progress: p, before: before, resting: basis.background ?? (0, 0),
+        extract: { $0.background },
         lerp: { a, b, t in (Self.lerpPackedRGBA(a.0, b.0, t), Self.lerpPackedRGBA(a.1, b.1, t)) })
     {
       pose.background = bg
@@ -465,7 +467,7 @@ extension MotionHost: AppleKeyframeTracks {
     }
     if spec.fillsAfter {
       let afterPose = sampleSpec(
-        spec, atProgress: Self.finalDirectedProgress(spec), basis: basis)
+        spec, atProgress: Self.finalDirectedProgress(spec), before: spec.finalBefore, basis: basis)
       guard !afterPose.isEmpty else { return nil }
       return MotionExitDelayDelegate(
         ghost: ghost, specIndex: idx,
@@ -477,7 +479,8 @@ extension MotionHost: AppleKeyframeTracks {
         overriddenPaths: Self.animatedKeyPaths(of: spec))
     }
     if spec.fillMode == 2 {
-      let beforePose = sampleSpec(spec, atProgress: spec.initialProgress, basis: basis)
+      let beforePose = sampleSpec(
+        spec, atProgress: spec.initialProgress, before: spec.initialProgress == 0, basis: basis)
       guard !beforePose.isEmpty else { return nil }
       return MotionExitDelayDelegate(
         ghost: ghost, specIndex: idx,
@@ -510,7 +513,8 @@ extension MotionHost: AppleKeyframeTracks {
         // Delay holds use transparent black for a missing background stop.
         var hold = basis
         hold.background = nil
-        let beforePose = sampleSpec(spec, atProgress: spec.initialProgress, basis: hold)
+        let beforePose = sampleSpec(
+          spec, atProgress: spec.initialProgress, before: spec.initialProgress == 0, basis: hold)
         let keepHold = (spec.fillMode == 3)
         func addHold(_ keyPath: String, value: Any, to targets: [CALayer] = layers) {
           let holdKey = "exact.keyframe.\(idx).\(keyPath)"

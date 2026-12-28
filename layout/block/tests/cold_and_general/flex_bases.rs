@@ -417,3 +417,30 @@ fn an_item_exactly_at_its_maximum_takes_part_in_a_few_units() {
         );
     }
 }
+
+/// An item is taller than its basis of zero, so it does not shrink and its factor does not count:
+/// the first item gives up a quarter of the 86px that overflow, and not all it can. The numbers are
+/// Chromium's.
+#[test]
+fn the_factor_of_an_item_over_its_basis_of_zero_does_not_count() {
+    for (shrink, content, height) in [(1., 16., 78.5), (0.25, 16., 78.5), (0.25, 0., 65.)] {
+        let mut column = style(Display::Flex);
+        column.flex_direction = FlexDirection::Column;
+        column.max_size[1] = px(30.);
+        let mut first = style(Display::Block);
+        (first.flex_basis, first.min_size[1]) = (px(100.), px(50.));
+        first.flex_shrink = 0.25;
+        let mut second = style(Display::Block);
+        (second.flex_basis, second.flex_shrink) = (px(0.), shrink);
+        let second = node(second, vec![box_of(20., content)]);
+        assert_boxes(
+            node(column, vec![node(first, vec![]), second]),
+            &[
+                [0., 0., 320., 30.],
+                [0., 0., 320., height],
+                [0., height, 320., content],
+                [0., 0., 20., content],
+            ],
+        );
+    }
+}

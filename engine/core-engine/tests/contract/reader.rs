@@ -378,3 +378,164 @@ fn reader_link_reports_the_destination_without_navigating_the_app() {
     assert_eq!(engine.run(), Verdict::Dropped);
     assert!(engine.take_host_commands().is_empty());
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn a_document_reports_its_lost_process_while_the_app_shows_it() {
+    use exact_engine_api::ShownInputs;
+    let plan = contract::compile(
+        r#"component App
+  state last = ""
+  state chapter = "data:text/html,One"
+  action next
+    chapter = "data:text/html,Two"
+  action lost(e: FrameNavigation)
+    last = `${last}${e.url}|${e.destination}|${e.error}|${e.message}|${e.recovering}`
+  view
+    column
+      iframe src=chapter sandbox="" navigateerror=lost height=300
+      iframe "data:text/html,Other" sandbox="" height=300
+      text last
+      button "Next" press=next
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let [page, other, label, button] = row.children[..] else {
+        panic!("{:?}", row.children)
+    };
+    let ends = |engine: &mut exact_core_engine::CoreEngine, node| {
+        let (target, _, _) = engine.webview_grant(node).unwrap();
+        let event = Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::Navigate,
+            request: 0,
+            value: "crashed".into(),
+        };
+        let identity = engine.shown_identity();
+        let queued = engine.post_shown(identity, target.revision, target.generation, event);
+        assert_eq!(queued, Verdict::Queued);
+        engine.run()
+    };
+    assert_eq!(ends(&mut engine, other), Verdict::Dropped);
+    assert_eq!(ends(&mut engine, page), Verdict::Accepted);
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let last = "about:blank||crashed|the document's process ended|false";
+    assert_eq!(scene.row::<Text>(label).unwrap().1, last);
+    // The app has the next chapter before the frame shows it.
+    assert_eq!(engine.post(Event::Press { node: button }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(ends(&mut engine, page), Verdict::Dropped);
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn a_bar_over_a_document_changes_only_its_covered_edges() {
+    use exact_scene::ScrollPolicy;
+    let plan = contract::compile(
+        r#"component App
+  state bar = 80
+  action collapse
+    bar = bar == 80 ? 34 : 0
+  view
+    column
+      iframe "data:text/html,Hello" sandbox="" scroll-padding-bottom=bar scroll-padding-top="10%" height=300
+      iframe "data:text/html,Hello" sandbox="" scroll-padding-bottom=bar height=300
+      iframe "data:text/html,Hello" sandbox="" height=300
+      button "Collapse" press=collapse
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let [first, second, plain, button] = row.children[..] else {
+        panic!("{:?}", row.children)
+    };
+    let edges = |scene: &Snapshot, node| {
+        let (row, _) = scene.row::<ScrollPolicy>(node)?;
+        let edges = [
+            row.content_top,
+            row.content_right,
+            row.content_bottom,
+            row.content_left,
+        ];
+        Some((row.mode, edges))
+    };
+    let generation = scene.item(first).unwrap().node.generation;
+    for (bar, next) in [(80., Some(())), (34., Some(())), (0., None)] {
+        assert_eq!(edges(&scene, first), Some((0, [30., 0., bar, 0.])));
+        let only = (bar != 0.).then_some((0, [0., 0., bar, 0.]));
+        assert_eq!(edges(&scene, second), only);
+        assert_eq!(edges(&scene, plain), None);
+        assert_eq!(scene.item(first).unwrap().node.generation, generation);
+        if next.is_some() {
+            assert_eq!(engine.post(Event::Press { node: button }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            let shown = received(&mut engine, &mut scene);
+            assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+        }
+    }
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn a_sheet_blocks_reader_links_but_not_process_loss() {
+    use exact_engine_api::ShownInputs;
+    use exact_scene::NativeEvent;
+    let plan = contract::compile(
+        r#"routes nav
+  home "/"
+    settings "/settings" modal
+component App
+  state last = ""
+  action report(e: FrameNavigation)
+    last = e.error
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}`
+          if e.name == "home"
+            iframe "data:text/html,One" sandbox="" navigateerror=report navigate=report testId="page"
+            iframe "data:text/html,Two" sandbox="" navigateerror=report inert=true testId="inert"
+          else
+            text last testId="label"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/settings").unwrap();
+    present(&mut engine, &mut scene);
+    let [page, inert, label] = ["page", "inert", "label"].map(|id| find(&mut engine, id).unwrap());
+    assert!(scene.inert(page) && !scene.authored_inert(page));
+    assert!(scene.authored_inert(inert));
+    for (node, request, value, expected) in [
+        (page, 1, "https://example.org/", Verdict::Dropped),
+        (inert, 0, "crashed", Verdict::Dropped),
+        (page, 0, "crashed", Verdict::Accepted),
+    ] {
+        let (target, _, _) = engine.webview_grant(node).unwrap();
+        let event = Event::Native {
+            target,
+            kind: NativeEvent::Navigate,
+            request,
+            value: value.into(),
+        };
+        let identity = engine.shown_identity();
+        let queued = engine.post_shown(identity, target.revision, target.generation, event);
+        assert_eq!(queued, Verdict::Queued);
+        assert_eq!(engine.run(), expected, "{node} {value}");
+    }
+    let _ = received(&mut engine, &mut scene);
+    assert_eq!(scene.row::<Text>(label).unwrap().1, "crashed");
+}

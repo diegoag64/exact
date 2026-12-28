@@ -171,6 +171,15 @@ impl Step {
     }
 }
 
+/// `file "<path>" [bytes START END]`: the bytes of a fixture that a request sends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentFile {
+    /// The path under the test file's directory.
+    pub path: String,
+    /// The first byte, and the one after the last. `None` is the whole file.
+    pub range: Option<(u64, u64)>,
+}
+
 /// The measures of a layout box. The last one needs a text baseline.
 pub const LAYOUT_MEASURES: [&str; 11] = [
     "width", "height", "x", "y", "left", "right", "top", "bottom", "centerX", "centerY", "baseline",
@@ -577,15 +586,17 @@ pub enum Step {
         /// Where.
         span: Span,
     },
-    /// `pick "id" "path"…` / `pick "id" cancel`: answer the device request
+    /// `pick "id" "path"…` / `pick "id" cancel` / `pick "id" error`: answer the device request
     /// held at the node whose `id` (or `testId`) a picker named, or the one
     /// hold with that capability (`open-directory`, `pick`, `export`, …),
     /// whatever its ticket. Paths are the test file's.
     Pick {
         /// The node the answer arrives at, or a capability.
         target: String,
-        /// The files or folders chosen; empty for `cancel`.
+        /// The files or folders chosen; empty for `cancel` and `error`.
         paths: Vec<String>,
+        /// `error`: the chosen files could not be copied.
+        failed: bool,
         /// Where.
         span: Span,
     },
@@ -915,7 +926,7 @@ pub enum Step {
         /// Where.
         span: Span,
     },
-    /// The final tap released exactly this HTTP request (and optional JSON body).
+    /// The final tap released exactly this HTTP request (and optional JSON or file body).
     ExpectRequest {
         /// HTTP method.
         method: String,
@@ -923,6 +934,8 @@ pub enum Step {
         url: String,
         /// Expected JSON value, or `None` for a bodiless request (such as `GET`).
         body: Option<String>,
+        /// The file whose bytes the body is, instead of `body`.
+        file: Option<SentFile>,
         /// Where.
         span: Span,
     },

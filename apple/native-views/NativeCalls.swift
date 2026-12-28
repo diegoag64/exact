@@ -111,6 +111,9 @@ extension SessionView {
         case ModuleCallError.busy: result = Data("busy".utf8)
         case ModuleCallError.invalidArgument: result = Data("invalidArgument".utf8)
         case ModuleCallError.permissionDenied: result = Data("PermissionDenied".utf8)
+        case ModuleCallError.cancelled: result = Data("Cancelled".utf8)
+        case ModuleCallError.custom(let code, _) where !code.utf8.contains(0):
+          result = Data(code.utf8)
         default: result = Data()
         }
       }

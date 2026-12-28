@@ -15,6 +15,7 @@ from xml.parsers import expat
 
 APP = "application-identifier"
 TEAM = "com.apple.developer.team-identifier"
+PRIVATE_CLOUD = "com.apple.developer.private-cloud-compute"
 HEALTH = "com.apple.developer.healthkit"
 HEALTH_BACKGROUND = HEALTH + ".background-delivery"
 SERVICES = "com.apple.developer.icloud-services"
@@ -166,6 +167,10 @@ def grants(profile, required, device, now):
         elif key in MEMORY:
             require(value is grant is True, field,
                     f"Enable {MEMORY[key]} for the App ID and regenerate the development profile.")
+        elif key == PRIVATE_CLOUD:
+            require(value is grant is True, field,
+                    "Request Private Cloud Compute from Apple for the App ID and regenerate "
+                    "the development profile with the entitlement enabled.")
         elif key == MAIL_CLIENT:
             require(value is grant is True, field,
                     "Apple grants this entitlement on request. Ask Apple for the default mail app "

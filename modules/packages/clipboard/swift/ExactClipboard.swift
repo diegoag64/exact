@@ -175,18 +175,7 @@ public final class ExactClipboardSession: ExactClipboardCoreSlice {
     whileMounted: @escaping @MainActor @Sendable () -> Bool
   ) async throws {
     try admit("writePng", context, needsActivation: false)
-    if args.png.count > Self.maxClipboardBytes {
-      throw Self.tooLarge("clipboard PNG")
-    }
-    let clean: Data
-    switch exactClipboardSanitize(args.png, with: exact_clipboard_sanitize_png) {
-    case .success(let bytes):
-      clean = Data(bytes)
-    case .failure(let refusal) where refusal.code == "PAYLOAD_TOO_LARGE":
-      throw Self.tooLarge("clipboard PNG")
-    case .failure(let refusal):
-      throw ModuleCallError.custom(code: "INVALID_PNG", message: refusal.code)
-    }
+    let clean = try exactClipboardPNG(args.png)
     #if os(tvOS)
       throw Self.noPasteboard
     #else

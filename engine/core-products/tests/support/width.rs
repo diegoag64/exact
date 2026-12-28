@@ -337,8 +337,8 @@ fn a_compact_mac_list_keeps_its_top_space_when_a_class_restores_it() {
         above.map(|node| scene.item(node).unwrap().node.y).sum()
     };
     let steps = trace(product, &["toggle", "toggle"], &["written", "chosen"], top);
-    // Each card is 12 below its list's padding: 23 as written and as restored, or the class's 50.
-    assert_eq!(steps, [[79., 222.], [79., 249.], [79., 222.]]);
+    // Each card starts 35 points into its list. Only Padded adds 50 points above it.
+    assert_eq!(steps, [[79., 199.], [79., 249.], [79., 199.]]);
 }
 
 /// A generic product reads a chosen theme length in the column that it is emitted for. The hosts

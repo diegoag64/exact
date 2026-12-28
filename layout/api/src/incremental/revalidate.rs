@@ -6,6 +6,18 @@ use super::*;
 use crate::no_std_prelude::*;
 
 impl LayoutJob {
+    async fn depth_of(&self, mut node: NodeKey, slices: &LayoutCheckpoints) -> usize {
+        let mut depth = 0usize;
+        while let Some(p) = self.tree.parent(node) {
+            depth += 1;
+            node = p;
+            if depth % LEVELS == 0 {
+                slices.charge().await;
+            }
+        }
+        depth
+    }
+
     /// Incrementally revalidate all dirty nodes against `roots`.
     /// Stops at the lowest relayout boundary whose parent-observable outputs did not change,
     /// and only walks the changed subtrees to build diff receipts.
@@ -44,6 +56,18 @@ impl LayoutJob {
             };
             heap.push((depth, above));
         }
+    }
+
+    /// Whether `node` holds more boxes than are cheap to lay out at several widths.
+    fn is_large(&self, node: NodeKey) -> bool {
+        const FEW: usize = 64;
+        let mut inside = self.tree.children(node).to_vec();
+        let mut at = 0;
+        while at < inside.len() && inside.len() <= FEW {
+            inside.extend_from_slice(self.tree.children(inside[at]));
+            at += 1;
+        }
+        inside.len() > FEW
     }
 
     /// Whether `node`, or a box around it, no longer stands at its content height, where the parent
@@ -212,6 +236,8 @@ impl LayoutJob {
                         && self.state.accepted_roots.contains_key(&node)
                         && !self.state.deferred.roots.contains(&node);
                 } else if self.state.txn.scratch_queued.insert(node) {
+                    #[cfg(debug_assertions)]
+                    self.state.edited.push(node);
                     let depth = self.depth_of(node, slices).await;
                     heap.push((depth, node));
                 }
@@ -258,6 +284,8 @@ impl LayoutJob {
                 // Every push marks the node for the whole flush, even after it
                 // leaves the heap. Rollback or retirement clears abandoned marks.
                 if self.state.txn.scratch_queued.insert(node) {
+                    #[cfg(debug_assertions)]
+                    self.state.edited.push(node);
                     let depth = self.depth_of(node, slices).await;
                     heap.push((depth, node));
                 }
@@ -368,7 +396,10 @@ impl LayoutJob {
                             && obs.accepted().is_some_and(|id| {
                                 self.state.arena.with(id, |f| f.children.is_empty())
                             })
-                        || self.was_kept_at_its_height(node);
+                        || self.was_kept_at_its_height(node)
+                        // The box may have to be laid out at each width that resizes have left on
+                        // record. The parent asks anew, and only at the width it has now.
+                        || obs.asked_at_several_widths(&self.state.arena) && self.is_large(node);
                     debug_assert!(
                         walked.is_none() || self.asked_by_accepted_layout(node, obs, true)
                     );

@@ -82,7 +82,7 @@ impl SolverFrame for Probes {
                     env: EnvRevision(env),
                     ignore_preferred_inline_size: ignore,
                     ignore_inline_bounds: ignore,
-                    ..Default::default()
+                    ..IntrinsicInput::new(HeightKnown::First)
                 }),
             });
         }
@@ -154,7 +154,7 @@ fn intrinsic_admission_visits_children_once_across_yields() {
         let frame = || {
             exact_layout_columns::columns_factory(
                 root,
-                &QuestionKind::Intrinsic(Default::default()),
+                &QuestionKind::Intrinsic(IntrinsicInput::new(HeightKnown::First)),
             )
             .unwrap()
         };

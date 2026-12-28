@@ -5,6 +5,11 @@
       "weak-class2",
       "strong-class3"
     ],
+    "BiometryType": [
+      "face",
+      "fingerprint",
+      "iris"
+    ],
     "LocalAuthMethod": [
       "biometry",
       "passcode"
@@ -75,6 +80,14 @@
         "wire": {
           "kind": "named",
           "name": "BiometricStrength"
+        }
+      },
+      "biometryType": {
+        "optional": true,
+        "type": "option<enum<face|fingerprint|iris>>",
+        "wire": {
+          "kind": "named",
+          "name": "BiometryType"
         }
       }
     },

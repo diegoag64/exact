@@ -128,7 +128,7 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
             &paint_probe,
             &alpha_shadow_path,
         ],
-        &["BOX_PAINT"],
+        &["BOX_PAINT", "FIELD"],
         &paint_bin,
     );
 
@@ -225,6 +225,7 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
 
     // Compile W1 negative-control seeds for all four probes before booting the simulator.
     let mut seeds: Vec<(&str, PathBuf, &str)> = Vec::new();
+    let style_src = fs::read_to_string(&style_path).unwrap();
     let shadow_src = fs::read_to_string(&shadow_path).unwrap();
     let uikit_grad_src = fs::read_to_string(&uikit_grad_path).unwrap();
     let nav_src = fs::read_to_string(&nav_path).unwrap();
@@ -250,6 +251,14 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
             "if l.bounds.size != f.size || l.position != c",
             "if true",
             "unchanged transformed layer attached spurious animation",
+        ),
+        (
+            "keeps_removed_effect",
+            0,
+            &style_src,
+            "UIView.inheritedAnimationDuration > 0",
+            "UIView.inheritedAnimationDuration < 0",
+            "a removed edge effect kept its animation",
         ),
         (
             "snap_outer_shadow_path",
@@ -309,7 +318,7 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
         ];
         files[target_idx] = mutant_src.as_path();
         let out = tmp.path().join(name);
-        compile_swift(&sdk, &triple, &files, &["BOX_PAINT"], &out);
+        compile_swift(&sdk, &triple, &files, &["BOX_PAINT", "FIELD"], &out);
         seeds.push((name, out, expected));
     }
 
@@ -474,6 +483,31 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
         );
         seeds.push((name, out, "apply layoutEntries missed layout join"));
     }
+
+    let mount_src = fs::read_to_string(&mount_path).unwrap();
+    let hidden = "if target.window == nil { joinsLayout = false }";
+    assert_eq!(mount_src.matches(hidden).count(), 1);
+    let mutant_src = tmp.path().join("animates_hidden_page.swift");
+    fs::write(&mutant_src, mount_src.replacen(hidden, "", 1)).unwrap();
+    let out = tmp.path().join("animates_hidden_page");
+    compile_swift(
+        &sdk,
+        &triple,
+        &[
+            &apply_path,
+            &mutant_src,
+            &no_test_ids,
+            &join_path,
+            &apply_nav_probe,
+        ],
+        &["NAVIGATION"],
+        &out,
+    );
+    seeds.push((
+        "animates_hidden_page",
+        out,
+        "a box outside the window animated: true",
+    ));
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no iOS Simulator runtime available; verified compilation only");

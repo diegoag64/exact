@@ -120,6 +120,99 @@ test "in and out of the canvas":
   tap "b"
 "#;
 
+/// Statements and children supply the parameters: a value that a `let` or a `match` names, a value
+/// that a caller binds, and a payload that a child adds. Each call has its own action.
+const PASSED: &str = r#"component App:
+  state log = ""
+  action pick(id, n):
+    log = `${log}p${id}${n} `
+  action drop(from: string, id, n):
+    log = `${log}d${from}${id}${n} `
+  action name(id, value):
+    log = `${log}n${id}${value} `
+  action done:
+    log = `${log}c `
+  view:
+    column:
+      text log testId="log"
+      Row(id="a", best=some(4), pick=pick, rename=name, done=done)
+      Row(id="b", best=none, pick=drop("x"), rename=name, done=done)
+      for id in ["c", "d"] key=id:
+        Row(id=id, best=some(5), pick=drop(id), rename=name, done=done)
+component Row(id: string, best: number?, pick: action, rename: action, done: action):
+  state taps = 0
+  action go:
+    let next = taps + 1
+    taps = next
+    match best:
+      some(n):
+        if next > 1:
+          pick(id, next * n)
+      none:
+        done()
+  view:
+    row:
+      button press=go testId=id appearance="none" aria-label=`Go ${id}`:
+        text `${id}${taps}`
+      Foot(id=id, pick=pick(id), rename=rename, done=done)
+component Foot(id: string, pick: action, rename: action, done: action):
+  view:
+    row:
+      button "7" press=pick(7) testId=`${id}-7` appearance="none"
+      Field(id=id, rename=rename(id))
+      button "x" press=done testId=`${id}-x` appearance="none"
+component Field(id: string, rename: action):
+  view:
+    row:
+      input aria-label=id input=rename testId=`${id}-field`
+test "each call runs its own action":
+  tap "a"
+  tap "a"
+  tap "b"
+  tap "c-7"
+  tap "d-7"
+  type "b-field" "q"
+  type "c-field" "r"
+  tap "c-x"
+  tap "d"
+  tap "d"
+"#;
+
+/// The child binds what a prop of its caller takes. `Bare` stays inline while one caller has an
+/// action that takes the event as well.
+const TYPED: &str = r#"component App:
+  state log = ""
+  action pick(id: string):
+    log = `${log}${id}`
+  action far(id: string, event: MouseEvent):
+    log = `${log}${id}${event.metaKey ? 1 : 0}`
+  view:
+    column:
+      text log
+      Outer(id="a", pick=pick)
+      Outer(id="b", pick=pick)
+      Bare(id="c", pick=pick)
+      Bare(id="d", pick=pick)
+      Bare(id="e", pick=far)
+component Outer(id: string, pick: action(string)):
+  view:
+    row:
+      Inner(id=id, pick=pick)
+component Bare(id: string, pick: action):
+  view:
+    row:
+      Inner(id=id, pick=pick)
+component Inner(id: string, pick: action):
+  view:
+    button press=pick(id) testId=id appearance="none":
+      text id
+test "each call":
+  tap "a"
+  tap "c"
+  tap "e"
+  tap "d"
+"#;
+
 pub(super) fn uses(plan: &Plan) -> Vec<(&str, usize)> {
     let defs = plan.component_defs.iter().enumerate();
     defs.map(|(i, def)| {
@@ -142,6 +235,17 @@ pub(super) fn shares_alike(name: &str, src: &str, expected: &[(&str, usize)]) {
 #[test]
 fn handlers_give_a_bare_action_its_parameters() {
     shares_alike("rows", ROWS, &[("Row", 2)]);
+}
+
+#[test]
+fn statements_and_children_give_a_bare_action_its_parameters() {
+    let passed = [("Field", 1), ("Foot", 1), ("Row", 3)];
+    shares_alike("passed", PASSED, &passed);
+    shares_alike("event", TYPED, &[("Inner", 1), ("Outer", 2)]);
+    let typed = TYPED
+        .replace("      Bare(id=\"e\", pick=far)\n", "")
+        .replace("  tap \"e\"\n", "");
+    shares_alike("typed", &typed, &[("Bare", 2), ("Inner", 2), ("Outer", 2)]);
 }
 
 #[test]
@@ -179,11 +283,6 @@ component Cell(name: string, act: action):
             "  view:\n    column:\n      button \"x\" press=act(none)\n",
         ),
         (
-            "a statement with an argument",
-            "id: string",
-            "  action go:\n    act(name)\n  view:\n    column:\n      button \"x\" press=go\n",
-        ),
-        (
             "an event's record",
             "id: string, event: MouseEvent",
             "  view:\n    column:\n      button \"x\" press=act(name)\n",
@@ -196,4 +295,32 @@ component Cell(name: string, act: action):
         }
         compare(name, outcomes, &[]).unwrap();
     }
+}
+
+/// A `ListActionEvent` needs the list row around the button, also where a bare `action` passes it on.
+#[test]
+fn a_bare_action_that_passes_a_list_action_on_stays_in_its_row() {
+    let source = r#"source archiveCards(keys: string[]) -> string:
+  url "https://example.invalid/archive"
+  method "POST"
+  body json
+component App:
+  mutation saved as shape string
+  action archive(e: ListActionEvent):
+    send saved = archiveCards(e.keys)
+  view:
+    list listStyle="none" height=200:
+      for card in ["A", "B"] key=card:
+        column:
+          Outer(done=archive)
+          Outer(done=archive)
+component Outer(done: action):
+  view:
+    row:
+      Inner(done=done)
+component Inner(done: action(ListActionEvent)):
+  view:
+    button "Done" press=done
+"#;
+    assert!(accepted(source).0.component_uses.is_empty());
 }

@@ -163,7 +163,7 @@ component App:
     assert!(selects(
         "if e.name == \"home\":\n            header:\n              h2"
     ));
-    let other = ["column", "dialog id=\"sheet\""]
+    let other = ["column", "dialog id=\"sheet\" aria-label=\"Notes\""]
         .map(|parent| selects(&format!("{parent}:\n            header:\n              h2")));
     assert_eq!(other, [false, false]);
     assert!(!selects("text \"Body\"\n          header:\n            h2"));
@@ -171,6 +171,17 @@ component App:
 
 #[test]
 fn a_header_or_a_bottom_toolbar_selects_the_bars_of_a_page_that_uikit_presents() {
+    let keyed = r#"component App:
+  view:
+    main navigationKey="0":
+      column navigationKey="0":
+        header:
+          h1 "Books"
+"#;
+    for (routes, presented) in [("", false), ("routes nav:\n  home \"/\"\n", true)] {
+        let (_, plan) = compile_ios_plan(&format!("{routes}{keyed}"));
+        assert_eq!(crate::selection::headers::presented(&plan), presented);
+    }
     let selects = |root: &str, page: &str, header: &str| {
         let header = header.replace('\n', "\n          ");
         let (_, plan) = compile_ios_plan(&format!(
@@ -257,6 +268,16 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
             .unwrap()
             .0
     };
+    let named = compile(
+        &source
+            .replace(
+                "column navigationKey",
+                r#"column anchor-name="--field" navigationKey"#,
+            )
+            .replace(r#"testId="menu""#, r#"position-anchor="--field""#),
+    );
+    assert!(!crate::selection::popover_anchor(&named));
+    assert!(!crate::selection::popover_side(&named));
     let history = source.replace("header:", "head title=\"History\"\n          header:");
     let conditional = source.replace(
         "h2 \"Page\"",
@@ -280,6 +301,8 @@ fn bar_menu_needs_a_local_target_and_actionable_rows() {
     assert!(segments(&compile(&source.replace("h2 \"Page\"", tabs))));
     let large = source.replace("h2 ", r#"h1 text-align="start" "#);
     assert!(!crate::selection::leading_titles(&compile(&large)));
+    assert!(crate::selection::large_titles(&compile(&large)));
+    assert!(!crate::selection::large_titles(&plan));
     for (attr, selected) in [
         (r#""left""#, true),
         (r#"(checked ? "start" : "center")"#, true),
@@ -717,6 +740,19 @@ component App:
         let (dir, plan) = compile_ios_plan(&source);
         let admitted = admit_ios_plan(&plan, dir.path(), false);
         assert_eq!(admitted.is_ok(), legal, "{rows}: {admitted:?}");
+        if legal {
+            let named = contract::compile(
+                &source
+                    .replace(
+                        "column navigationKey",
+                        r#"column anchor-name="--field" navigationKey"#,
+                    )
+                    .replace(r#"id="card""#, r#"id="card" position-anchor="--field""#),
+            )
+            .unwrap();
+            assert!(!crate::selection::popover_anchor(&named));
+            assert!(!crate::selection::popover_side(&named));
+        }
     }
 }
 
@@ -1109,6 +1145,51 @@ component Card:
         (two, "`menu-${g}-${id}`", outlet_loop, false),
     ] {
         assert_eq!(app(loops, id, outlet), legal, "{loops} {id} {outlet}");
+    }
+}
+
+/// Only an app that can start without a bar and show one later links the one laid out ahead.
+#[test]
+fn a_bar_after_the_first_page_selects_the_first_bar() {
+    let home = r#"(e.name == "home" ? "none" : "auto")"#;
+    let header = "header:\n            h2 \"Notes\"";
+    let hidden = header.replace(':', " display=(e.name == \"home\" ? \"none\" : \"flex\"):");
+    let some = "if e.name == \"page\":\n            header:\n              h2 \"Notes\"";
+    let below = format!("if e.name == \"home\":\n            text \"Home\"\n          {header}");
+    // An author can give a text the test id of the page that Contract adds.
+    let titled = "column:\n            h1 \"None\" testId=\"not-found-title\"";
+    let own = format!("{header}\n          {titled}");
+    for (look, body, links) in [
+        (r#""none""#, "text e.name", false),
+        (r#""none""#, header, false),
+        (home, "text e.name", true),
+        (home, header, true),
+        (r#""auto""#, "text e.name", true),
+        (r#""auto""#, header, false),
+        (
+            r#""auto""#,
+            &header.replace(':', " display=\"flex\":"),
+            false,
+        ),
+        (r#""auto""#, &hidden, true),
+        (r#""auto""#, some, true),
+        (r#""auto""#, &below, true),
+        (home, &own, true),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/"
+  page "/page"
+component App:
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}` navigationBar={look}:
+          {body}
+"#
+        );
+        let (_, plan) = compile_ios_plan(&source);
+        assert_eq!(crate::selection::late_bar(&plan), links, "{look} {body}");
     }
 }
 

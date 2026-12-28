@@ -8,6 +8,7 @@ pub use super::draw_records::CanvasBinding;
 use super::draw_records::{CanvasKey, DrawRecords};
 #[cfg(exact_app_calls)]
 use super::draw_resources::Resources;
+use super::submit::GONE;
 use super::*;
 use exact_core::SmallSort;
 
@@ -181,7 +182,8 @@ pub struct CoreDrawing<
     scene: Option<SceneHead>,
     issued: u64,
     shown: Option<PublicationStamp>,
-    #[cfg(exact_native)]
+    /// The canvas shown before `shown`. Every build keeps it, because a press or an edit from that
+    /// canvas can wait in the queue on every host while the host displays the next one.
     previous: Option<PublicationStamp>,
     flight: Option<Flight>,
     whole: bool,
@@ -324,7 +326,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             scene: None,
             issued: 0,
             shown: None,
-            #[cfg(exact_native)]
             previous: None,
             flight: None,
             whole: false,
@@ -477,10 +478,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .scene
             .map_or_else(|| Ok(T::default()), |scene| settle(&mut self.core, scene))?;
         self.flight = None;
-        #[cfg(exact_native)]
-        {
-            self.previous = self.shown;
-        }
+        self.previous = self.shown;
         self.shown = Some(flight.stamp);
         Ok(result)
     }
@@ -1041,11 +1039,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     fn run(&mut self) -> Verdict {
-        let translate = |outer: u64| {
+        // The canvas counts its revisions apart from the core, so the number of a canvas that was
+        // refused or is no longer shown could be a valid core revision.
+        let now = |outer: u64| {
             self.shown
                 .filter(|s| s.outer == outer)
                 .or_else(|| self.flight.map(|f| f.stamp).filter(|s| s.outer == outer))
-                .map(|s| s.inner)
+                .map_or(GONE, |s| s.inner)
+        };
+        // The host can display the next canvas between an input and its turn.
+        let recent = |outer: u64| {
+            let previous = self.previous.filter(|s| s.outer == outer);
+            previous.map_or_else(|| now(outer), |s| s.inner)
         };
         let session = self.core.view.scene.session();
         let generation = self.scene_generation();
@@ -1057,57 +1062,23 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     input,
                     ..
                 } => {
-                    let inner = translate(*revision);
+                    let outer = core::mem::replace(revision, recent(*revision));
                     #[cfg(exact_native)]
-                    let inner = if let Event::Submit { target } = input.as_mut() {
-                        // Text and Return can share a stamp even after the host displays the text.
-                        let previous = self.previous.filter(|s| s.outer == *revision);
-                        let stamp = inner.or_else(|| previous.map(|s| s.inner));
-                        let Some(inner) = stamp.filter(|_| target.revision == *revision) else {
-                            self.core.queue.pop_front();
-                            #[cfg(exact_back_fence_active)]
-                            let _ = self.core.advance_back_fence_on_pop();
-                            return Verdict::Dropped;
-                        };
-                        target.revision = inner;
-                        Some(inner)
-                    } else {
-                        inner
-                    };
-                    if let Some(inner) = inner {
-                        *revision = inner;
-                        #[cfg(exact_native)]
-                        if let Event::Native { target, .. } = input.as_mut() {
-                            if translate(target.revision) == Some(inner) {
-                                target.revision = inner;
-                            }
-                        }
+                    if let Event::Native { target, .. } | Event::Submit { target } = input.as_mut()
+                    {
+                        let same = target.revision == outer;
+                        target.revision = if same { *revision } else { 0 };
                     }
                 }
                 #[cfg(any(exact_native, target_os = "ios"))]
-                Event::Traverse { shown, .. } => {
-                    // An obsolete canvas stamp can equal the current core revision.
-                    let Some(inner) = translate(shown.revision) else {
-                        self.core.queue.pop_front();
-                        #[cfg(exact_back_fence_active)]
-                        let _ = self.core.advance_back_fence_on_pop();
-                        return Verdict::Dropped;
-                    };
-                    shown.revision = inner;
-                }
+                Event::Traverse { shown, .. } => shown.revision = now(shown.revision),
                 Event::Observed { record, .. }
                     if record.session == session && record.generation == generation =>
                 {
-                    if let Some(inner) = translate(record.revision) {
-                        record.revision = inner;
-                    }
+                    record.revision = now(record.revision);
                 }
                 #[cfg(exact_native)]
-                Event::Native { target, .. } => {
-                    if let Some(inner) = translate(target.revision) {
-                        target.revision = inner;
-                    }
-                }
+                Event::Native { target, .. } => target.revision = recent(target.revision),
                 _ => {}
             }
         }

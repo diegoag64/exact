@@ -156,7 +156,7 @@ Root `state` ≤16 KB (number, string, bool, option, list). Store records in a s
 state units = "C" persist
 ```
 ### colour
-Keep default accents and controls. Prefer roles to hex: `label`, `secondary-fill`.
+Keep default accents, controls. Prefer roles to hex: `label`, `secondary-fill`.
 ```contract
 main:
   text("Total", color="-exact-secondary-label")
@@ -186,7 +186,7 @@ column:
     text("Failed")
 ```
 ### a dated record
-`formatDay` says Today. `time.utcOffset` is now's: stored times take `time.timeZone`. Tests pin `epoch`, `time-zone`.
+`formatDay` says Today. `time.utcOffset` is now's: stored times take `time.timeZone`.
 ```contract
 state days = []
 resource time = exactTime()
@@ -204,7 +204,7 @@ test "it stays":
   expect text "n" == "1"
 ```
 ### composing a screen
-One main action: `buttonStyle="filled"`. Put `input(type="search")` in `header`, forms in `grouped-form`. Put an empty list's `button` in `EmptyState:`.
+One main action: `buttonStyle="filled"`. Put `input(type="search")` in `header`, forms in `grouped-form`, an empty list's `button` in `EmptyState:`.
 ```contract
 use DoneMark from "exact:content"
 column(gap=8, padding=8):

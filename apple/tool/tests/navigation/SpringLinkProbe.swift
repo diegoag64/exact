@@ -19,7 +19,7 @@ enum SceneTable: UInt32 { case dragoffer, droptarget }
 typealias ExactSceneHeader = (session: UInt64, generation: UInt32, revision: UInt64)
 struct ExactSceneDropTarget {
   let node: UInt32
-  let type_end: UInt32 = 12
+  var type_end: UInt32 = 12
   let drag_enter = 0
   var drag_leave = 0
   var drag_over = 0
@@ -71,7 +71,8 @@ final class Snapshot {
     dropTargetReads += 1
     return id == 9
       ? ExactSceneDropTarget(
-        node: id, drag_leave: observeDrops ? 1 : 0, drag_over: observeDrops ? 1 : 0) : nil
+        node: id, drag_leave: observeDrops ? 1 : 0,
+        drag_over: observeDrops ? 1 : 0) : nil
   }
   func row(_ id: UInt32, _ table: Effect) -> ExactSceneEffect? { nil }
   var link = ExactSceneHref()
@@ -491,6 +492,17 @@ enum Probe {
       check(expected, .localover)
     }
 
+    let scene = host.snapshot!
+    let originalPolicy = scene.dropBytes
+    scene.dropBytes = Data("x-exact/*".utf8) as NSData
+    let bare = ExactSceneDropTarget(node: 9, type_end: UInt32(scene.dropBytes.length))
+    let cardItem = LocalLinkTransfer(type: "x-exact/card", data: "42", origin: (2, 3))
+    precondition(cardItem.accepted(by: bare, in: scene), "bare local receiver")
+    let other = LocalLinkTransfer(type: "x-exact/card", data: "42", origin: (1, 3))
+    precondition(!other.accepted(by: bare, in: scene), "other session")
+    precondition(FileDropFilter(bare, in: scene) == nil, "bare file receiver")
+    scene.dropBytes = originalPolicy
+
     // A split column and the other columns share one viewport.
     host.addSubview(content)
     place(CGRect(x: 100, y: 0, width: 230, height: 500), CGPoint(x: 17, y: 29))
@@ -535,7 +547,6 @@ enum Probe {
     check(CGPoint(x: 43, y: 79), .localdroppreviewed)
 
     // A scroll can publish a new exclusion list before the sheet receives the drop.
-    let scene = host.snapshot!
     let original = scene.dropBytes
     defer { scene.dropBytes = original }
     host.actions.removeAll()

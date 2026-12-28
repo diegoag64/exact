@@ -344,6 +344,52 @@ fn computed_position_shared_guard_paints_only_the_reachable_pairs() {
     }
 }
 
+/// With `safe`, content that outgrows its box starts at the start edge, and returns to its place
+/// when it fits again. `unsafe` lets a block's content pass that edge, which `center` alone does
+/// not. The places are Chromium's.
+#[test]
+fn safe_alignment_starts_what_overflows_at_the_start_edge() {
+    let source = r#"component App:
+  state tall = false
+  action flip:
+    tall = !tall
+  view:
+    view width="100%" height="100%":
+      scroll display="flex" flex-direction="column" width=100 height=100 justify-content=(tall ? "safe center" : "safe end"):
+        view width=20 height=(tall ? 140 : 40) flex-shrink=0
+      view display="flex" width=100 height=100 align-items="safe center":
+        view width=20 height=(tall ? 140 : 40)
+        view width=20 height=(tall ? 140 : 40) align-self="unsafe center"
+      view display="grid" width=100 height=100 align-content="safe center" justify-items="safe end":
+        view width=(tall ? 140 : 40) height=(tall ? 140 : 40)
+      view width=100 height=100 align-content="unsafe center":
+        view width=20 height=(tall ? 140 : 40)
+      button "Flip" press=flip
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    super::present(&mut engine, &mut scene);
+    let short = [(0., 60.), (0., 30.), (20., 30.), (60., 30.), (0., 30.)];
+    let tall = [(0., 0.), (0., 0.), (20., -20.), (0., 0.), (0., -20.)];
+    for expected in [short, tall, short] {
+        let root = scene.item(scene.tables().roots[0]).unwrap();
+        let mut places = Vec::new();
+        for &container in &root.children[..4] {
+            for &child in &scene.item(container).unwrap().children {
+                let child = &scene.item(child).unwrap().node;
+                places.push((child.x, child.y));
+            }
+        }
+        assert_eq!(places, expected);
+        let node = root.children[4];
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
+    }
+}
+
 /// A block aligns an absolute child on both axes, and with `justify-items` its other children
 /// too, whether the plan states it or a press makes it so. The places are Chromium's.
 #[test]

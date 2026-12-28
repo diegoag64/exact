@@ -18,7 +18,7 @@ internal val SceneNode.shownClipW
 internal val SceneNode.shownClipH
     get() = if (animatingLayout) (shownHeight - borderTop - borderBottom).coerceAtLeast(0f) else clipH
 
-private object LayoutNative {
+internal object LayoutNative {
     @JvmStatic external fun create(): Long
     @JvmStatic external fun destroy(handle: Long)
     @JvmStatic external fun remove(handle: Long, id: Int)
@@ -100,8 +100,8 @@ internal class LayoutMotion(private val scene: SceneState) : Choreographer.Frame
         dirty.add(node.id)
     }
 
-    /** Whether the element has a layout transition of its own. */
-    fun hasTransition(id: Int) = slots[id]?.once == false
+    /** The layout transition that the element has of its own. */
+    fun transition(id: Int) = slots[id]?.takeIf { !it.once }?.timing
 
     /** Whether the element has a layout transition of its own that takes no time. */
     fun staysStill(id: Int) = slots[id]?.let { !it.once && it.timing.duration + it.timing.delay <= 0f } == true

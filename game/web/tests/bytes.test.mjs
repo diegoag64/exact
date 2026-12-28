@@ -1147,6 +1147,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
       'game/web/pages.mjs', 'game/web/device-seams.mjs', 'game/web/gamepad.mjs',
       'game/dev/content.mjs', 'game/dev/line.mjs', 'game/dev/place.mjs',
+      'game/dev/presentation.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',
@@ -1310,6 +1311,34 @@ describe('delivery JavaScript bundling and minification', () => {
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('a build takes its default entry and page files from linked directories of the game and refuses one that leads outside it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'game-page-links-'));
+    const build = async (name, link) => {
+      const dir = join(root, name);
+      for (const folder of [join(dir, 'built'), join(root, 'outside')]) {
+        await mkdir(folder, { recursive: true });
+        await writeFile(join(folder, 'index.html'), `<!-- own page -->${await readFile('game/web/fixture/index.html', 'utf8')}`);
+        await writeFile(join(folder, 'app.js'), 'window.app = 1;');
+      }
+      await symlink(link, join(dir, 'public'), 'dir');
+      await symlink('built', join(dir, 'web'), 'dir');
+      await copyFile('game/web/fixture/Cargo.toml', join(dir, 'Cargo.toml'));
+      const page = await readFile('game/web/fixture/page.mjs', 'utf8');
+      await writeFile(join(dir, 'page.mjs'), page.replace("html: 'index.html'", "files: ['public/app.js']"));
+      return runBuild(['--game', dir, '--development'], false, join(dir, 'dist'));
+    };
+    try {
+      const [inside, outside] = await Promise.all([build('inside', 'built'), build('outside-link', '../outside')]);
+      assert.equal(inside.code, 0, inside.err);
+      assert.match(await readFile(join(inside.dir, 'index.html'), 'utf8'), /<!-- own page -->/);
+      assert.equal(await readFile(join(inside.dir, 'public/app.js'), 'utf8'), 'window.app = 1;');
+      assert.notEqual(outside.code, 0);
+      assert.match(outside.err, /Missing page file public\/app\.js in the game's directory/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   }, 120_000);
 

@@ -50,7 +50,7 @@ pub(crate) fn emit_live_regions(selected: &SelectedPlan, swift: &mut String) {
         writeln!(swift, "let macLiveAssertiveMask: UInt32 = {LIVEASSERTIVE}").unwrap();
         writeln!(swift, "let macLiveOffMask: UInt32 = {LIVEOFF}").unwrap();
     }
-    swift_sources!(swift; selected.live_regions || selected.access_actions => [include_str!("../swift/ShownNodes.swift")]);
+    swift_sources!(swift; selected.live_regions || selected.access_actions || selected.archive_plan.accessibility_actions => [include_str!("../swift/ShownNodes.swift")]);
     swift_sources!(swift; selected.live_regions => [include_str!("../swift/LiveRegions.swift")]
         else "struct MacLiveRegions { @inline(__always) func applied(_: SessionView, _: Revision? = nil) {} }\n");
 }
@@ -94,7 +94,112 @@ pub(crate) fn emit_default_focus(selected: &SelectedPlan, swift: &mut String) {
         else "struct MacDefaultFocus { @inline(__always) func offer(_: SessionView) {} }\n");
 }
 
+pub(crate) fn field_cell_accessibility(selected: &SelectedPlan) -> String {
+    let cancel = selected.archive_plan.accessibility_actions;
+    [
+        r#"
+  override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+    if selector == #selector(setAccessibilityValue(_:)) { return isEnabled && isEditable }
+"#,
+        optional(cancel, "    if selector == #selector(accessibilityPerformCancel) { return controlView?.offersCancel == true }\n"),
+        r#"    return super.isAccessibilitySelectorAllowed(selector)
+  }
+
+  override func setAccessibilityValue(_ value: Any?) {
+    setAccessibleText(value, using: super.setAccessibilityValue)
+  }
+"#,
+        optional(cancel, "  override func accessibilityPerformCancel() -> Bool { controlView?.cancelFromHere() == true }\n"),
+    ].concat()
+}
+
+fn emit_cancel_responders(selected: &SelectedPlan, swift: &mut String) {
+    let mask = exact_scene::state::ESCAPEACTION;
+    writeln!(swift, "let macEscapeAction: UInt32 = {mask}").unwrap();
+    swift.push_str(include_str!("../swift/SystemActions.swift"));
+    let forms = selected.form_controls && selected.native_hints;
+    let search = selected.header_search && selected.nav_chrome && selected.native_hints;
+    let dates = forms && selected.archive_plan.date_picker;
+    let files = forms && selected.archive_plan.file_picker;
+    for (enabled, class) in [
+        (selected.workspace, "MacWorkspaceTable"),
+        (search, "MacHeaderSearch"),
+        (forms && selected.day_picker, "MacDatePicker"),
+        (dates, "MacTimePicker"),
+        (files, "MacFilePicker"),
+        (true, "SessionView"),
+        (true, "SceneIdentifiedView"),
+        (selected.scroll, "SceneScrollView"),
+        (
+            selected.text_selection && selected.native_hints,
+            "MacParagraph",
+        ),
+        (selected.field, "SceneTextField"),
+        (selected.field, "SceneSecureTextField"),
+        (selected.field, "SceneTextAreaView"),
+        (selected.field, "SceneTextAreaScroll"),
+        (forms, "MacFormView"),
+        (forms, "MacSwitch"),
+        (forms && selected.archive_plan.color_well, "MacColorWell"),
+    ] {
+        if enabled {
+            writeln!(
+                swift,
+                r#"extension {class} {{
+  override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {{
+    if selector == #selector(accessibilityPerformCancel) {{ return offersCancel }}
+    return super.isAccessibilitySelectorAllowed(selector)
+  }}
+  override func accessibilityPerformCancel() -> Bool {{ cancelFromHere() }}
+}}"#
+            )
+            .unwrap();
+        }
+    }
+
+    // AppKit exposes the cell itself for these controls.
+    let cancel = r#"  override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+    if selector == #selector(accessibilityPerformCancel) { return controlView?.offersCancel == true }
+    return super.isAccessibilitySelectorAllowed(selector)
+  }
+  override func accessibilityPerformCancel() -> Bool { controlView?.cancelFromHere() == true }"#;
+    if search {
+        writeln!(swift, "extension MacHeaderSearchCell {{\n{cancel}\n}}").unwrap();
+    }
+    if forms {
+        for (enabled, control, cell) in [
+            (true, "MacCheckbox", "NSButtonCell"),
+            (true, "MacSlider", "NSSliderCell"),
+            (true, "MacSelectButton", "NSPopUpButtonCell"),
+            (selected.stepper, "MacStepper", "NSStepperCell"),
+            (selected.day_picker, "MacDatePicker", "NSDatePickerCell"),
+            (dates, "MacTimePicker", "NSButtonCell"),
+            (files, "MacFilePicker", "NSButtonCell"),
+        ] {
+            if !enabled {
+                continue;
+            }
+            writeln!(
+                swift,
+                r#"private final class {control}Cell: {cell} {{
+{cancel}
+}}
+extension {control} {{
+  override class var cellClass: AnyClass? {{
+    get {{ {control}Cell.self }}
+    set {{ super.cellClass = newValue }}
+  }}
+}}"#
+            )
+            .unwrap();
+        }
+    }
+}
+
 pub(crate) fn emit_access_actions(selected: &SelectedPlan, swift: &mut String) {
+    if selected.archive_plan.accessibility_actions {
+        emit_cancel_responders(selected, swift);
+    }
     swift_sources!(swift; selected.access_actions => [include_str!("../swift/AccessActions.swift")]
         else "struct MacAccessActions { @inline(__always) func applied(_: SessionView, _: Revision? = nil) {} }\n");
     let swipes = selected.swipe_actions && selected.scroll;
@@ -196,6 +301,8 @@ pub(crate) fn emit_workspace_links(selected: &SelectedPlan, swift: &mut String) 
     }
     swift_sources!(swift; !selected.workspace => ["@inline(__always) func trimMacWorkspaceCaches(_ host: SessionView) {}\n"]);
     if selected.workspace {
+        swift_sources!(swift; selected.archive_plan.accessibility_actions => ["final class MacWorkspaceTable: NSTableView {}\n"]
+            else "typealias MacWorkspaceTable = NSTableView\n");
         use exact_scene::state::*;
         let mask = SELECTED | PRESSED;
         if selected.archive_plan.mac_table {
@@ -248,6 +355,10 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     }
     if selected.archive_plan.wakelock {
         exact_apple_tool::build::wakelock::register(prefix, header, swift);
+        swift.push_str(include_str!(
+            "../../../apple/wakelock/WindowVisibility.swift"
+        ));
+        swift.push_str(include_str!("../swift/DisplayVisibility.swift"));
         swift.push_str(include_str!("../../../apple/wakelock/WakeCombiner.swift"));
         swift.push_str(include_str!("../swift/Wakelock.swift"));
     } else {
@@ -408,6 +519,17 @@ extension SceneLinkTextView {
 "#);
     swift_sources!(swift; selected.text_selection && selected.native_hints => [
         include_str!("../../../apple/selection/ParagraphStorage.swift"),
+        if selected.selectable_articles {
+            concat!(
+                include_str!("../../../apple/selection/Article.swift"),
+                include_str!("../swift/ReadingArticle.swift")
+            )
+        } else {
+            r#"struct MacReadingOrder {
+  @inline(__always) init(host: SessionView? = nil, id: UInt32 = 0) {}
+}
+"#
+        },
         if selected.paragraph_links {
             include_str!("../../../apple/selection/ParagraphLinks.swift")
         } else {
@@ -448,14 +570,33 @@ struct NativeGradient {
     swift_sources!(swift; selected.share || selected.archive_plan.copy_image => [
         include_str!("../swift/MountedPicture.swift")
     ]);
+    hooks! { swift, selected.archive_plan.share_results;
+        @MainActor "retireMacShares(_ host: SessionView)" => "host.sharing.results.pending.removeAll()";
+    }
     swift_sources!(swift; selected.share => [
         include_str!("../../../apple/swift/ShareRequest.swift"),
         include_str!("../swift/Share.swift"),
+        optional(selected.archive_plan.share_results, include_str!("../../../apple/share-outcome/ShareAnswer.swift")),
+        if selected.archive_plan.share_results {
+            include_str!("../swift/ShareResult.swift")
+        } else {
+            r#"
+struct MacShareResults {
+  @inline(__always) func observe(_: SessionView, _: UInt64?, _: NSSharingServicePicker) -> NSSharingServicePickerDelegate? { nil }
+  @inline(__always) func refuse(_: SessionView, _: UInt64?) {}
+}
+"#
+        },
         optional(selected.nav_chrome, include_str!("../swift/ShareToolbar.swift")),
         if selected.archive_plan.share_html {
             include_str!("../../../apple/excerpt/Excerpt.swift")
         } else {
             include_str!("../../../apple/excerpt/Plain.swift")
+        },
+        if selected.archive_plan.share_preview {
+            include_str!("../../../apple/share-preview/Preview.swift")
+        } else {
+            include_str!("../../../apple/share-preview/None.swift")
         }
     ] else r#"
 struct MacShare {
@@ -499,6 +640,15 @@ extension Revision { var macTransformNodes: EmptyCollection<(UInt32, Bool)> { .i
 }
 @inline(__always) private func runFrame<T: NSView>(_: T, _ box: CGRect) -> CGRect { box }
 "#);
+    if selected.layout_transitions && selected.archive_plan.shared_labels {
+        swift.push_str(include_str!("../../../apple/transform/SharedLabels.swift"));
+    }
+    if selected.archive_plan.motion_transaction && selected.transitions {
+        header.push_str("bool exact_revision_still(const void *);\n");
+        swift.push_str(include_str!(
+            "../../../apple/transform/MotionTransaction.swift"
+        ));
+    }
     let worker_layout = selected.layout_transitions && selected.worker_engine;
     swift_sources!(header; worker_layout => ["bool exact_worker_frame_resized(void *);\n"]);
     swift_sources! { swift;
@@ -538,7 +688,7 @@ struct MacHeights {
 "# }
     ] else r#"
 struct MacBackground {
-  @inline(__always) mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode) {}
+  @inline(__always) mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode, still: Bool) {}
   @inline(__always) mutating func reset() {}
   @inline(__always) func detach() {}
   var active: Bool { false }
@@ -569,7 +719,19 @@ fn emit_video_and_world_links(selected: &SelectedPlan, swift: &mut String) {
     ]
     .map(picture);
     let report = optional(selected.video_reports, "  reportMacVideo(vid, host, id)\n");
-    swift_sources!(swift; selected.video_reports => [&format!(
+    let media = selected.archive_plan.playback;
+    swift_sources!(swift; selected.audio || selected.video_reports || selected.video_picture =>
+        [include_str!("../swift/MediaReport.swift")]);
+    swift_sources!(swift; selected.audio => [&media.swift(), include_str!("../swift/AudioView.swift")]);
+    hooks! { swift, selected.audio;
+        @MainActor "macAudioView(_ kind: UInt32, _ id: UInt32, _ scene: Snapshot, _ existing: NSView?) -> NSView?" =>
+            "SceneAudioView.matching(kind, id, scene, existing)", "nil";
+        @MainActor "retireMacAudio(_ view: NSView)" => "(view as? SceneAudioView)?.stop()";
+        @MainActor "closeMacAudio(_ host: SessionView)" => "for case let view as SceneAudioView in host.views.values { view.stop() }";
+        @MainActor "configureMacAudio(_ view: NSView, _ host: SessionView, _ id: UInt32, _ scene: Snapshot) -> Bool" =>
+            "guard let audio = view as? SceneAudioView else { return false }\n  audio.configure(host, id, scene)\n  return true", "false";
+    }
+    swift_sources!(swift; selected.video_reports && !selected.audio => [&format!(
         "enum MediaPlayback {{ static let videoTicks = {}\n  static let videoSeeked = {} }}\n",
         selected.archive_plan.playback.video_ticks, selected.archive_plan.playback.video_seeked
     )]);
@@ -579,14 +741,19 @@ fn emit_video_and_world_links(selected: &SelectedPlan, swift: &mut String) {
 @inline(__always) func macVideoBlocksFocus(_ responder: NSResponder?) -> Bool { false }
 "#);
     swift_sources!(swift; selected.video && !selected.video_controls => ["@inline(__always) func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) {}\n"]);
-    swift_sources!(swift; selected.video_seeks => [include_str!("../swift/VideoSeek.swift")] else &format!(r#"
+    swift_sources!(swift; selected.video_seeks => [include_str!("../swift/VideoSeek.swift"),
+        "@MainActor func seekMacPlayer(_ view: NSView?, _ second: Double) {\n",
+        optional(selected.audio, "  (view as? SceneAudioView)?.audio.seek(to: second)\n"),
+        optional(selected.video, "  (view as? SceneVideoView)?.seek(to: second)\n"),
+        "}\n"] else &format!(r#"
 struct MacVideoSeek {{
   @MainActor @inline(__always) func apply(_ host: SessionView, _ kind: UInt32, _ word: UInt32) {{ {float} }}
 }}
 "#));
-    swift_sources!(swift; selected.video && !selected.video_picture => [r#"
+    swift_sources!(swift; (selected.video || selected.video_seeks) && !selected.video_picture => [r#"
 @inline(__always) func floatMacVideo(_ host: SessionView, _ kind: UInt32, _ word: UInt32) {}
-@inline(__always) func adoptPicture(_ view: SceneVideoView, _ controls: NSView) {}
+"#]);
+    swift_sources!(swift; selected.video && !selected.video_picture => [r#"@inline(__always) func adoptPicture(_ view: SceneVideoView, _ controls: NSView) {}
 "#]);
     hooks! { swift, selected.video;
         @inline(__always) "isVideoSceneKind(_ kind: UInt32) -> Bool" => ["{ kind == SceneKind.video.rawValue }"], "false";
@@ -759,10 +926,11 @@ fn emit_form_control_links(selected: &SelectedPlan, header: &mut String, swift: 
 typealias MacSelectPicks = Set<UInt32>
 
 extension SessionView {
-  func finishSelectPicks() {
+  /// The app declines every pending pick of a refused turn.
+  func finishSelectPicks(refused: Bool = false) {
     guard !selectPicks.isEmpty, let snapshot else { return }
     for id in selectPicks {
-      if let node = snapshot.node(id), !macFieldSettled(self, node) { continue }
+      if !refused, let node = snapshot.node(id), !macFieldSettled(self, node) { continue }
       selectPicks.remove(id)
       (views[id] as? SceneSelectView)?.updateChoices(snapshot)
     }
@@ -773,9 +941,16 @@ struct MacSelectPicks {
   @inline(__always) func contains(_: UInt32) -> Bool { false }
   @inline(__always) func insert(_: UInt32) {}
 }
-extension SessionView { @inline(__always) func finishSelectPicks() {} }
+extension SessionView { @inline(__always) func finishSelectPicks(refused: Bool = false) {} }
 "#);
+    swift_sources!(swift; selected.slider_marks => [
+        include_str!("../../../apple/scene/SliderMarks.swift"),
+        include_str!("../swift/SliderMarks.swift")
+    ]);
     if selected.form_controls && selected.native_hints {
+        swift_sources!(swift; !selected.slider_marks => [
+            "@inline(__always) func markMacSlider(_: SceneRangeView, _: ExactSceneFormControl?) {}\n"
+        ]);
         swift_sources! { swift;
             selected.archive_plan.control_label => [include_str!("../swift/ControlLabel.swift")];
             selected.archive_plan.date_picker => [PICKER_VALUE];
@@ -817,7 +992,7 @@ extension SessionView { @inline(__always) func finishSelectPicks() {} }
         let select = if selected.archive_plan.live_options {
             "LiveSelectView"
         } else {
-            "SceneSelectView"
+            "MacMenuView"
         };
         let controls = [
             (true, "select", select, node),
@@ -1005,6 +1180,35 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
     if !selected.character_ranges {
         swift.push_str("@inline(__always) func macCharacterRange(_ view: NSView?, _ location: NSPoint?) -> String { \"\" }\n");
     }
+    let rows = selected.collects_menu_rows();
+    let images = selected.archive_plan.images;
+    swift_sources! { swift;
+        images && (rows || selected.status_items) => [include_str!("../swift/MenuSymbol.swift")];
+        rows && images => [include_str!("../../../apple/scene/MenuImage.swift")];
+        rows && !images => ["func macRowSymbol(_ snapshot: Snapshot, _ id: UInt32) -> (NSImage?, String) { (nil, \"\") }\n\
+             @inline(__always) func preferMenuImage(_ item: NSMenuItem, informative: Bool) {}\n"];
+        rows => [
+            include_str!("../../../apple/scene/MenuLabels.swift"),
+            include_str!("../swift/MenuRow.swift")
+        ] else r#"struct MacMenuRow {
+  let title: String
+  let nodeId: UInt32
+  let enabled, destructive, checked: Bool
+  @inline(__always) func item(_: Selector) -> NSMenuItem { NSMenuItem() }
+}
+"#;
+    }
+    if selected.collects_menu_rows() && selected.archive_plan.images && selected.menu_palettes {
+        writeln!(
+            swift,
+            "let macHorizontalGroup: UInt32 = {}",
+            exact_scene::state::HORIZONTALGROUP
+        )
+        .unwrap();
+        swift.push_str(include_str!("../swift/MenuPalettes.swift"));
+    } else if selected.has_menu_host() {
+        swift.push_str("@inline(__always) func macMenuPalettes(_ scene: Snapshot, _ owner: UInt32, _ menu: NSMenu) {}\n");
+    }
     hooks! { swift, selected.collects_menu_rows();
         "macSubmenu(_ snapshot: Snapshot, _ id: UInt32) -> UInt32?" => [r#"{
   guard let inv: ExactSceneInvocation = snapshot.row(id, .invocation),
@@ -1013,15 +1217,15 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
   return inv.target
 }"#], "nil";
         r#"collectAppContextMenuItems(
-  _ snapshot: Snapshot, _ menuId: UInt32, submenus: Bool = false
-) -> [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)]"# => [r#"{
-  var items: [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
-  let nodes = snapshot.subtree([menuId])
+  _ snapshot: Snapshot, _ menuId: UInt32, submenus: Bool = false, nodes: [UInt32]? = nil
+) -> [MacMenuRow]"# => [r#"{
+  var items: [MacMenuRow] = []
+  let nodes = nodes ?? snapshot.subtree([menuId])
   // A submenu can be authored inside the menu that opens it.
   var nested = submenus ? Set(nodes.compactMap { macSubmenu(snapshot, $0) }) : []
   for sub in nodes where sub != menuId {
     let parent = UInt32(exactly: snapshot.parent(sub))
-    if nested.contains(sub) || parent.map({ $0 != menuId && nested.contains($0) }) == true {
+    if snapshot.displayNone(sub) || nested.contains(sub) || parent.map({ $0 != menuId && nested.contains($0) }) == true {
       nested.insert(sub)
       continue
     }
@@ -1029,14 +1233,21 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
     let role = snapshot.role(sub)
     let part: ExactSceneDialogPart? = snapshot.row(sub, .dialogpart)
     if role == .separator {
-      items.append((title: "-", nodeId: 0, enabled: false, destructive: false, checked: false))
+      items.append(MacMenuRow(title: "-", nodeId: 0, enabled: false, destructive: false, checked: false))
       continue
     }
     guard part?.part == 4 || role == .menuitem || role == .menuitemcheckbox || role == .menuitemradio else { continue }
-    let label = snapshot.name(sub).isEmpty ? snapshot.text(sub) : snapshot.name(sub)
+    let name = snapshot.name(sub).trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallback = name.isEmpty ? snapshot.text(sub) : name
+    let (title, subtitle) = menuLabels(snapshot, sub, fallback: fallback, hidden: snapshot.displayNone)
+    let (image, alt) = macRowSymbol(snapshot, sub)
+    let labelled = !name.isEmpty && (snapshot.row(sub, .label) as ExactSceneLabel?) != nil
+    let label = labelled ? name : menuName(alt, title, subtitle)
     let authored: ExactSceneAuthored? = snapshot.row(sub, .authored)
-    items.append((
-      title: label.isEmpty ? "Action" : label, nodeId: sub,
+    items.append(MacMenuRow(
+      title: title.isEmpty ? "Action" : title, subtitle: subtitle,
+      label: label.isEmpty ? nil : label,
+      image: image, informative: !alt.isEmpty, nodeId: sub,
       enabled: (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub),
       destructive: (part?.style ?? 0) == 2,
       checked: ((authored?.state ?? 0) & macChoiceMask) != 0))

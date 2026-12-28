@@ -203,7 +203,7 @@ impl Checker<'_> {
         }
     }
 
-    /// A token follows one run-time dial, and none when it replaces a role.
+    /// A token follows one run-time dial, and none when it replaces a role other than the accent.
     pub(super) fn followed(&mut self, i: usize, role: Option<&str>) {
         let dials: Vec<&str> = self.follows[i]
             .iter()
@@ -211,11 +211,11 @@ impl Checker<'_> {
             .collect();
         let token = &self.design.tokens[i].name;
         match (dials.as_slice(), role) {
-            ([hue, ..], Some(_)) => {
+            ([hue, ..], Some(role)) if role != "AccentColor" => {
                 let message = format!("`{}` replaces a colour role and cannot follow `{hue}` yet. Give the colour a name of its own, such as `accent.fill`", token.value);
                 self.at(token, ID, message);
             }
-            ([a, b, ..], None) => {
+            ([a, b, ..], _) => {
                 let message = two(&token.value, a, b);
                 self.at(token, ID, message);
             }

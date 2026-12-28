@@ -1,7 +1,23 @@
 //! A `share` whose outcome a mutation takes (LLP 1069.003).
 use crate::{CompileError, SourceMap};
 use contract_syntax::{Expr, File, Span, Stmt};
-use exact_plan::{Opcode, Plan, StrId, SHARE_SEND};
+use exact_plan::{ActionsId, Opcode, Plan, StrId, SHARE_SEND};
+use exact_plan_analysis::page;
+
+/// Whether a share never runs on `host`. `files` says whether that host delivers app files.
+pub(crate) fn skips_share(
+    plan: &Plan,
+    (id, pc): (ActionsId, usize),
+    host: &str,
+    files: bool,
+) -> bool {
+    let body = plan.code_at(plan.action(id).body);
+    let ops: Vec<_> = exact_plan::bytecode::instructions_of(body)
+        .flatten()
+        .collect();
+    let at = ops.iter().position(|op| op.pc == pc);
+    at.is_some_and(|at| page::skips_with_file_sharing(plan, &ops, at, host, files))
+}
 
 /// Tell the built-in `send outcome = share(url=link)` from an app's own `share`, which takes its
 /// arguments in order or is declared. `shown` is the file of a declaration, as a refusal names it.
@@ -78,7 +94,7 @@ pub(crate) fn refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Ve
         op.op == Opcode::Send && plan.str(StrId(op.args[1] as u32)) == SHARE_SEND
     };
     let code = plan.code_bytes();
-    if target == "web"
+    if matches!(target, "web" | "ios" | "macos")
         || !exact_plan::bytecode::instructions(&code)
             .flatten()
             .any(|op| sends(&op))
@@ -86,13 +102,13 @@ pub(crate) fn refusals(plan: &Plan, target: &str, map: Option<&SourceMap>) -> Ve
         return Vec::new();
     }
     let instead = match target {
-        "ios" | "macos" | "android" => {
+        "android" => {
             "Call `share(…)` without `send` there: the sheet opens and the app gets no answer"
         }
         _ => "Copy the text or the link with `copyText` there",
     };
     let message = format!(
-        "`{target}` cannot answer `send … = share(…)` yet. Only the web says how a share ended. {instead}."
+        "`{target}` cannot answer `send … = share(…)` yet. iOS, macOS and the web report the outcome. {instead}."
     );
     let refused = |file: Option<&std::path::Path>, span| {
         let mut error = CompileError::from(contract_lower::LowerError {

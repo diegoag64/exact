@@ -66,8 +66,8 @@ fn check_root_isolation(meta: &serde_json::Value) -> Result<(), String> {
 /// - Only `exact-canvas-painter` and `exact-canvas-painter-dash` may reach
 ///   deferred `exact-canvas-painter` or `exact-gpu-painter` (directly or
 ///   transitively) along resolved normal edges (`LLP 1233.000` D2.2).
-/// - Only `exact-static-web`, the web compiler that no product links, may depend
-///   on `exact-gpu-bake`.
+/// - Only `exact-shader-build`, which the web and Android builds use and no product links, may
+///   depend on `exact-gpu-bake`.
 /// - No workspace member may depend on the deleted legacy crates
 ///   (`exact-textflow`, `exact-svg-filter`, `exact-engine-host`,
 ///   `exact-scene-focus`, `exact-runner`, `taffy`, `exact-kernel`).
@@ -114,7 +114,7 @@ fn check_root_painter_allowlist(meta: &serde_json::Value) -> Result<(), String> 
         if let Some(direct) = normal_edges.get(member_id) {
             for &dep_id in direct {
                 let dep_name = id_to_name.get(dep_id).copied().unwrap_or(dep_id);
-                if dep_name == SHADER_COMPILER && member_name != "exact-static-web" {
+                if dep_name == SHADER_COMPILER && member_name != "exact-shader-build" {
                     return Err(format!("{member_name} depends on the shader compiler {dep_name}"));
                 }
                 if RETIRED_CRATES.contains(&dep_name) {
@@ -228,8 +228,8 @@ fn seeded_boundary_violations_are_refused() {
             }
         })
     };
-    assert!(check_root_isolation(&bakes("exact-static-web")).is_ok());
-    assert!(check_root_painter_allowlist(&bakes("exact-static-web")).is_ok());
+    assert!(check_root_isolation(&bakes("exact-shader-build")).is_ok());
+    assert!(check_root_painter_allowlist(&bakes("exact-shader-build")).is_ok());
     assert!(check_root_painter_allowlist(&bakes("exact-host")).is_err());
 
     // Seed (b): optional disabled dependency (listed in manifest dependencies, absent from resolve.nodes) is admitted.

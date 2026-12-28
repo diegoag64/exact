@@ -15,8 +15,25 @@ pub(super) fn in_text<const SELECT: u32>(
     mounts: &crate::Mounts<'_, SELECT>,
     node: &NodesRow,
 ) -> bool {
+    within(mounts, node, NodeType::Text)
+}
+
+/// Whether an element is inside a button or a link.
+#[cfg(any(not(exact_core_product), target_os = "linux"))]
+pub(super) fn in_button<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
+    node: &NodesRow,
+) -> bool {
+    within(mounts, node, NodeType::Pressable)
+}
+
+fn within<const SELECT: u32>(
+    mounts: &crate::Mounts<'_, SELECT>,
+    node: &NodesRow,
+    kind: NodeType,
+) -> bool {
     let ancestors = mounts.ancestors_until(node.parent, node.arm, None, |_, _, _| false);
-    (ancestors.iter()).any(|&id| mounts.plan.node(id).node_type == NodeType::Text as u8)
+    (ancestors.iter()).any(|&id| mounts.plan.node(id).node_type == kind as u8)
 }
 
 /// Whether the test holds for an element inside a paragraph.
@@ -245,6 +262,7 @@ fn reader_run(p: &Plan, n: &NodesRow) -> bool {
                 | LetterSpacing
                 | TextColor
                 | TextDecorationLine
+                | TextDecorationColor
                 | TextTransform
                 | WhiteSpace
                 | PaddingTop

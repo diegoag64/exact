@@ -89,6 +89,18 @@ fn agree(
             let expected = frame(&mut whole.0, &whole.1, &test_id);
             actual.1 -= *shift.get_or_insert(actual.1 - expected.1);
             assert_eq!(actual, expected, "{at}, {test_id}");
+            let row = format!("r-{day}");
+            if let Answered::Node(Some(_)) = window
+                .0
+                .sync(Question::Find {
+                    test_id: row.clone(),
+                })
+                .unwrap()
+            {
+                let mut actual = frame(&mut window.0, &window.1, &row);
+                actual.1 -= shift.unwrap();
+                assert_eq!(actual, frame(&mut whole.0, &whole.1, &row), "{at}, {row}");
+            }
         }
     }
     assert!((1..29).contains(&seen), "{at}: {seen}");
@@ -139,6 +151,39 @@ fn a_windowed_section_with_an_optional_footer_stands_where_the_full_list_puts_it
                 let at = format!("{at} after {step}");
                 agree(&mut whole, &mut window, true, &at);
                 compare(&mut whole, &mut window, &at);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_windowed_section_with_an_optional_header_stands_where_the_full_list_puts_it() {
+    let body = r#"            header:
+              if day == selected:
+                text "Today"
+            row min-height=52 testId=`r-${day}`:
+              text `Day ${day}`"#;
+    for style in ["grouped", "inset-grouped"] {
+        for column in [Column::Ios, Column::Mac, Column::Web] {
+            let list = format!("listStyle=\"{style}\"");
+            let windowed = format!("{list} virtualized=true estimated-item-height=100");
+            let mut whole = open(column, &source(&list, "", body));
+            let source = source(&windowed, "", body);
+            if column == Column::Ios {
+                let plan = compile(&source);
+                let admission = exact_core_link::admit_ios(&plan, false).unwrap();
+                assert!(admission.missing.is_empty(), "{:?}", admission.missing);
+                exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
+            }
+            let mut window = open(column, &source);
+            compare(&mut whole, &mut window, "first");
+            for (offset, step) in [(50., "choose-12"), (1050., "choose-29")] {
+                scroll(&mut window, offset);
+                for (engine, scene) in [&mut whole, &mut window] {
+                    let node = node_id(engine, step);
+                    send(engine, scene, Event::Press { node });
+                }
+                compare(&mut whole, &mut window, step);
             }
         }
     }

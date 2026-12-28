@@ -150,6 +150,9 @@ class SceneTextArea: UITextView, TextInputView {
 
 @inline(__always) private func textAreaEdited<T>(_: T) {}
 @inline(__always) private func placeSelection<T>(_: T) -> Bool { false }
+@inline(__always) private func replaceVerticalBreaks<T>(_: T, _: NSRange, _: String) -> Bool {
+  false
+}
 @inline(__always) private func editWhole<T>(_: T, _: NSRange, _: String) -> Bool { false }
 
 extension SessionView: UITextViewDelegate {
@@ -158,7 +161,8 @@ extension SessionView: UITextViewDelegate {
     _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
   ) -> Bool {
     guard let area = textView as? SceneTextArea else { return false }
-    return !editWhole(area, range, text) && textInputPermitsEdit(area, replacing: (range, text))
+    return !replaceVerticalBreaks(area, range, text) && !editWhole(area, range, text)
+      && textInputPermitsEdit(area, replacing: (range, text))
   }
   func textViewDidBeginEditing(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }

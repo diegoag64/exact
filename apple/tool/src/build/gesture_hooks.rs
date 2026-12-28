@@ -55,14 +55,15 @@ impl super::SwiftHooks {
         resident: Option<&Recipe>,
     ) {
         let template = own.is_dynamic_core() || resident.is_some_and(|recipe| recipe.live);
-        self.gestures = template || super::needs_gesture_bridge(plan);
-        self.gesture_commits = template || plan_uses_gesture_commits(plan);
+        // A UIKit session can open a reorderable list after linking its text-only seed.
+        let shared_input = own.is_dynamic_core() || resident.is_some_and(|r| !r.kind.draws());
+        self.gestures = shared_input || super::needs_gesture_bridge(plan);
+        self.gesture_commits = shared_input || plan_uses_gesture_commits(plan);
         self.tap_positions = template || plan.uses_tap_positions();
-        self.gesture_cues = template || needs_gesture_cues(plan);
+        self.gesture_cues = shared_input || needs_gesture_cues(plan);
         self.swipe_haptics = template || exact_core_plan::presentation::changes_swipe_cues(plan);
         self.percent_knees = template || exact_core_plan::presentation::percent_knees(plan);
-        // A resident UIKit host can admit its first pan after linking the text seed.
-        self.layout_pan = if template || resident.is_some_and(|recipe| !recipe.kind.draws()) {
+        self.layout_pan = if shared_input {
             Some(LayoutPan {
                 axis: true,
                 selection: true,

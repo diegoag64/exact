@@ -42,6 +42,10 @@ pub enum Align {
     FlexStart,
     FlexEnd,
     Baseline,
+    SafeCenter,
+    SafeEnd,
+    SafeFlexStart,
+    SafeFlexEnd,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Direction {

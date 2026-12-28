@@ -71,11 +71,23 @@ pub use settings::account_settings;
 #[cfg(all(target_vendor = "apple", not(exact_core_product)))]
 #[doc(hidden)]
 pub use settings::store as root_settings;
+#[cfg(exact_box_edges)]
+mod box_edges;
+#[cfg(exact_inset_clip)]
+mod inset_clip;
+#[cfg(all(exact_native, exact_keyboard_context))]
+mod keyboard_context;
+#[cfg(exact_motion_transaction)]
+mod motion_transaction;
+#[cfg(exact_scroll_clip)]
+mod scroll_clip;
 #[cfg(all(exact_native, exact_slider_limits))]
 mod sliders;
 mod snapshot;
 #[cfg(all(exact_native, exact_suggestions))]
 mod suggestions;
+#[cfg(exact_text_size_limit)]
+mod text_sizes;
 #[cfg(all(
     target_vendor = "apple",
     not(exact_core_product),
@@ -84,8 +96,10 @@ mod suggestions;
 mod watch_clock;
 #[cfg(all(
     target_vendor = "apple",
-    not(exact_core_product),
-    any(test, not(feature = "captured-archive"))
+    any(
+        exact_watch_state,
+        all(not(exact_core_product), any(test, not(feature = "captured-archive")))
+    )
 ))]
 mod watch_state;
 #[cfg(all(
@@ -96,11 +110,44 @@ mod watch_state;
 mod widget;
 #[cfg(not(exact_core_no_std))]
 pub mod window;
+pub use exact_core_engine::Picture;
 pub use exact_core_plan::NativeBand;
 pub use revision::*;
 pub use snapshot::*;
 #[cfg(not(exact_core_no_std))]
 pub use {drive::*, window::*};
+
+/// The ordinary, worker and account carriers each lend Swift this prefix while a
+/// request is in flight. Only the resource owns its picture.
+#[repr(C)]
+pub struct CarrierRequest<T>(pub Option<Picture>, pub T);
+
+impl<T> core::ops::Deref for CarrierRequest<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.1
+    }
+}
+
+/// # Safety
+/// `raw` borrows a live CarrierRequest. For a picture, a non-null context transfers
+/// to the resource and `release` must accept it once on any thread, even immediately.
+#[no_mangle]
+pub unsafe extern "C" fn exact_request_picture(
+    raw: *const c_void,
+    context: *mut c_void,
+    release: extern "C" fn(*mut c_void),
+) -> bool {
+    let Some(picture) = &*raw.cast::<Option<Picture>>() else {
+        return false;
+    };
+    if !context.is_null() {
+        let address = context as usize;
+        picture.on_release(move || release(address as *mut c_void));
+    }
+    true
+}
+
 pub const BODY_CEILING: usize = 1_048_576;
 pub type SessionLoader<E> = Loaded<E, fn(&E) -> usize>;
 
@@ -367,7 +414,7 @@ impl<E: Engine> SessionState<E> {
         })
     }
 
-    #[cfg(any(exact_mac_store, exact_live_queries, feature = "ibex-carrier"))]
+    #[cfg(any(test, exact_mac_store, exact_live_queries, feature = "ibex-carrier"))]
     fn ordinary_calls(&mut self) -> Result<Vec<Call<E::Capability>>, String>
     where
         E: Calls,
@@ -1128,6 +1175,7 @@ pub fn bundled_plan(bytes: &[u8]) -> Option<&'static [u8]> {
 
 #[doc(hidden)]
 pub type CoreEngine = core_product::Interim;
+pub use core_product::LAUNCH_TABLES;
 pub const ROUTES_LINKED: bool = cfg!(exact_apple_canvas) || core_product::ROUTES_LINKED;
 /// Give the engine what the host knows. Answers 1 when the session has something to take, 0 when
 /// nothing it reads changed or it is not open yet, and -1 with the session's error when it refuses.
@@ -1212,9 +1260,14 @@ pub unsafe extern "C" fn exact_mac_window_page(
 #[cfg(not(target_os = "android"))]
 #[doc(hidden)]
 pub use exact_core_engine::RowPairConfig;
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+#[doc(hidden)]
+pub use exact_core_engine::{ends_held_state, GONE};
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
-pub use exact_core_engine::{ImageNodeRow, ListAnchor, ListDestination, VectorNodeRow};
+pub use exact_core_engine::{
+    ImageNodeRow, ListAnchor, ListDestination, ParkedInput, VectorNodeRow,
+};
 
 /// Default Apple list row-pair matcher callback (`LLP 1251.000`).
 #[cfg(not(target_os = "android"))]
@@ -1338,6 +1391,8 @@ mod share_handler;
 pub mod tier2_text;
 #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
 mod url_session;
+#[cfg(any(test, all(exact_live_queries, target_os = "watchos")))]
+mod watch_queries;
 
 macro_rules! selected_session {
     ($engine:ty) => {

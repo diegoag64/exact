@@ -401,7 +401,22 @@ impl Simulator {
         Self::named(&format!("applier-{}", std::process::id()))
     }
     pub fn named(session: &str) -> Result<Self> {
-        let mut simulator = Self::unbooted(session, true)?;
+        Self::named_on(session, pin())
+    }
+
+    /// The standard phone predates vertical bars. Exercise them on the first Duo runtime.
+    pub fn duo(session: &str) -> Result<Self> {
+        Self::named_on(
+            session,
+            SimulatorPin {
+                device_type: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+                runtime: "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
+            },
+        )
+    }
+
+    fn named_on(session: &str, pin: SimulatorPin<'static>) -> Result<Self> {
+        let mut simulator = Self::unbooted(session, true, pin)?;
         if simulator.id.is_empty() {
             simulator.fresh_boot(2, Self::boot)?;
         }
@@ -410,14 +425,14 @@ impl Simulator {
 
     /// Own one newly created device, with no borrowed-device or boot-retry path.
     pub fn fresh_named(session: &str) -> Result<Self> {
-        let mut simulator = Self::unbooted(session, false)?;
+        let mut simulator = Self::unbooted(session, false, pin())?;
         simulator.fresh_boot(1, Self::boot)?;
         Ok(simulator)
     }
 
     /// Like `fresh_named`, with an iPad, which takes the pointer of a UI test.
     pub fn pad(session: &str) -> Result<Self> {
-        let mut simulator = Self::unbooted(session, false)?;
+        let mut simulator = Self::unbooted(session, false, pin())?;
         simulator.pin.device_type =
             "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB";
         simulator.fresh_boot(1, Self::boot)?;
@@ -426,7 +441,7 @@ impl Simulator {
 
     /// UI tests can start once SpringBoard runs, while a cold device finishes migration.
     pub fn named_for_automation(session: &str) -> Result<Self> {
-        let mut simulator = Self::unbooted(session, true)?;
+        let mut simulator = Self::unbooted(session, true, pin())?;
         if simulator.id.is_empty() {
             simulator.fresh_boot(1, Self::boot_for_automation)?;
         }
@@ -450,8 +465,7 @@ impl Simulator {
         })
     }
 
-    fn unbooted(session: &str, allow_borrowed: bool) -> Result<Self> {
-        let pin = pin();
+    fn unbooted(session: &str, allow_borrowed: bool, pin: SimulatorPin<'static>) -> Result<Self> {
         let selection = pin.validate(&simctl(INVENTORY_ARGS)?)?;
         eprintln!("{selection}");
         let id = match allow_borrowed.then(|| std::env::var("EXACT_TEST_BOOTED_SIMULATOR")) {

@@ -478,6 +478,77 @@ fn the_swift_host_defers_prewarm_follows_unlock_coalesces_wakes_and_keeps_no_ans
     assert!(report.is_empty(), "{report}");
 }
 
+#[test]
+#[ignore = "compiles the Swift account delegate and picture store with swiftc"]
+fn account_pictures_limit_the_body_and_decode_only_successful_replies() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.swift");
+    let program = dir.path().join("pictures");
+    std::fs::write(&main, r##"
+import Foundation
+
+var installs = 0
+@discardableResult func exact_request_picture(
+  _ request: UnsafeMutableRawPointer, _ context: UnsafeMutableRawPointer?,
+  _ drop: @escaping (UnsafeMutableRawPointer?) -> Void
+) -> Bool {
+  if let context {
+    installs += 1
+    drop(context)
+  }
+  return true
+}
+
+let url = URL(string: "https://photos.example/thumb")!
+let session = URLSession(configuration: .ephemeral)
+let store = SourcePictures()
+let request = Unmanaged.passUnretained(store).toOpaque()
+var answers: [(Int32, Data)] = []
+let tasks = AccountOriginTasks(
+  answered: { _, status, _, body in answers.append((status, body)) }, ceiling: 64)
+
+func answer(_ status: Int, _ chunks: Data...) -> (Int32, Data) {
+  answers.removeAll()
+  let task = tasks.admit(1, request, picture: store.receive(request)) { session.dataTask(with: url) }!
+  let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+  tasks.urlSession(session, dataTask: task, didReceive: response) { _ in }
+  for chunk in chunks { tasks.urlSession(session, dataTask: task, didReceive: chunk) }
+  tasks.urlSession(session, task: task, didCompleteWithError: nil)
+  task.cancel()
+  precondition(answers.count == 1)
+  return answers[0]
+}
+
+let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGPY0pPynxLMMGrAqAGjBgwXAwAP5aMfd8NQ3AAAAABJRU5ErkJggg==")!
+let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#
+let limit = Data(repeating: 0, count: 16 * 1024 * 1024)
+let over = answer(200, limit, Data([1]))
+precondition(over.0 == -3 && String(decoding: over.1, as: UTF8.self).contains("16777216"), "ceiling")
+for body in [limit, Data(), Data("<html>Sign in</html>".utf8), Data(svg.utf8)] {
+  let result = answer(200, body)
+  precondition(result == (-4, Data("the reply is no picture".utf8)), "invalid picture: \(body.count)")
+}
+precondition(answer(401, png) == (401, Data()) && installs == 0, "unauthorized body")
+let ok = answer(200, png)
+let record = try JSONSerialization.jsonObject(with: ok.1) as! [String: Any]
+precondition(ok.0 == 200 && installs == 1 && record["width"] as? Int == 16, "picture")
+session.invalidateAndCancel()
+"##).unwrap();
+    let sources = [
+        manifest().join("swift/AccountOriginHost.swift"),
+        manifest().join("../image-pipeline/ImagePixels.swift"),
+        manifest().join("../image-pipeline/SourcePictures.swift"),
+        main,
+    ];
+    swiftc(
+        dir.path(),
+        &["swiftc"],
+        &sources,
+        &["-o", program.to_str().unwrap()],
+    );
+    assert!(Command::new(program).status().unwrap().success());
+}
+
 /// Each mutation, applied to the host's source, and the harness line that must catch it.
 const SEEDS: [(&str, &str, &str, &str); 15] = [
     (

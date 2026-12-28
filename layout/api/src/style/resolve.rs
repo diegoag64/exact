@@ -103,6 +103,17 @@ impl BoxStyle {
         self.min_size[axis].is_intrinsic_keyword() || self.max_size[axis].is_intrinsic_keyword()
     }
 
+    /// The `enough` for the widths of the content of a box with intrinsic bounds: they read the
+    /// exact minimum, unless the box is at least as wide as its content unwrapped.
+    pub fn enough_for_bounds(&self) -> LayoutUnit {
+        let widest = LengthValue::Keyword(SizeKeyword::MaxContent);
+        if self.min_size[0] == widest && !self.max_size[0].is_intrinsic_keyword() {
+            LayoutUnit::MAX
+        } else {
+            LayoutUnit::MIN
+        }
+    }
+
     /// Whether the max-content contribution of the box follows from the max-content width of
     /// its content alone. A sizing keyword, a ratio, a table or a replaced box can read the
     /// minimum too.

@@ -62,7 +62,7 @@ mod signing {
             packages.apple_sign_in = true;
             fs::write(
                 &inputs,
-                crate::plist::module_entitlements(&packages, "test.probe", true),
+                crate::plist::module_entitlements(&packages, "test.probe", true, &[]),
             )
             .map_err(|e| e.to_string())?;
             files.push((&inputs, out));

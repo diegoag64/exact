@@ -691,8 +691,10 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
   private var boxPaint: LabelPaint?
 
   func resetForRecycle(live: Bool = false) {
+    clearMacCollection()
     let reader = MacParagraph.reader(self)
     reader?.removeFromSuperview()
+    bindMacNumber(self, 0)
     backgroundTransition.reset()
     axHidden = false
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
@@ -828,6 +830,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
     guard let label, !label.text.isEmpty, reader == nil || label.runs.hasPills else {
       return clearDisplay()
     }
+    if presentMacNumber(self, label) { return clearDisplay() }
     paintBitmap(drawing, target: trimInk) { scale, space in
       if allowDefer, deferMacScrollText(self) { return nil }
       let ink =
@@ -1222,6 +1225,8 @@ class SceneBitmapView: SceneDrawingView {
 // An app with a heading links the concrete overloads.
 @inline(__always) func headingRole<T>(_ role: T) -> T { role }
 @inline(__always) func macHeadingLevel<T>(_: @autoclosure () -> T) -> Int? { nil }
+@inline(__always) func bindMacNumber<T>(_: T, _: UInt32) {}
+@inline(__always) private func presentMacNumber<T, L>(_: T, _: L) -> Bool { false }
 // An app with a labelled text links the concrete overload.
 @inline(__always) func macName<T>(_: @autoclosure () -> T) -> String? { nil }
 // Pills that hear a press link these.

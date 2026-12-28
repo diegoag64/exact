@@ -361,6 +361,75 @@ impl WgpuDevice {
         diagnostic(id, source, info, origin)
     }
 
+    pub(crate) fn copy_blocks(&self, encoder: &mut wgpu::CommandEncoder, command: &Command) {
+        use Command::*;
+        let (source, target, offset, pitch, region, layer, mip) = match command {
+            CopyBlocks { source, target } => {
+                let desc = &self.resources.textures[&target.index].1;
+                let region = Rect {
+                    x: 0,
+                    y: 0,
+                    width: desc.size.width,
+                    height: desc.size.height,
+                };
+                (
+                    source,
+                    target,
+                    0,
+                    desc.format.row_bytes(region.width) as u32,
+                    region,
+                    0,
+                    0,
+                )
+            }
+            CopyBlockRegion {
+                source,
+                target,
+                offset,
+                bytes_per_row,
+                region,
+                layer,
+                mip,
+            } => (
+                source,
+                target,
+                *offset,
+                *bytes_per_row,
+                region.clone(),
+                *layer,
+                *mip,
+            ),
+            _ => unreachable!("expected a compressed buffer copy"),
+        };
+        let (texture, desc) = &self.resources.textures[&target.index];
+        let (bw, bh) = desc.format.block_size();
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.resources.buffers[&source.index],
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: mip,
+                origin: wgpu::Origin3d {
+                    x: region.x,
+                    y: region.y,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: region.width.next_multiple_of(bw),
+                height: region.height.next_multiple_of(bh),
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     pub(crate) fn command(&mut self, frame: &Frame, index: usize) -> Option<Presentation> {
         use Command::*;
         match &frame.commands[index] {
@@ -388,7 +457,11 @@ impl WgpuDevice {
                         _ => 1,
                     },
                     sample_count: cv::samples(d.samples),
-                    dimension: wgpu::TextureDimension::D2,
+                    dimension: if d.shape() == TextureShape::Volume {
+                        wgpu::TextureDimension::D3
+                    } else {
+                        wgpu::TextureDimension::D2
+                    },
                     format: cv::format(d.format),
                     usage: cv::texture_usage(d.usage),
                     view_formats: &[],
@@ -400,7 +473,7 @@ impl WgpuDevice {
             CreateTextureView(h, t) => {
                 let (texture, d) = &self.resources.textures[&t.index];
                 // A view of an array is an array view, whatever its layer count.
-                let dimension = (d.layers > 0).then_some(wgpu::TextureViewDimension::D2Array);
+                let dimension = (d.layers > 0).then(|| cv::dimension(d.shape()));
                 #[cfg(debug_assertions)]
                 let dimension = dimension.filter(|_| self.seed_layers != 2);
                 let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -417,7 +490,7 @@ impl WgpuDevice {
             } => {
                 let (tex, d) = &self.resources.textures[&texture.index];
                 // A view of an array is an array view, whatever its layer count.
-                let dimension = (d.layers > 0).then_some(wgpu::TextureViewDimension::D2Array);
+                let dimension = (d.layers > 0).then(|| cv::dimension(d.shape()));
                 #[cfg(debug_assertions)]
                 let dimension = dimension.filter(|_| self.seed_layers != 2);
                 let view = tex.create_view(&wgpu::TextureViewDescriptor {
@@ -459,6 +532,10 @@ impl WgpuDevice {
                     }),
                 );
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            MultiDrawIndexedIndirectCount(..) | MultiDrawIndirectCount(..) => {
+                unreachable!("inside render pass")
+            }
             CreateShaderModule(..) => self.create_shader(frame, index),
             #[cfg(not(target_arch = "wasm32"))]
             CreateBakedShaderModule(..) => self.create_shader(frame, index),
@@ -487,6 +564,9 @@ impl WgpuDevice {
                                             .expect("validated nonzero buffer binding size"),
                                     ),
                                 })
+                            }
+                            BindingResource::TextureHeap(_) => {
+                                unreachable!("native texture heap refused by check_limits")
                             }
                             BindingResource::Texture(h) => {
                                 wgpu::BindingResource::TextureView(&self.resources.views[&h.index])
@@ -630,7 +710,9 @@ impl WgpuDevice {
                 size,
                 into,
             } => self.read_buffer(index, *buffer, *offset, *size, *into),
-            BeginRenderPass(_)
+            CopyBlocks { .. }
+            | CopyBlockRegion { .. }
+            | BeginRenderPass(_)
             | SetPipeline(_)
             | SetBindGroup(..)
             | SetVertexBuffer(..)
@@ -765,6 +847,24 @@ impl WgpuDevice {
                     Command::DrawIndirect(h, o) => {
                         pass.draw_indirect(&self.resources.buffers[&h.index], *o)
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Command::MultiDrawIndirectCount(h, o, count, co, max) => pass
+                        .multi_draw_indirect_count(
+                            &self.resources.buffers[&h.index],
+                            *o,
+                            &self.resources.buffers[&count.index],
+                            *co,
+                            *max,
+                        ),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Command::MultiDrawIndexedIndirectCount(h, o, count, co, max) => pass
+                        .multi_draw_indexed_indirect_count(
+                            &self.resources.buffers[&h.index],
+                            *o,
+                            &self.resources.buffers[&count.index],
+                            *co,
+                            *max,
+                        ),
                     Command::DrawIndexedIndirect(h, o) => {
                         pass.draw_indexed_indirect(&self.resources.buffers[&h.index], *o)
                     }

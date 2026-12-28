@@ -199,7 +199,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if const { SELECT & HOST_COMMANDS != 0 && (ANDROID_URL_BRIDGE || NATIVE_SHARE) } {
             if let Some(state) = self.state.as_mut() {
                 state.commands.retain(|(name, args)| {
-                    !(name == "openURL" && args.len() == 1 || NATIVE_SHARE && name == "share")
+                    !(name == "openURL" && args.len() == 1
+                        || NATIVE_SHARE && name == "share"
+                        || cfg!(exact_show_file) && name == "showFile")
                 });
             }
         }

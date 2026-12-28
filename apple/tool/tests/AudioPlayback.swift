@@ -399,11 +399,15 @@ struct AudioPlayback {
     try files.createDirectory(
       at: bundle.appendingPathComponent("assets"), withIntermediateDirectories: true)
     defer { try? files.removeItem(at: bundle) }
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.soloAmbient)
     weak var retired: SceneAudioView?
     try autoreleasepool {
       let view = SceneAudioView()
       retired = view
       try view.audio.checkPlayback(bundle)
+      precondition(
+        session.category == .soloAmbient, "an app without audio_session changed the category")
       try view.audio.checkSystemPause(bundle)
       view.audio.checkPosition(bundle)
     }

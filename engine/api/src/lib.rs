@@ -122,6 +122,14 @@ pub type Node = u32;
 #[cfg(any(exact_native, not(any(exact_core_no_std, exact_core_product))))]
 pub const MAX_NATIVE_KEY_BYTES: usize = 256;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowPlacement {
+    #[default]
+    Automatic,
+    Tab,
+    Separate,
+}
+
 /// Commit-drained outbound window intent emitted by a session (`LLP 1212.000` D3/D4).
 /// Never stored in `scene/tables/scene.json` so whole-snapshot replay cannot double-fire it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +139,8 @@ pub enum WindowIntent {
         url: String,
         target_id: Option<String>,
         reuse: bool,
+        #[serde(default)]
+        placement: WindowPlacement,
         issued_epoch: u64,
     },
     /// Closes this window. An action asks with `close()`. A sign-out in another window asks the
@@ -205,7 +215,8 @@ pub enum Event {
     KeyboardHeight {
         points: Option<f32>,
     },
-    /// An authored file selection in the native metadata format. None cancels the picker.
+    /// An authored file selection in the native metadata format. None cancels the picker, and an
+    /// empty `wire` reports that the files could not be copied.
     #[cfg(not(exact_core_no_std))]
     Pick {
         node: Node,
@@ -296,7 +307,7 @@ pub enum FieldAction {
     Blur(Option<(Node, u32)>),
     Submit,
     Control(ControlEdit),
-    /// The start or the end of a press on a shown range.
+    /// The pointer over a shown element.
     #[cfg(feature = "contact-input")]
     Contact(Box<Contact>),
     Choose(Box<FieldChoice>),
@@ -330,6 +341,22 @@ pub struct MouseRelease {
     pub detail: u32,
 }
 
+impl Contact {
+    /// Whether `next` is a move that can stand for this one too.
+    pub fn joins(&self, next: &Self) -> bool {
+        matches!(self.edge, ContactEdge::Move | ContactEdge::Over)
+            && (self.edge, self.pointer, self.at.modifiers)
+                == (next.edge, next.pointer, next.at.modifiers)
+    }
+}
+
+impl ContactEdge {
+    /// Whether the press is over.
+    pub fn ends(self) -> bool {
+        matches!(self, Self::Up | Self::Cancel)
+    }
+}
+
 impl MouseRelease {
     pub fn press(self, node: Node) -> Event {
         Event::MousePress {
@@ -348,7 +375,7 @@ impl MouseRelease {
     }
 }
 
-/// The start or the end of a press that a host tells an app.
+/// The pointer over an element, as a host tells it to an app.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
     pub edge: ContactEdge,
@@ -356,11 +383,17 @@ pub struct Contact {
     pub pointer: PointerType,
     /// From 0 to 1.
     pub pressure: f32,
+    /// How far it is from its last event.
+    pub moved: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContactEdge {
     Down,
+    /// It moved during the press.
+    Move,
+    /// It moved with no button down.
+    Over,
     Up,
     /// The system or the app ended the press.
     Cancel,

@@ -1336,3 +1336,31 @@ fn an_edit_shows_in_a_text_as_wide_as_all_its_words() {
         assert_fresh_in(ConstraintSpace::default(), tree.clone(), &edits);
     }
 }
+
+/// The last edit lays out a box twice in one turn. The text in it keeps no answer from before the
+/// edit.
+#[test]
+fn an_edit_leaves_no_older_answer_in_a_record() {
+    let page = |w| {
+        let mut s = sized(w, LengthValue::Auto);
+        s.display = Display::Grid;
+        s.grid.columns = vec![GridTrackSize::Length(px(60.)), GridTrackSize::Fr(2.)];
+        s
+    };
+    let wide = text(sized(px(144.), LengthValue::Auto), 8);
+    let mut held = style(Display::Block);
+    held.min_size[0] = px(40.);
+    let inner = node(style(Display::Flex), vec![node(held, vec![wide])]);
+    let item = node(style(Display::Flex), vec![inner]);
+    let root = node(
+        page(LengthValue::Auto),
+        vec![item, text(style(Display::Block), 1)],
+    );
+    let edits = [
+        Edit::Text(5, 6),
+        Edit::Text(4, 9),
+        Edit::Style(0, page(px(140.))),
+        Edit::Text(4, 5),
+    ];
+    assert_kept(&root, &edits);
+}

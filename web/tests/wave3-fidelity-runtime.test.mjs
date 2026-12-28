@@ -76,7 +76,7 @@ function instantiateReveal(scrollBehavior = 'auto') {
   }));
   const source = ['list-window-item.js', 'reveal-row.js'].map(f => readFileSync(resolve(root, 'web/src', f), 'utf8')).join('\n')
     // The page windows no list.
-    .replace(/\/\*windows\{\*\/.*?\/\*\}else\{\*\/(.*?)\/\*\}windows\*\//, '$1');
+    .replace(/\/\*(windows|across)\{\*\/.*?\/\*\}else\{\*\/(.*?)\/\*\}\1\*\//gs, '$2');
   const seek = new Function('focusById', 'beginReveal', `${source}\nreturn seek;`)((id, key, run) => run(node), () => {});
   return (behavior, offset) => {
     node.scrollTop = 0;
@@ -263,6 +263,25 @@ test('destroying the page reader cancels pending and later calls', async () => {
   expect(tab.closed).toBe(true);
   await expect(pending).rejects.toThrow('Cancelled');
   await expect(open()).rejects.toThrow('Cancelled');
+});
+
+test('sign-out retires the clipboard before another login makes a call', async () => {
+  let login = new AbortController();
+  const retired = [];
+  const host = modules({}, {
+    clipboard: async () => ({implementation() {
+      const owner = login;
+      return { writeText() {}, destroy() { retired.push(owner); } };
+    }}),
+  }, {}, {}, { login: () => login });
+  await host.call('clipboard', 'writeText', [{text: 'first'}]);
+  login.abort();
+  expect(retired).toEqual([login]);
+  login = new AbortController();
+  await host.call('clipboard', 'writeText', [{text: 'second'}]);
+  host.destroy();
+  expect(retired).toHaveLength(2);
+  expect(retired[1]).toBe(login);
 });
 
 test('modules.js drops a queued call that its caller gave up on, and passes the signal to one that runs', async () => {

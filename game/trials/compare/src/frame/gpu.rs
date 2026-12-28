@@ -280,7 +280,7 @@ impl<D: Device> Scene<D> {
         self.submitted += 1;
         let start = Instant::now();
         self.device.submit(SubmissionId(self.submitted), &frame);
-        drop(frame);
+        self.renderer.reuse(frame);
         let replies = self.device.poll();
         let submit = start.elapsed().as_nanos() as u64;
         let cpu = cpu() - cpu_before;
@@ -330,6 +330,7 @@ impl<D: Device> Scene<D> {
             .renderer
             .frame(&self.sim, &self.view, 1.0, self.target());
         self.submit(&frame)?;
+        self.renderer.reuse(frame);
         self.wait()?;
         Ok([whole - synced, synced])
     }

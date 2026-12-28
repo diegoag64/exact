@@ -4,8 +4,8 @@
 
 A game world reads one pointer by default. A world can opt in to follow several
 fingers in the same view, so a player can steer with one thumb and jump with
-the other, or drag several pieces at once. On iOS a world can receive two
-fingers. On Android and the web it can receive every finger, up to sixteen.
+the other, or drag several pieces at once. On iOS, Android and the web a world can
+receive every finger, up to sixteen.
 
 ## Two fingers on iOS
 
@@ -25,16 +25,16 @@ named `arena`:
 ```
 
 Each name in `apple.twoFingerWorlds` must be a key in `worlds`. Surfaces
-outside the list keep their single primary pointer.
+outside both contact lists keep their single primary pointer.
 
 `exact check` rejects duplicate entries. `exact check ios` and the iOS build
 also reject undeclared surfaces and report `check.finding` at the first
 undeclared name. Run `exact build ios --plan` to check the list without
 signing the app.
 
-## Every finger on Android and the web
+## Every finger on iOS, Android and the web
 
-For an Android app, list the surface under `multiTouchWorlds`:
+For an iOS or Android app, list the surface under `multiTouchWorlds`:
 
 ```json
 {
@@ -45,8 +45,9 @@ For an Android app, list the surface under `multiTouchWorlds`:
 }
 ```
 
-`exact check` refuses this key on iOS, macOS, Linux and Windows. On iOS, use
-`apple.twoFingerWorlds` instead.
+`exact check` refuses this key on macOS, Linux and Windows. On iOS, list a surface
+under either `multiTouchWorlds` or `apple.twoFingerWorlds`. A surface listed in
+both fails the check.
 
 For a web page, add `multiTouch: true` to its `page.mjs`. The key in `app.json`
 has no effect on the web, and `exact check web` warns about it. Set
@@ -95,15 +96,12 @@ fn tick(w: &mut World, input: &Input, _: &()) {
     let mut controls = w.resource_mut::<Controls>();
     for (slot, p) in input.player(Player(0)).contacts() {
         let held = matches!(p.phase, PointerPhase::Down | PointerPhase::Move);
-        match slot {
-            ContactSlot::First => {
-                controls.steering = held;
-                controls.position = p.position[0];
-            }
-            ContactSlot::Second => {
-                controls.jump_held = held;
-                controls.jumps += u32::from(p.phase == PointerPhase::Down);
-            }
+        if slot == ContactSlot::First {
+            controls.steering = held;
+            controls.position = p.position[0];
+        } else if slot == ContactSlot::Second {
+            controls.jump_held = held;
+            controls.jumps += u32::from(p.phase == PointerPhase::Down);
         }
     }
 }
@@ -117,18 +115,15 @@ pointer through `pointers()`, and `contacts()` yields nothing.
 
 ## Record and test without a device
 
-The iOS build tool (`exact-apple-tool`) compiles the app's world archive with
-`--cfg=exact_game_two_contacts` whenever any surface opts in, so recordings of
-its fixed ticks keep both contacts. To read those recordings, or to run a test
-that calls `contacts()`, in a build with no Apple host, pass the same
-configuration to Cargo:
+For a two-finger recording or test, pass the same flag to Cargo that the iOS
+builder uses for `apple.twoFingerWorlds`:
 
 ```sh
 RUSTFLAGS=--cfg=exact_game_two_contacts cargo test
 ```
 
-Without it, `contacts()` yields nothing. For a multi-touch world, which the
-Android and web builds configure the same way, pass both:
+For a multi-touch recording or test, pass both flags. The iOS, Android and
+web builders set them when you opt in to multi-touch.
 
 ```sh
 RUSTFLAGS='--cfg=exact_game_two_contacts --cfg=exact_game_multi_touch' cargo test

@@ -77,7 +77,11 @@ mod apply_work;
 #[cfg(all(not(exact_core_no_std), any(not(target_os = "ios"), exact_native)))]
 mod entry_index;
 #[cfg(not(exact_core_no_std))]
+pub mod fixed;
+#[cfg(not(exact_core_no_std))]
 mod placement;
+#[cfg(not(exact_core_no_std))]
+pub mod points;
 #[cfg(not(exact_core_no_std))]
 pub mod stacking;
 #[cfg(not(exact_core_no_std))]
@@ -168,6 +172,7 @@ scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
 pub enum OptionalHeaders {
+    Collections(bool, bool, bool, bool, bool, bool),
     Native(bool, bool, bool, bool, bool, bool, bool),
     Standalone(bool, bool, bool, bool, bool, bool),
 }

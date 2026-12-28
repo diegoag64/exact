@@ -62,8 +62,8 @@ fn text_px_width_follows_known_fonts_styles_and_branches() {
     }
     let styled = "style Day\n  width=48 font-size=\"-exact-body\"\ncomponent App\n  view\n    column\n      text \"Mon\" class=Day\n      text \"Tue\" class=Day width=\"3rem\"\n      text \"Wed\" class=Day font-size=16\n";
     assert_eq!(warned(styled), [("lower-text-px-width".into(), 6)]);
-    let reused = "component Day\n  view\n    text \"Mon\" font-size=\"-exact-body\" width=48\ncomponent App\n  view\n    row\n      Day()\n      Day()\n";
-    assert_eq!(warned(reused), [("lower-text-px-width".into(), 3)]);
+    let reused = "component App\n  view\n    row\n      Day()\n      Day()\ncomponent Day\n  view\n    text \"Mon\" font-size=\"-exact-body\" width=48\n";
+    assert_eq!(warned(reused), [("lower-text-px-width".into(), 8)]);
 }
 
 #[test]

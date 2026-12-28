@@ -104,6 +104,7 @@ struct Probe {
   }
 
   static func checkUnspecifiedSize() async {
+    precondition(textSizeCategory(13) == nil)
     let session = SessionView()
     session.traitOverrides.preferredContentSizeCategory = .unspecified
     session.updateTraitsIfNeeded()
@@ -115,6 +116,8 @@ struct Probe {
       (readerKey, reader), (extraSmallKey, .extraSmall),
       (xxxlKey, min(reader, .extraExtraExtraLarge)),
     ] {
+      let drawn = textSizeTraits(session.traitCollection, upTo: textSizeCategory(key >> 8))
+      precondition(drawn.preferredContentSizeCategory == category)
       button.traitOverrides.preferredContentSizeCategory = category
       await check(startup.measurement!, button, key)
     }
@@ -204,6 +207,10 @@ struct Probe {
       ("שלום", false), ("á", false), ("a\u{0301}", false), ("Save العربية", true),
       ("Save العربية", false), ("こんにちは世界のみなさん今日は", false), ("Add a little", false),
     ]
+    let largest = [("Continue", false), ("Continue", true)]
+    precondition(
+      buttonConfiguration(style: 8, size: 0).buttonSize
+        == UIButton.Configuration.borderedProminent().buttonSize)
     let bordered =
       captions + [
         ("Reveal character", false), ("Hide", false),
@@ -225,7 +232,9 @@ struct Probe {
       ])
       let symbol = UIImage(systemName: "star.fill", compatibleWith: traits)!
       let before = captures.value
-      let parts = bordered.flatMap { $0.0.components(separatedBy: " ") }.filter { !$0.isEmpty }
+      let parts = (bordered + largest).flatMap { $0.0.components(separatedBy: " ") }.filter {
+        !$0.isEmpty
+      }
       let titles = Dictionary(uniqueKeysWithValues: faces.map { ($0, parts) })
       let snapshot = ButtonSnapshot(faces: titles, traits: traits, symbols: ["star": symbol])!
       precondition(captures.value == before + faces.count)
@@ -237,7 +246,8 @@ struct Probe {
         snapshot.measure(ButtonFace(style: 1, size: 1), title: "Unknown", symbol: .zero, width: -1)
           == nil)
       for face in faces {
-        let samples = face.style == 6 ? bordered : captions
+        var samples = face.style == 6 ? bordered : captions
+        if face.style == 8 && face.size == 4 { samples += largest }
         for (text, image) in samples {
           let dimensions = image ? symbol.size : .zero
           let natural = await worker(snapshot, face, text, dimensions, -1)
@@ -267,7 +277,8 @@ struct Probe {
           }
           let mounted = UIButton(type: .system)
           mounted.traitOverrides.preferredContentSizeCategory = category
-          var visible = buttonConfiguration(style: face.style, size: face.size)
+          var visible = buttonConfiguration(
+            style: face.style, size: text == "Continue" ? 5 : face.size)
           visible.title = config.title
           visible.image = config.image
           // An authored accent changes the face's color, never its size.

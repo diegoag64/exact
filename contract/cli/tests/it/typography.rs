@@ -420,23 +420,13 @@ fn text_box_trims_a_paragraph_to_its_edges() {
     }
 }
 
-/// A trimmed paragraph split across an ancestor's columns is cut at its outer
-/// ends only, as `box-decoration-break: slice` has it (Inline Layout 3 §4.2):
-/// four 12 pt lines in 24 pt columns, the first column losing the first
-/// CSS `text-wrap-style` (LLP 1001 §6): `auto | balance`; Chrome's other
-/// breakers and the old `normal` are refused with what is implemented.
 #[test]
 fn unsupported_text_wrap_styles_name_the_css_values_we_support() {
-    for (attr, value) in [
-        ("text-wrap-style", "normal"),
-        ("text-wrap-style", "pretty"),
-        ("text-wrap", "stable"),
-    ] {
+    for (attr, value) in [("text-wrap-style", "normal"), ("text-wrap", "stable")] {
         let source = format!("component App\n  view\n    text \"Hello\" {attr}=\"{value}\"\n");
         let error = contract::compile(&source).unwrap_err();
         assert!(
-            error.message.contains("\"auto\", \"balance\"")
-                || error.message.contains("implements `auto` and `balance`"),
+            error.message.contains("\"auto\", \"balance\", \"pretty\""),
             "{error}"
         );
     }

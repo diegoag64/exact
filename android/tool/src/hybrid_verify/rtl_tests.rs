@@ -17,7 +17,7 @@ fn localized(languages: &[&str]) -> (tempfile::TempDir, exact_plan::Plan) {
     let base = languages[0];
     fs::write(
         app.with_file_name("app.json"),
-        format!(r#"{{"app":{{"id":"dev.exact.rtl","name":"RTL"}},"lang":"{base}"}}"#),
+        format!(r#"{{"app":{{"id":"dev.exact.rtl","name":"RTL"}},"strings":{{"base":"{base}"}}}}"#),
     )
     .unwrap();
     fs::write(&app, "component App:\n  view:\n    text t(\"hi\")\n").unwrap();
@@ -27,26 +27,45 @@ fn localized(languages: &[&str]) -> (tempfile::TempDir, exact_plan::Plan) {
 
 #[test]
 fn a_right_to_left_language_turns_native_layouts_without_any_module() {
-    for (languages, turns) in [
-        (&["en", "ar"][..], true),
-        (&["en", "he"], true),
-        (&["en", "fr"], false),
-    ] {
-        let (dir, plan) = localized(languages);
+    for tag in ["en", "ar", "he"] {
+        let (dir, plan) = localized(&[tag]);
         let out = dir.path().join("staged");
         stage_android_native_views(&plan, &dir.path().join("app"), &out).unwrap();
-        assert_eq!(out.exists(), turns, "{languages:?}");
-        if turns {
-            let manifest = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
-            assert_eq!(manifest.matches("supportsRtl").count(), 1);
-            assert!(manifest.contains(r#"<application android:supportsRtl="true""#));
+        assert_eq!(out.exists(), tag != "en");
+        if out.exists() {
+            let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+            assert_eq!(xml.matches("supportsRtl").count(), 1);
+            assert!(xml.contains(r#"android:supportsRtl="true""#));
+            assert!(!xml.contains("localeConfig"));
+            assert!(!out.join("sounds.zip").exists());
         }
     }
 }
 
 #[test]
+#[ignore = "requires the Android SDK and aapt2"]
+fn settings_offer_the_catalogs_even_when_both_read_left_to_right() {
+    for (languages, turns) in [
+        (&["en", "ar"][..], true),
+        (&["en", "he"], true),
+        (&["en", "fr-CA"], false),
+    ] {
+        let (dir, plan) = localized(languages);
+        let out = dir.path().join("staged");
+        stage_android_native_views(&plan, &dir.path().join("app"), &out).unwrap();
+        let xml = fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+        assert!(
+            xml.contains(r#"android:localeConfig="@xml/exact_locales""#),
+            "{xml}"
+        );
+        assert_eq!(xml.contains("supportsRtl"), turns);
+        assert!(out.join("sounds.zip").exists());
+    }
+}
+
+#[test]
 fn an_apk_supports_right_to_left_layouts_exactly_with_the_language() {
-    let verify = |languages: &[&str], flag: &str| {
+    let check = |languages: &[&str], flag: &str, tags: &[&str], edit: fn(&mut MockTools)| {
         let opts = HybridVerifyOptions {
             unstripped_android: Some("android.so".into()),
             ..Default::default()
@@ -68,8 +87,18 @@ fn an_apk_supports_right_to_left_layouts_exactly_with_the_language() {
         let element = tools.tree.find("      E: application").unwrap();
         let attributes = element + tools.tree[element..].find('\n').unwrap() + 1;
         tools.tree.insert_str(attributes, flag);
+        if !tags.is_empty() {
+            tools.tree.insert_str(attributes, "        A: http://schemas.android.com/apk/res/android:localeConfig(0x0101065b)=@0x7f010000\n");
+            let mut xml = String::from("  E: locale-config (line=1)\n");
+            for tag in tags {
+                xml.push_str(&format!("      E: locale (line=1)\n        A: http://schemas.android.com/apk/res/android:name(0x01010003)=\"{tag}\"\n"));
+            }
+            tools.languages = Some(xml);
+        }
+        edit(&mut tools);
         let apk = build_zip(
             &[
+                (crate::activity::LOCALES, b"config", 0),
                 ("AndroidManifest.xml", b"manifest", 0),
                 ("resources.arsc", b"res", 0),
                 (
@@ -84,11 +113,29 @@ fn an_apk_supports_right_to_left_layouts_exactly_with_the_language() {
         );
         verify_hybrid_with(&apk, &opts, &exp, &tools).map(|_| ())
     };
-    verify(&["en", "ar"], FLAG).unwrap();
-    verify(&["en", "fr"], "").unwrap();
+    let verify =
+        |languages: &[&str], flag: &str, tags: &[&str]| check(languages, flag, tags, |_| {});
+    let ar = &["en", "ar"];
+    let fr = &["en", "fr"];
+    verify(ar, FLAG, ar).unwrap();
+    verify(fr, "", fr).unwrap();
+    let wrong_file = check(ar, FLAG, ar, |tools| {
+        tools.tree = tools.tree.replace("@0x7f010000", "@0x7f010001");
+    });
+    let wrong_element = check(ar, FLAG, ar, |tools| {
+        let xml = tools.languages.as_mut().unwrap();
+        *xml = xml.replacen("E: locale ", "E: other ", 1);
+    });
+    assert!(
+        wrong_file.is_err() && wrong_element.is_err(),
+        "wrong file {wrong_file:?}, wrong element {wrong_element:?}"
+    );
+    for tags in [&[][..], &["en"][..], fr] {
+        assert!(verify(ar, FLAG, tags).unwrap_err().contains("localeConfig"));
+    }
     for flag in ["", &FLAG.replace("true", "false"), &FLAG.repeat(2)] {
-        let error = verify(&["en", "ar"], flag).unwrap_err();
+        let error = verify(ar, flag, ar).unwrap_err();
         assert!(error.contains("supportsRtl"), "{flag:?}: {error}");
     }
-    assert!(verify(&["en", "fr"], FLAG).is_err());
+    assert!(verify(fr, FLAG, fr).is_err());
 }

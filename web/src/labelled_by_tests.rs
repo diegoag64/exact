@@ -1209,3 +1209,19 @@ fn an_id_with_a_space_is_refused_in_every_form_of_a_row() {
     let (_temp, build) = fixture(both);
     prepare(&build).unwrap();
 }
+
+#[test]
+fn repeated_alert_actions_do_not_need_scoped_ids() {
+    let source = r#"component App:
+  state name = ""
+  view:
+    column:
+      for x in ["a", "b"] key=x:
+        dialog role="alertdialog" aria-label="Rename":
+          input bind=name aria-label="Name"
+          button "Cancel"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    assert!(!crate::projection::nodes::scoped_ids(&plan));
+}

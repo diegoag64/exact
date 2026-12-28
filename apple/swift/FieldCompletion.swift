@@ -186,11 +186,11 @@ extension SessionView {
         ?? compositionCapture(id, extending: extended)
       pending.draft?.capture = capture
       if pending.submits != 0 {
-        guard let textField = field as? UITextField, let snapshot, let node = snapshot.node(id),
+        guard let snapshot, let node = snapshot.node(id),
           node.generation == pending.returnGeneration,
           let shown = shownField(snapshot, id, node.generation),
           settleReturnFieldInput(
-            textField, value, shown, flags: node.flags, capture: capture)
+            field, value, shown, flags: node.flags, capture: capture)
         else {
           _ = queue.remove(pending)
           if queue.outstanding == 0 { state.pending[id] = nil }

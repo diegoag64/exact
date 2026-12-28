@@ -127,7 +127,7 @@ const SLICES: &[(&str, &str, Android)] = &[
     (
         "@exact/notifications",
         "settings",
-        Refused("notificationSettings()"),
+        Called("ReminderProvider.kt", &[], &[]),
     ),
     (
         "@exact/background",
@@ -165,6 +165,11 @@ const SLICES: &[(&str, &str, Android)] = &[
     ),
     (
         "@exact/media",
+        "still",
+        Called("StillPhoto.kt", &["android.permission.CAMERA"], &[]),
+    ),
+    (
+        "@exact/media",
         "video",
         Called(
             "VideoProvider.kt",
@@ -180,11 +185,15 @@ const SLICES: &[(&str, &str, Android)] = &[
         "playback",
         Called("PlaybackLevel.kt", &[], &[]),
     ),
-    ("@exact/photos", "picker", Served("ExactPhotos.kt", &[])),
+    (
+        "@exact/photos",
+        "picker",
+        Called("Picker.kt", &[], &["pickMedia"]),
+    ),
     (
         "@exact/photos",
         "library",
-        Refused("library access has no Android adapter"),
+        Called("Library.kt", &["android.permission.READ_MEDIA_IMAGES"], &[]),
     ),
     ("@exact/clipboard", "core", Served("ExactClipboard.kt", &[])),
     ("@exact/clipboard", "link", Refused("Linux and the web")),
@@ -203,6 +212,12 @@ const SLICES: &[(&str, &str, Android)] = &[
         "@exact/device",
         "core",
         Served("ExactDevice.kt", &[NETWORK_STATE]),
+    ),
+    ("@exact/device", "exits", Called("ExitReasons.kt", &[], &[])),
+    (
+        "@exact/device",
+        "pin",
+        Called("PinWidget.kt", &[], &["requestPinWidget"]),
     ),
 ];
 
@@ -549,7 +564,12 @@ fn roster_failures(packages: &[Package]) -> Vec<String> {
     for package in packages {
         let kotlin_package = format!("package {}", kotlin_package_of(&package.schema));
         for (name, text) in &package.sources {
-            if !text.lines().any(|l| l.trim() == kotlin_package) {
+            // A file may keep its names in a package below, as the camera preview does.
+            let within = |line: &str| {
+                (line.trim().strip_prefix(&kotlin_package))
+                    .is_some_and(|below| below.is_empty() || below.starts_with('.'))
+            };
+            if !text.lines().any(within) {
                 failures.push(format!(
                     "{}: android/{name} is not in `{kotlin_package}`",
                     package.schema.package_id
@@ -695,31 +715,23 @@ fn seeded_android_defects_are_each_refused() {
         (
             "a slice served on Android that no adapter implements",
             |packages| {
-                let photos = package_mut(packages, "@exact/photos");
-                for target in &mut photos.schema.providers[0].targets {
+                let server = package_mut(packages, "@exact/local-server");
+                for target in &mut server.schema.providers[0].targets {
                     if target.target == Target::Android {
                         target.predicates.clear();
                     }
                 }
             },
-            &["@exact/photos:library: links on Android, declared refused"],
+            &["@exact/local-server:ipc: links on Android, declared refused"],
         ),
         (
             "a refused slice that an adapter implements",
             |packages| {
-                let photos = package_mut(packages, "@exact/photos");
-                let picker = photos.sources.get_mut("ExactPhotos.kt").unwrap();
-                replace_once(picker, ") : ExactPhotosPickerSlice", ") : ExactPhotosPickerSlice, ExactPhotosLibrarySlice");
-                for target in &mut photos.schema.providers[0].targets {
-                    if target.target == Target::Android {
-                        target.predicates = vec![SupportPredicate {
-                            field: SLICE_PREDICATE.into(),
-                            allowed_values: vec!["picker".into()],
-                        }];
-                    }
-                }
+                let server = package_mut(packages, "@exact/local-server");
+                let adapter = server.sources.get_mut("ExactLocalServer.kt").unwrap();
+                adapter.push_str("\nclass Ipc : ExactLocalServerIpcSlice {}\n");
             },
-            &["@exact/photos:library: android/ExactPhotos.kt implements ExactPhotosLibrarySlice, so the slice is served"],
+            &["@exact/local-server:ipc: android/ExactLocalServer.kt implements ExactLocalServerIpcSlice, so the slice is served"],
         ),
         (
             "a refusal whose declared reason is not the expected one",

@@ -56,6 +56,30 @@ fn handled_controlled_and_platform_composites_do_not_warn() {
     }
 }
 
+/// A text field handles its own editing keys. One that moves through the group says so with
+/// `aria-activedescendant`.
+#[test]
+fn the_keys_of_a_text_field_are_not_those_of_the_group() {
+    for field in [
+        "input keydown=keys aria-label=\"Find\"",
+        "input type=\"search\" keycapture=keys aria-label=\"Find\"",
+        "textarea keydown=keys aria-label=\"Note\"",
+    ] {
+        let listbox = |field: &str| {
+            source(&format!(
+                "column role=\"listbox\"\n  button \"One\"\n  {field}"
+            ))
+        };
+        assert_eq!(
+            warned(&listbox(field)),
+            [("lower-role-keys".into(), 6)],
+            "{field}"
+        );
+        let moves = format!("{field} aria-activedescendant=\"one\"");
+        assert_eq!(warned(&listbox(&moves)), [], "{moves}");
+    }
+}
+
 #[test]
 fn a_grid_without_rows_warns() {
     let src = source("column role=\"grid\"\n  button \"One\" role=\"gridcell\"");

@@ -9,6 +9,8 @@ mod flight;
 mod incoming;
 mod jvm;
 #[cfg(exact_native)]
+mod keyframes;
+#[cfg(exact_native)]
 mod slide;
 mod sources;
 #[cfg(exact_native)]

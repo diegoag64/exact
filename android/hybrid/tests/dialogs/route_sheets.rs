@@ -582,3 +582,26 @@ fn the_sheet_root_owns_the_grabber_across_pushes_and_updates() {
     app.press("keep");
     assert_eq!(grabber(&app), 0, "return to automatic on the mounted sheet");
 }
+
+#[test]
+fn the_first_page_lets_the_sheet_reach_the_top_of_the_screen() {
+    let source = COVER.replace(
+        "navigationGrabber=(",
+        r#"navigationFullSizeContent=(writes == 0 ? "true" : "false") navigationGrabber=("#,
+    );
+    let mut app = App::open(&source, "/", false);
+    app.press("home-filters");
+    assert_eq!((app.top().full_size, app.top().grabber), (true, 1));
+    app.press("filters-range");
+    assert!(app.top().full_size, "a push keeps the first page's choice");
+    app.press("turn");
+    assert_eq!(
+        (app.top().full_size, app.top().grabber),
+        (false, 2),
+        "a write to the open sheet"
+    );
+
+    let mut plain = App::open(COVER, "/", false);
+    plain.press("home-filters");
+    assert!(!plain.top().full_size);
+}

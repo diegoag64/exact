@@ -14,3 +14,10 @@ component App:
             footer testId=`note-${day}`:
               if selected == day:
                 text "Includes new cards"
+      list listStyle="inset-grouped" testId="details":
+        section testId="summary":
+          header:
+            if selected == 2:
+              text "Last day"
+          row:
+            text "Review settings"

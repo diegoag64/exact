@@ -29,6 +29,8 @@ pub(super) struct ButtonChrome {
     pub(super) symbol_extent: i32,
     /// The host draws a title that is too wide on more lines, so the button grows with them.
     pub(super) wraps: bool,
+    #[cfg(exact_host_appkit)]
+    fitted_height: i32,
 }
 
 impl ButtonChrome {
@@ -62,10 +64,16 @@ impl ButtonChrome {
             gap,
             symbol_extent,
             wraps: false,
+            #[cfg(exact_host_appkit)]
+            fitted_height: 0,
         }
     }
 
     pub(super) fn dimensions(self, height: i32) -> [i32; 3] {
+        #[cfg(exact_host_appkit)]
+        if self.fitted_height > 0 {
+            return [self.horizontal, 0, self.fitted_height];
+        }
         [
             if self.standard { self.horizontal } else { 0 },
             if self.standard && self.vertical {
@@ -101,24 +109,14 @@ impl CoreLayoutDriver {
         !self.dirty_buttons.is_empty()
     }
 
-    /// `UIButton.Configuration` wraps a title unless the button asks for one line. An AppKit push
-    /// button wraps one only on request, and the other hosts draw one line.
-    fn wraps_title(&self, button: &NodeMeta) -> bool {
-        if !UIKIT && !cfg!(exact_host_appkit) {
+    /// Windows and UIKit wrap by default. AppKit wraps on request.
+    fn wraps_title(button: &ComputedStyle, caption: Option<&ComputedStyle>) -> bool {
+        let wraps = UIKIT || cfg!(windows);
+        if !wraps && !cfg!(exact_host_appkit) {
             return false;
         }
-        // The text whose style the host's face takes: the first of its own that shows words.
-        let captions = button.captions.iter().flat_map(|ids| ids.iter());
-        let caption = captions
-            .filter_map(|&id| self.nodes.find(&slot_key(id)))
-            .find(|meta| {
-                matches!(meta.kind, LayoutKind::Text | LayoutKind::AbsentText)
-                    && meta.style.display != exact_core::style_ir::Display::None
-                    && !meta.text.trim().is_empty()
-            });
-        let caption = caption.map(|meta| &*meta.style);
-        match ComputedStyle::title_line_break(caption, Some(&button.style)) {
-            0 => UIKIT,
+        match ComputedStyle::title_line_break(caption, Some(button)) {
+            0 => wraps,
             line_break => line_break == 2,
         }
     }
@@ -149,13 +147,16 @@ impl CoreLayoutDriver {
             let mut caption_font = None;
             let mut symbol = None;
             let mut custom_caption = false;
-            self.collect_button_caption(
+            let first = self.collect_button_caption(
                 button,
                 &mut joined,
                 &mut caption_font,
                 &mut symbol,
                 &mut custom_caption,
             );
+            if joined.is_empty() {
+                joined.push_str(button.text.trim());
+            }
             let subtitle = if BUTTON_SUBTITLES {
                 self.split_subtitle(button, &mut joined, &mut caption_font)
             } else {
@@ -216,16 +217,49 @@ impl CoreLayoutDriver {
                 .and_then(|child| self.nodes.find(&slot_key(child)))
                 .filter(|meta| meta.text.starts_with("symbol:"))
                 .map_or(0, |meta| font_size(meta.kind, &meta.style).units.max(0));
+            let insets = self.title_insets;
+            #[cfg(exact_text_limit)]
+            let insets = insets.min(title_insets(style.most_body()));
+            let chrome = ButtonChrome {
+                wraps: Self::wraps_title(style, first),
+                ..ButtonChrome::for_title(style, symbol_extent, insets)
+            };
+            #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+            let (effective_font, chrome) = {
+                let size = style.button_configuration()[1];
+                let sample = (size != 0 && chrome.standard && subtitle.is_none())
+                    .then(|| {
+                        self.measurer
+                            .borrow()
+                            .control_metrics(LayoutKind::Button, size)
+                    })
+                    .flatten();
+                match sample {
+                    Some([horizontal, fitted_height, points]) => {
+                        let font = if custom_caption || style.text.font() {
+                            effective_font
+                        } else {
+                            effective_font.resized(points, style.text.start)
+                        };
+                        (
+                            font,
+                            ButtonChrome {
+                                horizontal,
+                                fitted_height,
+                                ..chrome
+                            },
+                        )
+                    }
+                    None => (effective_font, chrome),
+                }
+            };
             let mut leaf = leaf::CoreLeaf::with_natural(
                 LayoutKind::Button,
                 DriverText::from_owned(joined),
                 titles,
                 effective_font,
                 face,
-                Some(ButtonChrome {
-                    wraps: self.wraps_title(button),
-                    ..ButtonChrome::for_title(style, symbol_extent, self.title_insets)
-                }),
+                Some(chrome),
                 self.measurer.clone(),
                 self.asked.clone(),
             );

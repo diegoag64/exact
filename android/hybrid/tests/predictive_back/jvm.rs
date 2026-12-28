@@ -1042,7 +1042,7 @@ for f in "$java_dir"/*.kt; do
     case "$base" in
         LayoutPanStub.kt|ChildOrderStub.kt|ExactSymbolStub.kt|ImageStoreStub.kt|ImageEventsStub.kt|ImageSizesStub.kt|\
         Tier2HostStub.kt|DeadlineWakeStub.kt|ExactVideoHostStub.kt|ExactFontRegistryStub.kt|\
-        ExactDialogHostStub.kt|ExactPredictiveBackStub.kt|LayoutMotionStub.kt|RouteZoomStub.kt|\
+        ExactDialogHostStub.kt|ExactPredictiveBackStub.kt|LayoutMotionStub.kt|RouteZoomStub.kt|PageKeyframesStub.kt|\
         SharedElementsStub.kt|MotionTransactionStub.kt)
             continue
             ;;
@@ -1053,6 +1053,7 @@ full_sources+=(
     "$java_dir/pan/LayoutPan.kt"
     "$java_dir/layout/LayoutMotion.kt"
     "$java_dir/motion/RouteZoom.kt"
+    "$java_dir/motion/PageKeyframes.kt"
     "$java_dir/motion/SharedElements.kt"
     "$java_dir/motion/InView.kt"
     "$java_dir/motion/MotionTransaction.kt"
@@ -1074,7 +1075,7 @@ full_sources+=(
 for f in "$java_dir/predictiveback/"*.kt "$java_dir/images/"*.kt "$java_dir/tier2/"*.kt; do
     full_sources+=("$f")
 done
-full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt" "$hybrid_root/tests/jvm/RouteZoomTest.kt" "$hybrid_root/tests/jvm/PageSlideTest.kt" "$hybrid_root/tests/jvm/SharedElementsTest.kt")
+full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt" "$hybrid_root/tests/jvm/RouteZoomTest.kt" "$hybrid_root/tests/jvm/PageSlideTest.kt" "$hybrid_root/tests/jvm/PageKeyframesTest.kt" "$hybrid_root/tests/jvm/SharedElementsTest.kt")
 run_kotlinc "$stage/full-classes" "${full_sources[@]}"
 
 mkdir -p "$stage/jvm-stubs"
@@ -1089,6 +1090,7 @@ fi
 mkdir -p "$stage/flight-stubs"
 javac -source 17 -target 17 -cp "$android_jar" -d "$stage/flight-stubs" \
     "$hybrid_root/tests/jvm/flight/LayoutNative.java" \
+    "$hybrid_root/tests/jvm/flight/PageKeyframesNative.java" \
     "$hybrid_root/tests/jvm/nv_stubs/android/view/Choreographer.java" \
     "$hybrid_root/tests/jvm/gesture_stubs/android/animation/"*.java
 "#;
@@ -1140,12 +1142,11 @@ javac -source 17 -target 17 -cp "$android_jar" -d "$stage/flight-stubs" \
         let paths =
             [stubs, classpath].map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>());
         let classpath = std::env::join_paths(paths.concat()).unwrap();
-        check_changes(
-            &jdk,
-            &classpath,
-            stage.path(),
-            "SharedElementsTest",
-            flight::fixture(),
-        );
+        for (test, changes) in [
+            ("SharedElementsTest", flight::fixture()),
+            ("PageKeyframesTest", keyframes::fixture()),
+        ] {
+            check_changes(&jdk, &classpath, stage.path(), test, changes);
+        }
     }
 }

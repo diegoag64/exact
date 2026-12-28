@@ -147,11 +147,7 @@ pub(super) fn project<const MOTION: bool>(
         .filter(|row| row.kind == 2)
         .filter_map(|row| Some((row.node, row.tint?)))
         .collect::<HashMap<_, _>>();
-    let top = companion.open_modals.last().and_then(|id| {
-        companion.nodes.iter().find_map(|(&node, m)| {
-            (m.id.as_ref() == Some(id) || m.test_id.as_ref() == Some(id)).then_some(node)
-        })
-    });
+    let top = paint::open_dialogs(companion).last();
     let described = std::cell::OnceCell::new();
     let describe = |node: u32, ids: &str| {
         let named = described.get_or_init(|| {
@@ -212,6 +208,7 @@ pub(super) fn project<const MOTION: bool>(
         }
         let item = scene.item(node).unwrap();
         let flags = item.node.flags;
+        let fixed = |id| host.nav.fixed.iter().find(|f| f.node == id);
         // The sparse display omits ordinary boxes. Their children remain visible.
         let mut meta = companion
             .node(node)
@@ -220,6 +217,15 @@ pub(super) fn project<const MOTION: bool>(
         if matches!(kind, Kind::Button | Kind::Pressable) {
             meta.retain_focus = companion.retains_focus(scene, node);
             meta.opacity = item.node.drawn_opacity(meta.opacity, meta.disabled_styled);
+        }
+        if let Some(fixed) = fixed(node) {
+            // Only a window-pinned widget sits outside the holder itself.
+            for id in fixed.path.iter().rev().skip(usize::from(!fixed.pinned)) {
+                let around = scene.item(*id).zip(companion.node(*id));
+                meta.opacity *= around.map_or(1., |(i, m)| {
+                    i.node.drawn_opacity(m.opacity, m.disabled_styled)
+                });
+            }
         }
         let mut name = scene.name(node).unwrap_or_default();
         let role = if meta.href.is_some() {
@@ -238,7 +244,8 @@ pub(super) fn project<const MOTION: bool>(
             in_dialog = true;
             if top == Some(node) {
                 let motion = meta.motion.take().filter(|_| MOTION);
-                let motion = motion.map(|m| motion::Motion::read(*m, host.engine.plan()));
+                let motion = motion
+                    .map(|m| motion::Motion::read(*m, host.engine.plan(), scene, companion, node));
                 dialog = Some(Modal {
                     target: Target {
                         visit: active,
@@ -291,12 +298,15 @@ pub(super) fn project<const MOTION: bool>(
         let mut group = false;
         let mut passive = false;
         let mut port = None;
-        let mut ancestor = scene.parent(node);
+        // The box that holds a fixed box is the first that can move it.
+        let above = |id| fixed(id).map_or(scene.parent(id), |f| f.holder().filter(|_| !f.pinned));
+        let pinned = fixed(node).is_some_and(|f| f.pinned);
+        let mut ancestor = above(node);
         let root = companion.menu_root(node);
         // The window lifts an open dialog out of the boxes around it.
         let card = top.filter(|_| in_dialog);
         let motion = if MOTION && kind != Kind::Svg && !meta.has_gesture {
-            meta.motion.take()
+            meta.motion.take().filter(|m| m.plays())
         } else {
             None
         };
@@ -335,8 +345,10 @@ pub(super) fn project<const MOTION: bool>(
                     || (CANVASES && parent_kind == Some(Kind::Canvas));
                 top += a.node.y;
             }
-            ancestor = scene.parent(id);
+            ancestor = above(id);
         }
+        // A widget of its own keeps it out of the content that scrolls.
+        let lifted = fixed(node).is_some();
         let hovered = paint::hover_paints(scene, companion, node);
         // The widget of the box applies its opacity to everything in it at once. A box whose
         // opacity can change keeps the widget at 1, so that a change rebuilds nothing in it. One
@@ -348,9 +360,9 @@ pub(super) fn project<const MOTION: bool>(
             && matches!(kind, Kind::Box | Kind::Scroll)
             && (MOTION || !item.children.is_empty())
             && (meta.opacity < 1. || meta.opacity_varies);
-        blends.set(fades);
-        moving |= hovered || fades;
-        if motion.is_some() || hovered || fades {
+        blends.set(fades || lifted);
+        moving |= hovered || fades || lifted;
+        if motion.is_some() || hovered || fades || lifted {
             movers.insert(node);
         }
         // A label that moves, or changes with a state, keeps a widget of its own.
@@ -423,10 +435,12 @@ pub(super) fn project<const MOTION: bool>(
             _ => Some(node),
         };
         let mut runs = Vec::new();
+        let mut line_inks = Vec::new();
         let mut caption = || {
             let mut shown = item.children.iter().filter(|&&id| !scene.display_none(id));
             if let Some(&child) = shown.next() {
                 let mut text = String::new();
+                let mut parts = inline::Parts::default();
                 runs = text::runs(
                     scene,
                     companion,
@@ -434,8 +448,10 @@ pub(super) fn project<const MOTION: bool>(
                     child,
                     &mut text,
                     target.visit,
-                    &mut inline::Parts::default(),
+                    &mut parts,
+                    false,
                 );
+                line_inks = parts.line_inks;
                 if shown.next().is_none() && !runs.is_empty() {
                     return text;
                 }
@@ -470,6 +486,7 @@ pub(super) fn project<const MOTION: bool>(
                     &mut text,
                     target.visit,
                     &mut parts,
+                    motion.is_some(),
                 );
                 if scene.row::<exact_scene::Label>(node).is_none() {
                     name = if parts.spaces.is_empty() {
@@ -481,7 +498,7 @@ pub(super) fn project<const MOTION: bool>(
                         inline::spoken(scene, &text, &parts.spaces)
                     };
                 }
-                if !parts.is_empty() {
+                if !parts.is_empty() || !parts.line_inks.is_empty() {
                     for part in &mut parts.spaces {
                         if part.space.height > 0. {
                             part.graphic = drawings.remove(&part.node);
@@ -581,11 +598,15 @@ pub(super) fn project<const MOTION: bool>(
                     } else {
                         host.engine.scroll_quiet_interval(node)
                     },
+                    across: host.engine.reports_scroll_x(node),
                     joins_press: host.joins_press,
                     program,
                     rows: list.and_then(|_| {
                         reserve_list(&mut controls, item.children.len());
-                        scroll::mounted_rows(scene, &item.children)
+                        Some(Box::new(scroll::MountedRows {
+                            bounds: scroll::mounted_rows(scene, &item.children)?,
+                            shift: host.engine.display_list_shift(node)?,
+                        }))
                     }),
                     snap: scroll::stops(scene, companion, node),
                 });
@@ -609,6 +630,7 @@ pub(super) fn project<const MOTION: bool>(
                     && !hovered
                     && !owners.contains(&node)
                     && !meta.has_hover
+                    && !layers::hears_pointer(&meta)
                     && !layers::asks_context(&meta)
                     && !bound
                     && meta.id.is_none()
@@ -618,7 +640,7 @@ pub(super) fn project<const MOTION: bool>(
                     && !(fades && clips);
                 // The root holds a page that has to scroll as a whole.
                 let holds = whole && scene.parent(node).is_none();
-                let holds = holds || fades || meta.anchor_name || row.is_some();
+                let holds = holds || fades || lifted || meta.anchor_name || row.is_some();
                 if passive && !holds && native::structure(role).is_none() {
                     return false;
                 }
@@ -630,6 +652,10 @@ pub(super) fn project<const MOTION: bool>(
                 return false;
             }
         };
+        if !line_inks.is_empty() {
+            let parts = &mut inner.get_or_insert_with(Default::default).parts;
+            parts.line_inks = line_inks;
+        }
         let spills = (MOTION || hovers || fades) && !clips;
         // A box that has lost its last child still holds that child's exit.
         if rect.is_empty() && !(group && (fades || spills && kind == Kind::Box)) {
@@ -652,12 +678,22 @@ pub(super) fn project<const MOTION: bool>(
             hidden |= name.is_empty();
         }
         let mut offset = dialog.as_ref().filter(|_| !root).map(|d| d.rect);
-        let mut lifted = false;
+        if lifted {
+            // What hides its authored parent hides it too.
+            let mut around = std::iter::successors(ancestor, |&id| scene.parent(id));
+            hidden |= around.any(|id| {
+                scene
+                    .row::<Authored>(id)
+                    .is_some_and(|(row, _)| row.state & state::HIDDEN != 0)
+            });
+            ancestor = above(node);
+        }
+        let mut above_card = false;
         while let Some(id) = ancestor {
-            lifted |= Some(id) == card;
+            above_card |= Some(id) == card;
             if let Some(&(owner, origin, concealed, within)) = groups.get(&id) {
                 hidden |= concealed;
-                if !lifted {
+                if !above_card {
                     in_button = within;
                     parent = Some(owner);
                     offset = Some(origin);
@@ -763,6 +799,7 @@ pub(super) fn project<const MOTION: bool>(
             region,
             port,
             sticky,
+            pinned,
             material: material(palette, &meta),
             background,
             row,
@@ -799,8 +836,10 @@ pub(super) fn project<const MOTION: bool>(
             language: spoken.map_or_else(Default::default, |id| text::language(scene, id)),
             style,
             meta,
-            motion: match motion.map(|m| motion::Motion::read(*m, host.engine.plan())) {
-                Some(Ok(motion)) => Some(motion),
+            motion: match motion
+                .map(|m| motion::Motion::read(*m, host.engine.plan(), scene, companion, node))
+            {
+                Some(Ok(motion)) => Some(motion.place(scene, companion, node)),
                 Some(Err(why)) => {
                     unread.get_or_insert(why);
                     None

@@ -8,6 +8,7 @@ import kotlin.math.sin
 internal const val LAYOUT_PANS = true
 
 internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int) {
+    val closed = node.motion?.closed ?: 0
     val id = node.id
     val generation = node.generation
     private val mountedAt = node.mountedAt
@@ -21,7 +22,7 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
 
     fun enabled(scene: SceneState): Boolean {
         val node = scene.nodes[id] ?: return false
-        return node.motion?.policy?.and(63) == policy && !node.isDisabled && !node.isPointerNone
+        return node.motion?.policy?.and(POLICY_KIND) == policy && !node.isDisabled && !node.isPointerNone
     }
 
     fun live(scene: SceneState, root: Int) =
@@ -72,7 +73,7 @@ internal fun includePan(
 ) {
     val policy = node.motion?.policy ?: 0
     if (policy and 4 != 0 && !node.isDisabled && !node.isPointerNone) {
-        if (policy ushr 8 != 0) {
+        if (policy ushr 10 != 0) {
             val w = node.shownWidth
             val m = hit.panAxes
             // Project both sides of the contact onto each screen axis. The nearer
@@ -90,29 +91,29 @@ internal fun includePan(
                 2 -> top
                 else -> bottom
             }
-            if (distance > Float.fromBits((policy ushr 8) shl 7)) return
+            if (distance > Float.fromBits((policy ushr 10) shl 9)) return
         }
         val targets = hit.pans ?: ArrayList<PanTarget>(1).also { hit.pans = it }
-        targets.add(PanTarget(node, policy and 63, scrollCount))
+        targets.add(PanTarget(node, policy and POLICY_KIND, scrollCount))
     }
 }
 
 internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, dy: Float): PanTarget? {
     if (!dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) return null
     val horizontal = horizontalDrag(dx, dy)
-    val axis = if (horizontal) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
+    val way = panWay(dx, dy)
     return pans?.firstOrNull { target ->
         if (!target.live(scene, root)) return@firstOrNull false
-        val touch = target.policy and 3
-        if (touch == 1) return@firstOrNull true
-        if ((touch == 2 && horizontal) || (touch == 3 && !horizontal)) return@firstOrNull false
+        val closed = target.closed
+        if (closed == PAN_ALL) return@firstOrNull true
+        if (closed != 0 && closed and way == 0) return@firstOrNull false
         // A policy on a pane cannot steal an axis already owned by a nested scroll view.
         (0 until target.scrollCount).none { index ->
-            val node = scrollerAt(index, scene, axis) ?: return@none false
+            val node = scrollerAt(index, scene, way) ?: return@none false
             when {
-                touch != 0 && node.id == target.id -> false
+                closed != 0 && node.id == target.id -> false
                 horizontal -> node.canScrollX
-                else -> node.canScrollY && (touch != 0 || dy < 0f || node.scrollY > 0.5f)
+                else -> node.canScrollY && (closed != 0 || dy < 0f || node.scrollY > 0.5f)
             }
         }
     }

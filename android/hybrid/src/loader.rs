@@ -23,7 +23,9 @@ impl Session {
         #[cfg(not(any(feature = "ibex-carrier", exact_local_calls)))]
         let _ = self
             .loader
-            .pump(&mut self.engine, &mut self.transport, now_ms);
+            .pump(core(&mut self.engine), &mut self.transport, now_ms);
+        #[cfg(any(exact_collection, not(any(target_os = "android", exact_core_product))))]
+        self.engine.settle();
         let end = self.engine.next_turn_index();
         #[cfg(exact_android_diagnostics)]
         for index in std::mem::replace(&mut self.next_report, end)..end {

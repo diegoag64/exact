@@ -434,7 +434,7 @@ fn check_turn_offers<const N: usize>(
 ) {
     let offer = |epoch| IntrinsicInput {
         epoch,
-        ..Default::default()
+        ..IntrinsicInput::new(HeightKnown::First)
     };
     let arena = job.state.arena.clone();
     let epochs = edited.map(|(key, before)| (key, before, job.tree().epoch(key)));
@@ -545,7 +545,7 @@ fn a_replacement_can_use_the_removed_slots_cache_and_leaf_memo_positions() {
         let epoch = job.tree.epoch(key);
         let input = IntrinsicInput {
             epoch,
-            ..Default::default()
+            ..IntrinsicInput::new(HeightKnown::First)
         };
         job.state.caches.cache_for(&arena, key).store_intrinsic(
             Solver::Block,

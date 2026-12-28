@@ -128,6 +128,17 @@ fn range_actions_follow_the_authored_step() {
         app.path().join("app.contract"),
         r#"component Level:
   state level = 100
+  state goal = 15
+  state previews = 0
+  state commits = 0
+  state skip = false
+  action toggle:
+    skip = !skip
+  action move(next: number):
+    goal = next
+    previews = previews + 1
+  action save(next: number):
+    commits = commits + 1
   state available = 103
   action extend:
     available = 200
@@ -137,10 +148,37 @@ fn range_actions_follow_the_authored_step() {
   state inputs = 0
   state changes = 0
   state saved = 100
+  state edges = ""
+  state low = 50
+  action seek:
+    low = 1
+    stride = "1"
+    level = 2
+    saved = 2
+    inputs = 0
+    changes = 0
+  state hidden = false
+  action hide:
+    hidden = !hidden
+  state distances = ""
+  action sample(phase: string, e: PointerEvent):
+    distances = distances + `${phase}${e.movementX},${e.movementY}`
+    if phase == "U":
+      edges = edges + "U"
+  action edge(e: string):
+    if e == "D":
+      distances = ""
+    edges = edges + e
+    if e == "C":
+      level = saved
   action preview(next: number):
     level = next
     inputs = inputs + 1
+    if edges != "":
+      edges = edges + "I"
   action commit(next: number):
+    if edges != "":
+      edges = edges + "V"
     saved = next
     changes = changes + 1
   action setStep(next: string):
@@ -151,12 +189,33 @@ fn range_actions_follow_the_authored_step() {
     locked = !locked
   view:
     column:
-      input type="range" min=50 max=200 step=stride value=level input=preview change=commit disabled=locked -exact-enabled-max=available -exact-neutral-value=normal aria-label="Level" lang="fr" width=240 height=28
+      input type="range" display=(hidden ? "none" : "flex") min=low max=200 step=stride value=level pointerdown=edge("D") pointermove=sample("M") pointerup=sample("U") pointercancel=edge("C") input=preview change=commit disabled=locked -exact-enabled-max=available -exact-neutral-value=normal aria-label="Level" lang="fr" width=240 height=28
+      input type="range" min=5 max=25 step=5 list="goals" value=goal input=move change=save aria-label="Minutes" width=300 height=40
+      datalist id="goals":
+        option "5" value="5"
+        option value="10" disabled=skip
+        option value="15"
+        option value="15.0"
+        option value="20" disabled=skip
+        option value="25"
+        option value="13"
+        option value="30"
+      button "Toggle" press=toggle aria-label="Toggle"
+      text `${goal} minutes ${previews}/${commits}`
+      input type="range" min=2 max=9 step=2 list="even" value=4 aria-label="Even" width=300 height=40
+      datalist id="even":
+        for value in ["2", "4", "6", "8"] key=value:
+          option value=value
       button "Extend" press=extend aria-label="Extend"
       button "Refine" press=setStep("0.25") aria-label="Refine"
       button "Any step" press=setStep("any") aria-label="Any step"
-      button "Lock" press=lock aria-label="Lock"
+      button "Lock" press=lock pointermove=edge("H") aria-label="Lock"
       button "Plain" press=setNormal("") aria-label="Plain"
+      button "Seek" press=seek aria-label="Seek"
+      button "Hide" press=hide aria-label="Hide"
+      input type="range" min=1 max=200 value=level pointerdown=edge("D") pointerup=sample("U") input=preview change=commit aria-label="Release" width=240 height=28
+      text `edges=${edges}`
+      text distances
       text `${level}/${saved} ${inputs}/${changes}`
 "#,
     )
@@ -361,8 +420,21 @@ fn popup_titles_fit_the_available_row() {
   state notes = ""
   state day = "2026-01-02"
   state time = "12:30"
+  state step = 0
+  action enlarge:
+    step = 0
+    setRootFontSize(24)
+  action resize:
+    step = step + 1
   view:
     column width="100%" height="100%":
+      row align-items="center":
+        input aria-label="Title" testId="editor" width=120 -exact-control-size=(step == 0 ? "mini" : step == 1 ? "small" : "regular")
+        select aria-label="Status" testId="status" -exact-control-size=(step == 0 ? "mini" : step == 1 ? "small" : "regular"):
+          option "Open" value="open"
+        button "Save" press=resize testId="save" -exact-control-size=(step == 0 ? "mini" : step == 1 ? "small" : "regular")
+        button "Root" testId="root" press=enlarge
+        input aria-label="Fixed" testId="fixed" width=100 height=40 font-size=18 -exact-control-size="mini"
       list listStyle="inset-grouped" height=260:
         section:
           label:

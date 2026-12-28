@@ -228,7 +228,7 @@ impl LayoutSeam {
         while let Some(id) = next {
             j.before_layout(id, rows)?;
             Self::touch_runs(rows, j, id)?;
-            next = rows.get(id).and_then(|row| row.next);
+            next = rows.get(id).and_then(|row| row.next.get());
         }
         Ok(())
     }
@@ -261,7 +261,7 @@ impl LayoutSeam {
             let Some(row) = self.rows.get(child) else {
                 break;
             };
-            let next = row.next;
+            let next = row.next.get();
             // A `display: none` run makes no run and no width (CSS Display 3 §2.5).
             if (is_text_slot(row.kind) || is_run_image(row.kind))
                 && row.style.get().display != crate::style_ir::Display::None

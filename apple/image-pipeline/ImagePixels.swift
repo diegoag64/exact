@@ -22,9 +22,24 @@ enum ImagePixels {
       data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
   }
 
+  /// The box of the uniform renderer, whose threads decode a picture for each size that they show.
+  static let whole = CGSize(width: 1 << 16, height: 1 << 16)
+
+  /// The picture as its file has it, or nil for one that its file turns.
+  static func undecoded(_ source: CGImageSource?) -> (CGImage, CGSize)? {
+    guard let source,
+      let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      props[kCGImagePropertyOrientation] as? Int ?? 1 == 1,
+      let image = CGImageSourceCreateImageAtIndex(
+        source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
+    else { return nil }
+    return (image, CGSize(width: image.width, height: image.height))
+  }
+
   static func decode(
     _ source: CGImageSource?, pixels: CGSize, fit: UInt32, allowFullImage: Bool = false
   ) throws -> (CGImage, CGSize) {
+    if pixels == whole, let image = undecoded(source) { return image }
     return try decode(source, allowFullImage: allowFullImage) {
       longestEdge($0, pixels: pixels, fit: fit)
     }
@@ -113,46 +128,5 @@ enum ImagePixels {
     let flags = vImage_Flags(kvImageHighQualityResampling | kvImageDoNotTile)
     let result = withExtendedLifetime(bytes) { vImageScale_ARGB8888(&src, &dst, nil, flags) }
     return result == kvImageNoError ? context.makeImage() : nil
-  }
-}
-
-/// The file that a picture's bytes came from, as it was during the read (LLP 1240.003 D1).
-/// A write, or another file under the same name, changes the size, the times or the inode.
-struct AppImageFile {
-  fileprivate let path: String
-  fileprivate let info: stat
-
-  func same(_ now: stat) -> Bool {
-    func equal(_ a: timespec, _ b: timespec) -> Bool {
-      a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec
-    }
-    return info.st_dev == now.st_dev && info.st_ino == now.st_ino && info.st_size == now.st_size
-      && equal(info.st_mtimespec, now.st_mtimespec) && equal(info.st_ctimespec, now.st_ctimespec)
-  }
-
-  func same(_ other: AppImageFile) -> Bool { same(other.info) }
-
-  /// Whether the path still leads to this file, without links. A row asks this on the main
-  /// thread, so it is one call: a checked open costs about fifty times as much. Where a volume
-  /// counts in whole seconds, two quick writes can leave the same times, so the answer is no.
-  var isCurrent: Bool {
-    var now = stat()
-    return info.st_ctimespec.tv_nsec != 0
-      && fstatat(AT_FDCWD, path, &now, AT_SYMLINK_NOFOLLOW_ANY) == 0 && same(now)
-  }
-}
-
-extension ExactAppFiles {
-  /// The file is nil if something wrote to it during the read.
-  func imageBytes(_ name: String) throws -> (data: Data, file: AppImageFile?) {
-    let (file, path, info) = try open(name)
-    defer { try? file.close() }
-    let size = Int(info.st_size)
-    guard size > 0, size <= ImagePixels.encodedLimit,
-      let data = try file.read(upToCount: size), data.count == size
-    else { throw CocoaError(.fileReadCorruptFile) }
-    let read = AppImageFile(path: path, info: info)
-    var now = stat()
-    return (data, fstat(file.fileDescriptor, &now) == 0 && read.same(now) ? read : nil)
   }
 }

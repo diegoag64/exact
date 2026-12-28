@@ -16,6 +16,7 @@ final class LoadedImage {
 
 // URLSession + ImageDiskCache own encoded bytes; bounded concurrent priority scheduler owns decodes.
 final class ImageLoader {
+  var pictures = SourcePictures()
   struct Demand {
     let pixels: CGSize
     let fit: UInt32
@@ -65,24 +66,30 @@ final class ImageLoader {
   var failureBackoff = ImageFailureBackoff()
   var priorityRebalancePending = false
   private(set) var delivered: NSMutableSet?
-  private var decoded: [NSString: LoadedImage] = [:]
+  private var decoded: [NSString: (image: LoadedImage, source: PictureSource)] = [:]
   private var decodedOrder: [NSString] = []
   private(set) var decodedBytes = 0
   private var memoryObserver: NSObjectProtocol?
   private var foregroundObserver: NSObjectProtocol?
   private(set) var decodedLimit: Int
-  private func remember(_ image: LoadedImage, _ key: NSString) {
+  private func remember(_ image: LoadedImage, _ key: NSString, source: String = "") {
     forget(key)
     guard image.bytes <= decodedLimit else { return }
     trimDecodedCache(to: decodedLimit - image.bytes)
-    decoded[key] = image
+    decoded[key] = (image, PictureSource(name: source))
     decodedOrder.append(key)
     decodedBytes += image.bytes
+    pictures.onRelease(source, ObjectIdentifier(image)) { [weak self] in self?.forget(key) }
   }
   private func forget(_ key: NSString) {
     guard let old = decoded.removeValue(forKey: key) else { return }
-    decodedBytes -= old.bytes
-    decodedOrder.removeAll { $0 == key }
+    decodedBytes -= old.image.bytes
+    pictures.onRelease(old.source.name, ObjectIdentifier(old.image), nil)
+    if decodedOrder.first == key {
+      decodedOrder.removeFirst()
+    } else {
+      decodedOrder.removeAll { $0 == key }
+    }
   }
   func setDecodedLimit(_ bytes: Int) {
     dispatchPrecondition(condition: .onQueue(.main))
@@ -92,14 +99,12 @@ final class ImageLoader {
   func trimDecodedCache(to targetBytes: Int) {
     dispatchPrecondition(condition: .onQueue(.main))
     let limit = max(0, targetBytes)
-    while decodedBytes > limit, !decodedOrder.isEmpty {
-      if let old = decoded.removeValue(forKey: decodedOrder.removeFirst()) {
-        decodedBytes -= old.bytes
-      }
+    while decodedBytes > limit, let oldest = decodedOrder.first {
+      forget(oldest)
     }
   }
   func lookupDecoded(_ key: NSString) -> LoadedImage? {
-    guard let cached = decoded[key] else { return nil }
+    guard let cached = decoded[key]?.image else { return nil }
     if let idx = decodedOrder.firstIndex(of: key), idx + 1 < decodedOrder.count {
       decodedOrder.remove(at: idx)
       decodedOrder.append(key)
@@ -140,7 +145,8 @@ final class ImageLoader {
   func assetKey(_ name: String, _ pixels: CGSize) -> (NSString, Int) {
     let styleRaw = UITraitCollection.current.userInterfaceStyle.rawValue
     let rawMax = max(1, Int(ceil(max(pixels.width, pixels.height))))
-    let bucket = rawMax <= 128 ? 128 : (rawMax <= 384 ? 384 : 768)
+    let whole = Int(ImagePixels.whole.width)
+    let bucket = rawMax <= 128 ? 128 : rawMax <= 384 ? 384 : rawMax < whole ? 768 : whole
     return ("asset:\(name):\(bucket):\(styleRaw)" as NSString, bucket)
   }
   init(
@@ -179,6 +185,9 @@ final class ImageLoader {
     ) { [weak self] _ in self?.failureBackoff.clearAll() }
   }
   deinit {
+    for (image, source) in decoded.values {
+      pictures.onRelease(source.name, ObjectIdentifier(image), nil)
+    }
     memoryObserver.map(NotificationCenter.default.removeObserver)
     foregroundObserver.map(NotificationCenter.default.removeObserver)
     session.invalidateAndCancel()
@@ -411,6 +420,11 @@ final class ImageLoader {
     dispatchPrecondition(condition: .onQueue(.main))
     let (cacheKey, maxBucket) = assetKey(name, pixels)
     let appFile = name.utf8.starts(with: "app:/".utf8)
+    let pictures = self.pictures
+    guard !pictures.expired(name) else {
+      done(.failure(URLError(.resourceUnavailable)))
+      return nil
+    }
     if let cached = lookupAsset(cacheKey) {
       done(.success(cached))
       return nil
@@ -427,7 +441,9 @@ final class ImageLoader {
     let traits = UITraitCollection.current
     let jobId = scheduler.enqueue(priority: priority) { [weak self] in
       let result: Result<LoadedImage, Error> = Result {
-        if let loaded = try ImageDiskCache.decodeAsset(name, appFile: appFile, bucket: maxBucket) {
+        if let loaded = try ImageDiskCache.decodeAsset(
+          name, appFile: appFile, bucket: maxBucket, picture: pictures.read(name))
+        {
           return loaded
         }
         guard let image = UIImage(named: name, in: .main, compatibleWith: traits) else {
@@ -446,11 +462,12 @@ final class ImageLoader {
       }
       DispatchQueue.main.async {
         guard let self else { return }
+        let result = pictures.expired(name) ? .failure(URLError(.resourceUnavailable)) : result
         // An older read can end after a newer one. Its file is no longer the one at the path.
         if case .success(let loaded) = result, !appFile || loaded.file?.isCurrent == true {
           // Always cache completed bundled-asset decodes even if scrolling outpaced the waiter,
           // so subsequent rows referencing the same bundled JPEG hit cache immediately.
-          self.remember(loaded, cacheKey)
+          self.remember(loaded, cacheKey, source: name)
         }
         guard let entry = self.assetFlights.removeValue(forKey: flightKey) else { return }
         for waiter in entry.waiters.values { waiter.done(result) }

@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACCENT_READER: &str = ".with_accent_roles(";
 
 /// One plus the colour role that a declaration keeps.
-fn colour_role(declaration: &Declaration) -> Option<u8> {
+pub(super) fn colour_role(declaration: &Declaration) -> Option<u8> {
     use paint::PaintValue::{AccentRole, Role};
     match declaration {
         Declaration::Set(StyleValue::ColorRole(role)) => Some(*role),
@@ -81,8 +81,10 @@ pub(super) fn style_entries<const EMIT: bool>(
     };
     let mut arms = BTreeSet::new();
     let mut accents = BTreeSet::new();
-    let follows =
+    let accented =
         styles.paint.is_some_and(|paint| paint.keeps_accent_roles()) && plan_uses_accent_color(p);
+    let follows =
+        |role: &u8| accented && (!terminal_surface || style::terminal_pair(p, *role).is_some());
     let mut theme_inputs = false;
     let mut metric_inputs = false;
     let mut open_values = BTreeSet::new();
@@ -185,8 +187,11 @@ pub(super) fn style_entries<const EMIT: bool>(
         let operand = style_operand(id);
         let literal = exact_core_plan::literal_value(p, &b);
         // A mounted box takes a new text size only through the body reader.
-        if let Some(Declaration::Set(StyleValue::Rem(_))) =
-            literal.as_ref().and_then(|v| parse_fn(p, &b, v))
+        if (host == AdmissionHost::UIKit && id == StyleId::MaxTextSize)
+            || matches!(
+                literal.as_ref().and_then(|v| parse_fn(p, &b, v)),
+                Some(Declaration::Set(StyleValue::Rem(_)))
+            )
         {
             body = true;
             record(index, "body", None)?;
@@ -209,7 +214,7 @@ pub(super) fn style_entries<const EMIT: bool>(
         };
         let mut render_one = |d: Declaration| -> Option<String> {
             body |= matches!(d, Declaration::Set(StyleValue::Rem(_)));
-            if let Some(role) = colour_role(&d).filter(|_| follows) {
+            if let Some(role) = colour_role(&d).filter(follows) {
                 accents.insert(accent_arm(p, role)?);
             }
             let expr = match d {
@@ -262,6 +267,8 @@ pub(super) fn style_entries<const EMIT: bool>(
                         (F::ZIndex, V::Index(z)) => format!("z_index({z:?})"),
                         (F::VectorMetric(i), V::Points(n)) => format!("vector_metric({i},{n})"),
                         (F::Opacity, V::Opacity(bits)) => format!("opacity({bits})"),
+                        (F::SymbolValue, V::Fit(i)) => format!("symbol_value({i})"),
+                        (F::SymbolEffect, V::Fit(i)) => format!("symbol_replace({i})"),
                         (F::SymbolRendering, V::Fit(i)) => format!("symbol_rendering({i})"),
                         (F::ObjectFit, V::Fit(i)) => format!("fit({i})"),
                         (F::Corner(i), V::Em(n)) => format!("em({i}, {n})"),
@@ -587,8 +594,8 @@ pub(super) fn style_entries<const EMIT: bool>(
                     bound_paint = true;
                     open_paint = true;
                     root_paint |= matches!(field, Some(F::Corner(_)));
-                    // Numeric degrees go straight to the mounted transform.
-                    open_scalar |= id != StyleId::Rotate;
+                    // The mounted row holds angles and symbol levels directly.
+                    open_scalar |= !matches!(id, StyleId::Rotate | StyleId::SymbolValue);
                 } else if paint {
                     paint_gaps.push((COMPUTED, AdmissionSite::Binding(binding)));
                 } else if operand.is_some_and(exact_core_plan::open_style_supported) {
@@ -719,7 +726,7 @@ pub(super) fn style_entries<const EMIT: bool>(
         let row = &p.theme[usize::from(ink) - 1];
         for text in slices(p, row) {
             let declared = parse_fn(p, &INK, &Value::str(text))?;
-            if let Some(role) = colour_role(&declared).filter(|_| follows) {
+            if let Some(role) = colour_role(&declared).filter(follows) {
                 accents.insert(accent_arm(p, role)?);
             }
             let value = match declared {

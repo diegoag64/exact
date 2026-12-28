@@ -285,6 +285,60 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.record_reply(cap, None, None, false)
     }
 
+    pub fn lossless_source(&self, source: &str) -> bool {
+        self.plan
+            .module_named(source)
+            .is_some_and(|m| exact_core_plan::lossless_stream(&self.plan, m))
+    }
+
+    /// Each change has its own turn so replay can stop between two actions.
+    pub fn stream_changes(&mut self, replay_one: bool) -> Verdict {
+        for _ in 0..exact_core_plan::TIMER_FIRE_LIMIT {
+            match self.stream_change() {
+                None => return Verdict::Accepted,
+                Some(Verdict::Accepted) if !replay_one => {}
+                Some(verdict) => return verdict,
+            }
+        }
+        if self
+            .session
+            .as_ref()
+            .and_then(Session::immediate_change)
+            .is_some()
+        {
+            return Verdict::CommitRefused;
+        }
+        Verdict::Accepted
+    }
+
+    fn stream_change(&mut self) -> Option<Verdict> {
+        let session = self.session.as_ref()?;
+        let index = session.immediate_change()?;
+        let due = Due::Timer(index);
+        #[cfg(exact_engine_development)]
+        let before = self.dev_snapshot_slots();
+        let mut windows = WindowCommit::default();
+        let (verdict, writes) = self.fire_action(due, &mut windows, |s| s.run_stream_change(index));
+        let cause = Cause::Event(Event::Clock { by_ms: Some(0.) });
+        let verdict = self.record_turn(cause, verdict, writes, None);
+        #[cfg(exact_engine_development)]
+        if let Some(old) = before {
+            let handler = self
+                .due_action(due)
+                .map(|a| self.plan.str(self.plan.action(a).name).to_owned());
+            self.describe_last_turn(
+                Detail {
+                    handler,
+                    ..Detail::default()
+                },
+                old,
+                false,
+            );
+        }
+        self.apply_changes(windows);
+        Some(verdict)
+    }
+
     /// The first sample is numbered 1. A rejected proposal consumes no sequence.
     /// A new resource generation gets a fresh ticket, even for an identical source.
     /// A due timer advances the turn index and can cancel the stream before the sample lands.
@@ -301,10 +355,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return verdict;
         }
         let shared = self.calls.streams.answered_by(cap);
-        let (next, readers) = if let Some(at) = shared {
+        let (next, readers, resource) = if let Some(at) = shared {
             let stream = &self.calls.streams.shared[at];
             let readers = stream.readers.iter().map(|(_, r)| r.clone()).collect();
-            (stream.sequence.checked_add(1), readers)
+            (stream.sequence.checked_add(1), readers, None)
         } else {
             let Some(session) = self.session.as_ref() else {
                 return Verdict::OwnerGone;
@@ -312,16 +366,29 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let Some(WorkTarget::Resource(index)) = session.work_target(cap.record) else {
                 return Verdict::AppRefused;
             };
-            (session.next_module_sequence(index), vec![cap.clone()])
+            (
+                session.next_module_sequence(index),
+                vec![cap.clone()],
+                Some(index),
+            )
         };
         if next != Some(sequence) {
             return Verdict::Dropped;
         }
         let arrival = self.begin_arrival();
         let verdict = self.land_sample(&readers, &value, arrival);
-        if let Some(at) = shared.filter(|_| verdict == Verdict::Accepted) {
+        if verdict != Verdict::Accepted {
+            return verdict;
+        }
+        if let Some(at) = shared {
             let stream = &mut self.calls.streams.shared[at];
             (stream.sequence, stream.latest) = (sequence, Some(value));
+        } else if !cfg!(exact_no_lossless_changes)
+            && resource.is_some_and(|index| {
+                self.lossless_source(self.plan.str(self.plan.resources[index].source))
+            })
+        {
+            return self.stream_changes(false);
         }
         verdict
     }

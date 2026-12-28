@@ -146,3 +146,28 @@ fn list_selection_links_only_for_bound_uikit_lists() {
         assert_eq!(resident.is_err(), bound);
     }
 }
+
+#[test]
+fn only_pinned_lists_link_keyed_realization() {
+    let field = r#"component App:
+  view:
+    list virtualized=true height=96:
+      for row in range(100) key=row:
+        input aria-label="Word" height=32
+"#;
+    for pinned in [false, true] {
+        let source = if pinned {
+            field.replace("virtualized=true", "virtualized=true keep-mounted=[50]")
+        } else {
+            field.to_owned()
+        };
+        let plan = contract::compile(&source).unwrap();
+        let mut own = Selected::of(&BuildAction::Link);
+        own.configure_plan_providers(&plan, &serde_json::Value::Null, (false, false, false))
+            .unwrap();
+        let archive = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "shown"), false);
+        let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(args.iter().any(|a| a.contains("exact_list_pins")), pinned);
+        assert!(!args.iter().any(|a| a.contains("exact_list_selection")));
+    }
+}

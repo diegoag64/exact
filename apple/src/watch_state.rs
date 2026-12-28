@@ -1,10 +1,10 @@
-//! The root states that the phone sends to its watch app (LLP 1172.016 E4).
+//! The root states that the paired apps exchange (LLP 1172.016 E4).
 use crate::Session;
 use exact_engine_api::Verdict;
 use exact_plan::{Plan, SlotsId, Value};
 use std::ffi::c_void;
 
-/// Read each name and its saved text. The phone app can be of another version, so skip a
+/// Read each name and its saved text. The other app can be of another version, so skip a
 /// state that this plan does not keep, that its own actions write or that has another type.
 fn decode(plan: &Plan, message: &str) -> Vec<(SlotsId, Value)> {
     let mut parts = message.split('\0');
@@ -27,12 +27,12 @@ fn decode(plan: &Plan, message: &str) -> Vec<(SlotsId, Value)> {
     states
 }
 
-/// Settle the phone's states in one turn.
+/// Settle incoming states in one turn.
 ///
 /// # Safety
 /// The session is live and exclusive. `bytes` is readable for `len` and holds each name
 /// and its saved text, separated by NUL.
-#[cfg_attr(not(feature = "captured-archive"), no_mangle)]
+#[cfg_attr(any(exact_watch_state, not(feature = "captured-archive")), no_mangle)]
 pub unsafe extern "C" fn exact_session_receive_state(
     raw: *mut c_void,
     bytes: *const u8,

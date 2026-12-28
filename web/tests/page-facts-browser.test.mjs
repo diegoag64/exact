@@ -107,6 +107,101 @@ for (const flags of [[], ['--dev']]) {
     }
   }, 60_000);
 
+  test(`${mode}: the position of the screen arrives with the size it gives the page`, async () => {
+    const screen = (fields, shown) => `type Screen = { ${fields} }
+component App:
+  resource screen = exactViewport() as shape Screen
+  view:
+    text \`${shown}\` testId="screen"
+`;
+    const files = source => ({ 'app.contract': source, 'app.json': manifest() });
+    const { server } = publish('screen-' + mode, files(screen(
+      'orientationType: string, orientationAngle: number, width: number, height: number',
+      '${screen.orientationType} ${screen.orientationAngle} ${screen.width} ${screen.height}',
+    )), flags);
+    const size = publish('size-' + mode, files(screen('width: number', '${screen.width}')), flags);
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage(), errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const cdp = await context.newCDPSession(page);
+    const turn = (type, angle, width, height) => cdp.send('Emulation.setDeviceMetricsOverride', {
+      width, height, deviceScaleFactor: 1, mobile: true, screenWidth: width, screenHeight: height,
+      screenOrientation: { type, angle },
+    });
+    // Each answer that the page shows, in order.
+    const watch = () => page.evaluate(() => {
+      const shown = document.querySelector('[data-testid=screen]');
+      globalThis.seen = [];
+      new MutationObserver(() => seen.push(shown.textContent))
+        .observe(shown, { childList: true, characterData: true, subtree: true });
+    });
+    const shows = value => page.waitForFunction(value =>
+      document.querySelector('[data-testid=screen]').textContent === value, value);
+    const frames = () => page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      return seen;
+    });
+    const turns = [
+      ['landscapePrimary', 90, 844, 390, 'landscape-primary 90 844 390'],
+      // Half a turn keeps the size.
+      ['landscapeSecondary', 270, 844, 390, 'landscape-secondary 270 844 390'],
+      ['portraitSecondary', 180, 390, 844, 'portrait-secondary 180 390 844'],
+      ['portraitPrimary', 0, 390, 844, 'portrait-primary 0 390 844'],
+    ];
+    try {
+      await turn('portraitPrimary', 0, 390, 844);
+      await page.goto(server.url.href);
+      await shows('portrait-primary 0 390 844');
+      await watch();
+      for (const [type, angle, width, height, text] of turns) {
+        await turn(type, angle, width, height);
+        await shows(text);
+      }
+      expect(await frames()).toEqual(turns.map(turn => turn[4]));
+
+      // A restored page can miss a half turn while it was frozen.
+      await page.evaluate(() => {
+        Object.defineProperties(screen.orientation, {
+          type: { value: 'portrait-secondary' }, angle: { value: 180 },
+        });
+        dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      expect((await frames()).at(-1)).toBe('portrait-secondary 180 390 844');
+
+      // The page that reads only its width listens to the size alone.
+      await page.addInitScript(() => {
+        const listen = ScreenOrientation.prototype.addEventListener;
+        ScreenOrientation.prototype.addEventListener = function (...args) {
+          if (this === screen.orientation) globalThis.listened = true;
+          return listen.apply(this, args);
+        };
+      });
+      await page.goto(server.url.href);
+      await shows('portrait-primary 0 390 844');
+      expect(await page.evaluate(() => globalThis.listened)).toBe(true);
+      await page.goto(size.server.url.href);
+      await shows('390');
+      await watch();
+      for (const [type, angle, width, height] of turns.slice(0, 3)) await turn(type, angle, width, height);
+      await shows('390');
+      expect(await page.evaluate(() => globalThis.listened)).toBe(undefined);
+      expect(size.html).not.toContain('orientation');
+
+      await page.addInitScript(() => Object.defineProperty(screen, 'orientation', { value: undefined }));
+      await turn('landscapePrimary', 90, 844, 390);
+      await page.goto(server.url.href);
+      expect(errors).toEqual([]);
+      await shows('landscape-primary 0 844 390');
+      await turn('portraitPrimary', 0, 390, 844);
+      await shows('portrait-primary 0 390 844');
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+      server.stop(true);
+      size.server.stop(true);
+    }
+  }, 60_000);
+
   test(`${mode}: the direction is the document's, on the first paint and after a language change`, async () => {
     const source = `component App:
   resource clock = exactTime()

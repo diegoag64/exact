@@ -27,6 +27,8 @@ fn row(name: &str) -> bool {
         "transition"
             | "animation"
             | "-exact-exit-animation"
+            | crate::route_parts::NEW
+            | crate::route_parts::OLD
             | "-exact-layout-transition"
             | "transition-duration"
             | "transitionDuration"

@@ -314,7 +314,8 @@ mod tests {
         let (name, asset) = (host.name, host.asset);
         let temp = tempfile::tempdir()?;
         let config = temp.path().join("input.json");
-        let linked = format!(r#""{name}","{name}.field""#);
+        let table = format!(r#","{name}.routes#a""#);
+        let linked = format!(r#""{name}","{name}.field"{table}"#);
         fs::write(
             &config,
             format!(
@@ -360,6 +361,10 @@ mod tests {
         let unlisted = bound(&[plan]).replace(&format!(r#""{name}","#), "");
         let error = issue(unlisted).unwrap_err().to_string();
         assert!(error.contains(&format!("with {name}")), "{error}");
+        if name == exact_delivery::MAC_HOST {
+            let error = issue(bound(&[plan]).replace(&table, "")).unwrap_err();
+            assert!(error.to_string().contains("route settings"), "{error}");
+        }
         issue(bound(&[plan]))?;
         fs::remove_file(&update)?;
         // The list also names each file built with the plan, so an older one is refused.

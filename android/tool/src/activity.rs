@@ -227,3 +227,40 @@ pub(crate) fn verify_orientation(tree: &str, launcher: &str, app: Option<&Path>)
     }
     Ok(())
 }
+
+pub(crate) const LOCALES: &str = "res/xml/exact_locales.xml";
+
+/// Android 13 and later offer these catalogs in Settings. The same resource goes into
+/// a source build, a Play module and a relinked host.
+pub(crate) fn stage_languages(
+    plan: &exact_plan::Plan,
+    res: &Path,
+    manifest: &mut String,
+) -> Result<()> {
+    if plan.locales.len() < 2 {
+        return Ok(());
+    }
+    let mut xml = String::from(
+        r#"<locale-config xmlns:android="http://schemas.android.com/apk/res/android">"#,
+    );
+    for table in &plan.locales {
+        let tag = plan.str(table.name);
+        if !exact_plan::strings::is_language_tag(tag) {
+            return Err(format!("Invalid Android language {tag:?}. Name each strings file with a BCP 47 language tag."));
+        }
+        xml.push_str(&format!(r#"<locale android:name="{tag}"/>"#));
+    }
+    xml.push_str("</locale-config>");
+    let folder = res.join("xml");
+    io(fs::create_dir_all(&folder), "create Android XML resources")?;
+    io(
+        fs::write(folder.join("exact_locales.xml"), xml),
+        "write Android languages",
+    )?;
+    *manifest = manifest.replacen(
+        "<application",
+        r#"<application android:localeConfig="@xml/exact_locales""#,
+        1,
+    );
+    Ok(())
+}

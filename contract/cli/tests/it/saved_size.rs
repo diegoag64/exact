@@ -1,4 +1,4 @@
-//! `lower-saved-size`: a `persist` state that can grow past what a host saves.
+//! Warnings for a state that can outgrow its settings or window record.
 
 /// What is said about a root state `kept` that starts as `declared`.
 fn said(declared: &str) -> Vec<String> {
@@ -61,4 +61,31 @@ fn what_fits_and_what_is_not_kept_is_quiet() {
     ] {
         assert_eq!(said(declared), Vec::<String>::new(), "{declared}");
     }
+}
+
+#[test]
+fn window_values_share_a_smaller_record() {
+    assert!(said("string[10] = [] restore").is_empty());
+    for count in [500, 10000] {
+        let messages = said(&format!("string[{count}] = [] restore"));
+        let [message] = messages.as_slice() else {
+            panic!("{messages:?}");
+        };
+        assert!(
+            message.contains("16 KiB") && message.contains("`restore`"),
+            "{message}"
+        );
+        assert!(!message.contains("persist"), "{message}");
+    }
+}
+
+#[test]
+fn window_restoration_needs_no_settings_store() {
+    let source = r#"app App uses []
+component App:
+  state selection = "" restore
+  view:
+    text selection
+"#;
+    contract::compile(source).unwrap();
 }

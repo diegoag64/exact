@@ -201,11 +201,20 @@ fn import(
     chosen: Result<Vec<PathBuf>>,
     between: impl FnOnce(&gio::Cancellable),
 ) -> (bool, Option<Result<Option<String>>>) {
+    import_step(store, host, Step::Read(chosen), between)
+}
+
+fn import_step(
+    store: &mut Store,
+    host: &mut crate::Host,
+    step: Step,
+    between: impl FnOnce(&gio::Cancellable),
+) -> (bool, Option<Result<Option<String>>>) {
     let node = host.find("attach").unwrap();
     let (tx, rx) = mpsc::channel();
     let (reply, mut answer) = futures_channel::oneshot::channel();
     let cancel = gio::Cancellable::new();
-    let copies = chosen.is_ok();
+    let copies = !matches!(step, Step::Read(Err(_)));
     let request = Request {
         target: Target {
             visit: 0,
@@ -214,7 +223,7 @@ fn import(
         },
         field: Arc::new(host.engine.picker(node).unwrap()),
         cancel: cancel.clone(),
-        step: Step::Read(chosen),
+        step,
         reply,
     };
     let mut heard = store.handle(request, &tx, None, host).unwrap();
@@ -282,6 +291,130 @@ fn seeded_a_failed_import_sends_one_error_and_keeps_the_draft() {
     let silent = import(&mut Store::default(), &mut host, both(), idle);
     assert_eq!(silent, (false, Some(Err(UNREADABLE))));
     assert_eq!(log(&host), "none||0");
+}
+
+/// 30 files, three of them pictures, in a folder and in one inside it.
+pub(in crate::desktop) fn album(root: &Path) -> PathBuf {
+    let album = root.join("photos");
+    std::fs::create_dir_all(album.join("2026/empty")).unwrap();
+    for i in 0..27 {
+        let place = ["", "2026/"][i % 2];
+        std::fs::write(album.join(format!("{place}note-{i:02}.txt")), "note").unwrap();
+    }
+    for picture in ["z.JPG", "2026/a.jpg", "2026/b.png"] {
+        std::fs::write(album.join(picture), "12").unwrap();
+    }
+    album
+}
+
+#[test]
+fn seeded_a_folder_hands_every_file_that_the_input_takes_with_its_path() {
+    let source = RETRY
+        .replace("type=\"file\" multiple", "type=\"file\" webkitdirectory=true accept=kinds")
+        .replace(
+            "  state failures",
+            "  state kinds = \"\"\n  action pictures:\n    kinds = \"image/*, nonsense\"\n  state failures",
+        )
+        .replace("f => f.name", "f => f.name + \"=\" + f.relativePath")
+        .replace("      text testId", "      button \"Pictures\" press=pictures testId=\"pictures\"\n      text testId");
+    let plan = contract::compile(&source).unwrap();
+    let links = api::desktop_links();
+    let mut host: crate::Host =
+        crate::Host::boot_product(plan, "/", (), (), (300, 300), links).unwrap();
+    host.frame().unwrap();
+    let node = host.find("attach").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = album(dir.path());
+    std::os::unix::fs::symlink("/etc", root.join("link")).unwrap();
+    let mut store = Store::default();
+    let mut choose = |host: &mut crate::Host, root: &Path| {
+        let options = host.engine.file_input(node).unwrap();
+        assert!(options.folder);
+        let step = Step::Folder(root.to_owned(), options.accept);
+        let (heard, answer) = import_step(&mut store, host, step, |_| {});
+        let log = host.text("log").unwrap();
+        let (files, rest) = log.split_once('|').unwrap();
+        let files: Vec<_> = files.split(',').map(str::to_owned).collect();
+        (heard, answer, files, rest.to_owned())
+    };
+
+    let (heard, answer, files, rest) = choose(&mut host, &root);
+    assert!(heard && rest == "|0");
+    assert_eq!(answer, Some(Ok(Some("photos".into()))));
+    assert_eq!(files.len(), 30);
+    assert_eq!(files[0], "a.jpg=photos/2026/a.jpg");
+    let paths: Vec<_> = files.iter().map(|f| f.split_once('=').unwrap().1).collect();
+    assert!(paths.is_sorted(), "{paths:?}");
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|p| p.starts_with("photos/2026/"))
+            .count(),
+        15
+    );
+
+    // The next folder is read with the list of that moment.
+    host.press(host.find("pictures").unwrap()).unwrap();
+    host.frame().unwrap();
+    let pictures = [
+        "a.jpg=photos/2026/a.jpg",
+        "b.png=photos/2026/b.png",
+        "z.JPG=photos/z.JPG",
+    ];
+    assert_eq!(choose(&mut host, &root).2, pictures);
+    // Neither a name that is not text, nor a folder or a file that nobody may read, stops the import.
+    use std::os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _};
+    std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"\xff.txt")), "").unwrap();
+    let locked = root.join("lost+found");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+    let unread = root.join("2026/aa.jpg");
+    std::fs::write(&unread, "").unwrap();
+    std::fs::set_permissions(&unread, std::fs::Permissions::from_mode(0)).unwrap();
+    let (heard, _, files, _) = choose(&mut host, &root);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(heard);
+    assert_eq!(files, pictures);
+
+    // `/` has no name that the paths could begin with.
+    let (heard, answer, _, rest) = choose(&mut host, Path::new("/"));
+    assert!(heard && answer == Some(Ok(None)));
+    assert_eq!(rest, "copy-failed|1");
+
+    // A folder without a picture is a choice too.
+    assert_eq!(choose(&mut host, &root.join("2026/empty")).2, [""]);
+
+    std::fs::create_dir(dir.path().join("many")).unwrap();
+    for i in 0..=MAX_FILES {
+        std::fs::File::create(dir.path().join(format!("many/{i}.png"))).unwrap();
+    }
+    let (heard, answer, files, rest) = choose(&mut host, &dir.path().join("many"));
+    assert!(heard && answer == Some(Ok(None)));
+    assert_eq!(
+        (files, rest.as_str()),
+        (vec![String::new()], "too-many-files|2")
+    );
+}
+
+/// The process that runs the test above writes to a log of its own.
+#[test]
+fn a_folder_import_names_in_the_log_what_it_leaves_out() {
+    let test = "seeded_a_folder_hands_every_file_that_the_input_takes_with_its_path";
+    let module = module_path!().split_once("::").unwrap().1;
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::{test}"), "--exact", "--nocapture"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{log}");
+    for line in [
+        "A file input ignores `nonsense` in `accept`.",
+        "A file input leaves out the folder `photos/lost+found`: ",
+        "A file input leaves out `photos/2026/aa.jpg`, which cannot be read.",
+        "A file input leaves out \"\\xFF.txt\" in `photos`: its name is not UTF-8.",
+    ] {
+        assert!(log.contains(line), "{line}\n{log}");
+    }
 }
 
 #[test]

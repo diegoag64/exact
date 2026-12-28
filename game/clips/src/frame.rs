@@ -1,6 +1,6 @@
 //! A read of saved playback that keeps no library or curve data.
 
-use crate::blend::{Blending, Fading};
+use crate::blend::{Blending, Fading, Travel};
 use crate::play::{fraction, Mode, Playing, Run};
 use crate::Library;
 
@@ -33,7 +33,7 @@ pub struct FrameClips {
     len: usize,
     clocks: [Clock; 3],
     fade: Option<Fading>,
-    blend: Option<(u128, u128, u64)>,
+    blend: Option<(Travel, u128, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,7 +99,8 @@ impl FrameClips {
             Playback::Blending(b) => {
                 let mix = b.mix(library).expect("sample checked the blend");
                 let (s0, s1) = b.span(&mix, 1 << 16, library.seed());
-                out.blend = Some((s0, (s1 - s0) >> 16, mix.den));
+                let step = (s1.parts(mix.den) - s0.parts(mix.den)) >> 16;
+                out.blend = Some((s0, step, mix.den));
                 for (n, i) in mix.weights.each().enumerate() {
                     out.clocks[n] = Clock {
                         run: b.run_of(&mix, mix.clips[i], s0, library.seed()),
@@ -125,8 +126,8 @@ impl FrameClips {
             let part = fraction(phase);
             let distance = match self.blend {
                 Some((s0, step, den)) => {
-                    let place = |s| (((s * u128::from(end)) >> 32) / u128::from(den)) as u64;
-                    place(s0 + step * u128::from(part)) - place(s0)
+                    let s1 = s0.plus(Travel::of(step * u128::from(part), den), den);
+                    s1.place(end, den) - s0.place(end, den)
                 }
                 None => (part * u64::from(c.rate.unsigned_abs())) >> 16,
             };

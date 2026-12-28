@@ -3,6 +3,8 @@ package exact.android
 import android.content.Intent
 import android.view.Window
 
+typealias CaptureActivity = HapticActivity
+
 open class MotionActivity {
     open fun onResume() {}
     open fun onPause() {}

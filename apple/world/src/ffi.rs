@@ -461,10 +461,8 @@ live_world! {
         timestamp_s: f64,
     ) -> bool {
         use exact_game_core::ContactSlot;
-        let slot = match slot {
-            0 => ContactSlot::First,
-            1 => ContactSlot::Second,
-            _ => return false,
+        let Some(&slot) = ContactSlot::ALL.get(usize::from(slot)) else {
+            return false;
         };
         let phase = match phase {
             0 => PointerPhase::Down,

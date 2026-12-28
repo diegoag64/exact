@@ -130,7 +130,9 @@ impl SolverFrame for ButtonFrame {
         }
         let inner = self.inner.get_or_insert_with(|| {
             let fit = self.fitting.as_ref().unwrap();
-            let input = fit.space.intrinsic_input(ctx.tree.epoch(ctx.node));
+            let input = fit
+                .space
+                .intrinsic_input(ctx.tree.epoch(ctx.node), HeightKnown::First);
             build(&*fit.make, &QuestionKind::Intrinsic(input))
         });
         let id = match inner.step(ctx, budget) {

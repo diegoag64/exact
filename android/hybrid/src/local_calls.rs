@@ -135,9 +135,11 @@ impl Session {
             let mut progressed = self.drain_app_http();
             #[cfg(not(exact_app_http))]
             let mut progressed = false;
-            let _ = self
-                .loader
-                .pump(&mut self.engine, &mut self.transport, now_ms);
+            let _ = self.loader.pump(
+                crate::core_engine::core(&mut self.engine),
+                &mut self.transport,
+                now_ms,
+            );
             #[cfg(feature = "app-modules")]
             let calls = self.engine.take_module_calls(false);
             #[cfg(not(feature = "app-modules"))]
@@ -232,6 +234,11 @@ impl Session {
                 } else {
                     unavailable()
                 };
+                #[cfg(exact_rust_sources)]
+                if exact_core_plan::app_source_names(plan).any(|name| name == call.source) {
+                    self.source_calls.pending.push(call);
+                    continue;
+                }
                 #[cfg(not(feature = "ibex-carrier"))]
                 let reply = unavailable();
                 if !self.engine.sync_auth_fence() {

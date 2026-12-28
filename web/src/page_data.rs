@@ -309,6 +309,7 @@ fn reading<'a>(app: &Plan<'a>, raw: &'a exact_plan::Plan, sources: &BTreeSet<Str
     let mut plan = Plan::with_facts(raw, facts);
     plan.event_fields = app.event_fields;
     plan.expansions = app.expansions;
+    plan.moved = app.moved;
     plan.router_cache = app.router_cache;
     plan.locations = app.locations;
     plan.facts.replies.select(&Plan::new(raw));

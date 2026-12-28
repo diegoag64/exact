@@ -279,9 +279,9 @@ pub(super) fn emit(
                 } else {
                     String::new()
                 };
-                let footed = match window.section_gap {
+                let labelled = match window.section_gap {
                     Some(gap) => {
-                        let shown = gap.footed(plan, &item_scope)?;
+                        let shown = gap.labelled(plan, &item_scope)?;
                         let name = census.view_functions.declare(
                             &format!("{pattern},[k{layout}]"),
                             &format!("{frames}return {shown}"),
@@ -291,7 +291,7 @@ pub(super) fn emit(
                     None => String::new(),
                 };
                 return Ok(format!(
-                    "windowEach({subject},{key},{row},[k{parent}],'n{}',{id},{}{inputs}{footed})",
+                    "windowEach({subject},{key},{row},[k{parent}],'n{}',{id},{}{inputs}{labelled})",
                     window.row_root,
                     usize::from(window.item_only_key)
                 ));

@@ -527,6 +527,8 @@ pub const IMAGE_ERRORS: u32 = 32;
 pub(crate) const SURFACE_ERRORS: u32 = 1;
 /// Admission only. The executable selection derives BORDERS independently.
 pub const ORIENTATIONLOCK: u32 = 64;
+/// Admission only. A window with the Windows forms editor (LLP 1271.002).
+pub(crate) const WINDOWS_FIELDS: u32 = 1 << 28;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
@@ -603,8 +605,9 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         | IMAGE_ERRORS
         | SURFACE_ERRORS
         | ORIENTATIONLOCK
-        | TABS;
-    assert!(admission.count_ones() == 8);
+        | TABS
+        | WINDOWS_FIELDS;
+    assert!(admission.count_ones() == 9);
     assert!(mask & admission == 0);
     let executable =
         CARRIED | SCHEDULED | STATEFUL | STYLE_MASK | MOUNTED_STYLE | BORDERS | MUTATION_OWNERS;

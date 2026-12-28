@@ -24,8 +24,8 @@ pub use build_advice::{
     Advised,
 };
 pub use collection::{
-    compile_path_collection_mapped, compile_path_ported, compile_path_ported_for_target,
-    has_mounted_reorder, CompiledCollection, PortCompiled,
+    check_android_collection, compile_path_collection_mapped, compile_path_ported,
+    compile_path_ported_for_target, has_mounted_reorder, CompiledCollection, PortCompiled,
 };
 mod activities;
 pub use exact_plan_kernel_helpers::drags;
@@ -61,7 +61,8 @@ pub use test_secrets::{check_test_secrets, SecretNames};
 /// `semantics/README.md`).
 pub mod lean;
 pub use exact_module_schema::local::{
-    app_owned as app_owned_module, linked::module as module_folder, test_permission,
+    app_owned as app_owned_module, linked::module as module_folder, sensors::is_hinge,
+    test_permission,
 };
 pub use lowered::{answers_in_tests, compile_native};
 mod lowered;
@@ -79,11 +80,13 @@ pub use preflight::{module_findings, preflight, undeclared_host, PreflightDiagno
 pub mod previews;
 pub use previews::{previews_path_json, verify_previews_path_json};
 mod fact_enums;
+mod frames;
 mod image_sources;
 mod map;
 mod scrolling;
 mod search_controls;
 pub use scrolling::target_links;
+mod app_icons;
 mod midi;
 mod module_events;
 mod module_rust;
@@ -120,9 +123,13 @@ mod shader;
 mod sources;
 mod strings;
 mod surface;
+mod surface_colors;
 pub use surface::SURFACE_ARGUMENTS_FILE;
+mod pins;
+pub use pins::offers_widgets;
 mod placed;
-pub use placed::placed_widgets;
+pub use placed::{placed_widgets, PLACED_ON_IOS};
+mod pictures;
 mod share;
 mod symbols;
 mod termination;
@@ -157,11 +164,12 @@ pub use contract_types::strings::Strings;
 /// The data seam, re-exported for an app's build script: the bake asks the
 /// crate its grants for the compatibility id (`Caltrain.grants()`).
 pub use exact_data_seam::DataSource;
-pub use image_sources::uses_image_data;
+pub use image_sources::{needs_network_source, uses_image_data};
 pub use manifest::{
     admit_external_paths, external_paths, separate_routes, shared_urls_refusal, web_auth, Activity,
-    AuthManifest, CapturedManifest, Configuration, EntityKind, EventStream, Manifest, Parameter,
-    ResolvedStream, TooltipPlacement, TooltipSettings, WatchEntry, WebAuth, Widget, WEB_FIX,
+    AlternateIcon, AuthManifest, CapturedManifest, CarAppService, Configuration, EntityKind,
+    EventStream, LauncherIcons, LiveUpdate, Manifest, Parameter, ResolvedStream, StreamRefusal,
+    TooltipPlacement, TooltipSettings, WatchEntry, WebAuth, Widget, RELEASED_ICONS, WEB_FIX,
     WEB_OUTPUT_DIRECTORIES, WEB_PATHS,
 };
 pub use map::{
@@ -1420,6 +1428,16 @@ pub fn check_plan_target(
     map: Option<&SourceMap>,
     input: &Path,
 ) -> Result<(), Vec<CompileError>> {
+    check_plan_declarations(plan, target, map, input, true)
+}
+
+fn check_plan_declarations(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    input: &Path,
+    selected: bool,
+) -> Result<(), Vec<CompileError>> {
     if target == "web" {
         let refusal = match map.and_then(|map| map.admitted_manifest()) {
             Some((manifest, _)) => Manifest::web_account_of(plan, Some(&manifest.json), input),
@@ -1438,14 +1456,14 @@ pub fn check_plan_target(
                 ..refusal
             }]);
         }
-        map.check_host_support(target, plan)?;
+        map.check_host_declarations(target, plan, selected)?;
         module_targets::check_plan_target(plan, target, Some(map), input)?;
     } else {
         let result = module_targets::check_plan_target(plan, target, None, input);
         map::check_saved_host_support(plan, target, input, result)?;
     }
     match map.and_then(SourceMap::unpruned) {
-        Some((plan, map)) => check_plan_target(plan, target, Some(map), input),
+        Some((plan, map)) => check_plan_declarations(plan, target, Some(map), input, false),
         None => Ok(()),
     }
 }

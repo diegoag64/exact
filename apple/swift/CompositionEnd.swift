@@ -15,7 +15,7 @@ import UIKit
   init(_ generation: UInt32) { self.generation = generation }
 
   func update(_ input: TextInputView, _ range: UITextRange) {
-    prefix = input.offset(from: input.beginningOfDocument, to: range.start)
+    prefix = input.offset(from: input.textInputStart, to: range.start)
     suffix = input.offset(from: range.end, to: input.endOfDocument)
     secure = secure || input.textInputIsSecure
     settled = nil

@@ -1,0 +1,19 @@
+routes nav:
+  tab library "/":
+    card "/card/:id"
+  tab find "/find"
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main width="100%" height="100%" display="flex" flex-direction="column":
+      column flex=1 min-height=0 position="relative":
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0 display=(nav.tab == t.name ? "flex" : "none"):
+            for e in t.stack key=e.id:
+              column navigationKey=`${e.id}` position="absolute" inset=0:
+                link "Card" href="/card/1" testId=`card-${t.name}` height=44
+      text top(nav).name testId="route"
+      row role="tablist" aria-label="Sections" height=56:
+        button "Library" role="tab" aria-controls="panel-library" aria-selected=(nav.tab == "library") press=pick("library") testId="library" flex=1
+        button "Find" role="tab" rel="search" aria-controls="panel-find" aria-selected=(nav.tab == "find") press=pick("find") testId="find" flex=1

@@ -5,8 +5,7 @@ Declare an app's actions as tools, with the names and descriptions an agent woul
 **Targets** Web
 
 A web page offers them to the browser's assistant through
-[WebMCP](https://webmachinelearning.github.io/webmcp/). iOS cannot run them through Siri or
-Shortcuts yet. iOS, Android, macOS and Linux refuse the declarations.
+[WebMCP](https://webmachinelearning.github.io/webmcp/). The example uses routes and multiple inputs, which the standalone iOS tool host does not support.
 
 Declare a root action as a `tool`. Its entry under `intents.tools` in `app.json` is its
 *face*, which describes the tool to callers.
@@ -121,15 +120,9 @@ keeps the code of all its routes in each page. Without one, a page carries none 
 
 ## Use the action on iOS
 
-The only Apple settings on a tool are `apple.phrases` (each includes `${applicationName}`)
-and `apple.authentication` (`required`, `local` or `always`). Use a parameter's `title` and
-`description` to explain the input and `fails when` to report failure. No manifest field
-sets a custom Siri prompt for a missing value or offers to open the app on failure.
+For a single-window app targeting iOS 17 or later, use a local action with one string input and a numeric result. Set `"doors": ["apple"]` and include an `apple` object. Omit `apple.tool`.
 
-Remove `prompt` from parameters and `apple.openOnFailure`, `apple.systemImage` or
-`apple.tool` from the tool. For each of these, `exact check` reports `[app-manifest]`
-with `Remove unknown key` at the field's path. `exact build ios --plan` stops with
-`build.stamp-refused`.
+For a missing name, set `parameters.name.prompt` to `"What should we add?"`. To offer to open the app when `fails when lastFailed` reports a failure, set `apple.openOnFailure` to `true`. The action runs once. To add a shortcut, give `apple.phrases` a phrase such as `"Add an item with ${applicationName}"` and set `apple.systemImage` to an SF Symbol such as `"cart"`.
 
 For the example above, `exact build ios --plan --json` exits 0 with `stampable: false`.
 Its `native_reasons` list names both `/intents` in the manifest and `table.tools` from

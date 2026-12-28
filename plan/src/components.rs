@@ -290,6 +290,11 @@ impl Plan {
         self.pointer_has("isPrimary")
     }
 
+    /// Whether the pointer record includes a list of measured points.
+    pub fn names_samples(&self) -> bool {
+        self.pointer_has("samples")
+    }
+
     /// Whether this handler uses `isPrimary` or forwards the whole record of a pointer event.
     pub fn reads_primary(&self, handler: &super::HandlersRow) -> bool {
         use super::EventKind::{Pointercancel, Pointerdown, Pointermove, Pointerup};

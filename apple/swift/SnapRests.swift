@@ -3,7 +3,7 @@ import CoreGraphics
 /// A scroller that rests at a stop stays there when its size or content changes (CSS Scroll
 /// Snap 1, section 6.3).
 @MainActor struct SnapRests {
-  private var areas: [UInt32: (generation: UInt32?, x: UInt32?, y: UInt32?)] = [:]
+  private var areas: [UInt32: (generation: UInt32?, x: Int?, y: Int?)] = [:]
 
   /// Reads the scrollers before `revision` applies.
   init(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
@@ -12,7 +12,7 @@ import CoreGraphics
       guard areas[id] == nil, let port: ExactSceneSnapPort = snapshot.row(id, .snapport),
         let rest = snapRest(host, snapshot, id)
       else { return }
-      func area(_ vertical: Bool) -> UInt32? {
+      func area(_ vertical: Bool) -> Int? {
         snapshot.snapAreas.resting(
           id, port, vertical, at: rest.at, range: rest.range, visible: rest.visible)
       }
@@ -43,7 +43,7 @@ import CoreGraphics
         let port: ExactSceneSnapPort = snapshot.row(id, .snapport),
         let rest = snapRest(host, snapshot, id)
       else { continue }
-      func place(_ vertical: Bool, _ node: UInt32?) -> CGFloat {
+      func place(_ vertical: Bool, _ node: Int?) -> CGFloat {
         guard let node else { return vertical ? rest.at.y : rest.at.x }
         return snapshot.snapAreas.offset(
           id, port, vertical, resting: node, near: rest.at, range: rest.range,

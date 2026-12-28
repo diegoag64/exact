@@ -4,6 +4,15 @@ use super::core_product::Selected;
 use std::fmt::Write;
 use std::path::PathBuf;
 
+/// A UIKit observer can follow a session without reading a wake record.
+pub fn visibility_sources() -> [PathBuf; 2] {
+    let dir = crate::root().join("apple/wakelock");
+    [
+        dir.join("WindowVisibility.swift"),
+        dir.join("SceneVisibility.swift"),
+    ]
+}
+
 impl Selected {
     pub(super) fn link_screen_requests(
         &self,
@@ -18,6 +27,7 @@ impl Selected {
         if self.config.wakelock {
             register(prefix, header, registry);
             let dir = crate::root().join("apple/wakelock");
+            sources.extend(visibility_sources());
             sources.push(dir.join("WakeCombiner.swift"));
             sources.push(dir.join("Wakelock.swift"));
         }

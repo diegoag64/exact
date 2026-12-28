@@ -71,6 +71,13 @@ pub(crate) fn check_prop_value(
     {
         return err("lower-attr-value", "`-exact-safe-area-extend` takes a literal list of distinct edges (top, end, bottom, start) or none", span);
     }
+    if prop == PropId::Screenbrightness && !super::share(value) {
+        return err(
+            "lower-attr-value",
+            "`screenbrightness` takes a number from 0 (the dimmest) to 1 (the brightest)",
+            span,
+        );
+    }
     if let PropSyntax::ImageHint(allowed) = syntax {
         crate::images::check_value(prop, allowed, value, span)?;
     }
@@ -188,7 +195,11 @@ pub(crate) fn check_prop_value(
             return err("lower-attr-value", why, span);
         }
     }
-    if let (PropId::TransferEffect, PropSyntax::Words(allowed, why)) = (prop, syntax) {
+    if let (
+        PropId::TransferEffect | PropId::BarAxis | PropId::NavigationBackDisplay,
+        PropSyntax::Words(allowed, why),
+    ) = (prop, syntax)
+    {
         let mut words = Vec::new();
         string_leaves(value, &mut words);
         if let Some((_, at)) = words.into_iter().find(|(word, _)| !allowed.contains(word)) {

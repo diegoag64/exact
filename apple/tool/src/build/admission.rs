@@ -30,7 +30,7 @@ pub(super) struct Admitted {
     pub(super) haptics: haptics::Patterns,
     pub(super) app_bytecode: Option<Vec<u8>>,
     pub(super) share_code: Option<share_target::ShareCode>,
-    pub(super) standalone_drawers: Vec<String>,
+    pub(super) app_canvas: selection::CanvasSelection,
 }
 
 pub(super) fn admit(
@@ -56,7 +56,7 @@ pub(super) fn admit(
         reference,
         ..
     } = options;
-    let mut standalone_drawers = Vec::new();
+    let mut app_canvas = selection::CanvasSelection::default();
     let mut origin = None;
     let mut haptics = haptics::Patterns::default();
     let mut app_bytecode = None;
@@ -79,12 +79,10 @@ pub(super) fn admit(
             BuildAction::ListSwift(..) => origin::Target::Core,
             _ => origin::Target::Standalone(app_dir, compile_only),
         };
-        let (compiled, selected) =
+        let (mut compiled, selected) =
             origin::compile_for_build(None, source, target, qualify_origin, |errors| {
                 Failure::compilation_refusals(errors, &fix)
             })?;
-        reject_if!(qualify_origin && selected.is_none() =>
-            "origin qualification requires a collection envelope".into());
 
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
@@ -114,7 +112,19 @@ pub(super) fn admit(
         if let Some(origin) = &mut origin {
             origin.account_streams.clone_from(&own.config.event_streams);
         }
-        let bytes = compiled.0.encode();
+        own.set_tools(
+            widgets::tools::lower(manifest, &compiled.0, standalone, app_dir)
+                .map_err(|(_, why)| Failure::check(why))?,
+        );
+        // Only the wire plan omits the descriptors consumed by Swift.
+        let bytes = if own.tools.is_some() {
+            let tools = std::mem::take(&mut compiled.0.tools);
+            let bytes = compiled.0.encode();
+            compiled.0.tools = tools;
+            bytes
+        } else {
+            compiled.0.encode()
+        };
         if !shared_host {
             own.config.queries = queries::ios(app_dir, manifest, &compiled.0, origin.is_some())
                 .map_err(|why| Failure::finding(why, &fix))?;
@@ -147,9 +157,14 @@ pub(super) fn admit(
         }
         // Before the kind refusals: this one names each canvas and its surface.
         if selected_canvas.is_none() && !has_world {
-            standalone_drawers = selection::app_canvas(&compiled.0, app_dir, compile_only)?;
+            app_canvas = selection::app_canvas(
+                &compiled.0,
+                app_dir,
+                compile_only,
+                own.config.queries.as_deref(),
+            )?;
         }
-        let has_canvas = selected_canvas.is_some() || !standalone_drawers.is_empty();
+        let has_canvas = selected_canvas.is_some() || !app_canvas.drawers.is_empty();
         // The archive with an app's drawers has another session (LLP 1126.000 D8).
         own.config.uikit.widget_values &= !has_canvas;
         if let Some((_, message)) = button_metrics::target_error(&compiled.0, manifest) {
@@ -176,13 +191,13 @@ pub(super) fn admit(
                 eprintln!("exact-apple-tool: {diagnostic}");
             }
         }
-        if manifest.json["renderer"] == "canonical" && resident.is_none() && !reference {
+        if manifest.json["renderer"] == "uniform" && resident.is_none() && !reference {
             let ordinary = origin.is_none() && !has_canvas && !has_world;
             if ordinary && (own.is_tier2() || own.promote_tier2()) {
-                own.config.canonical = true;
+                own.config.uniform = true;
             } else {
                 refusals.push(
-                    "The canonical renderer draws no iOS app with a canvas or a collection yet. \
+                    "The uniform renderer draws no iOS app with a canvas or a collection yet. \
                      Remove `renderer` from app.json."
                         .into(),
                 );
@@ -209,6 +224,7 @@ pub(super) fn admit(
             refusals,
             &check,
         )?;
+        widgets::check_shortcuts(manifest, &compiled.0, &own.packages).map_err(Failure::check)?;
         own.packages
             .check_widget_product(manifest)
             .map_err(Failure::check)?;
@@ -222,6 +238,12 @@ pub(super) fn admit(
             own.packages = Default::default();
             own.packages.receipt = receipt;
         }
+        #[cfg(target_os = "macos")]
+        if development && !compile_only && !shared_host && resident.is_none() {
+            own.packages
+                .prepare_editor(app_dir, exact_module_schema::Target::Ios)
+                .map_err(Failure::check)?;
+        }
         own.configure_plan_providers(
             &compiled.0,
             &manifest.json,
@@ -229,7 +251,7 @@ pub(super) fn admit(
         )
         .map_err(|message| Failure::finding(message.to_string(), &fix))?;
         if resident.is_none() {
-            origin::admit_mapped(&compiled, origin.as_ref(), |reason| {
+            origin::admit_mapped(&compiled, origin.as_ref(), own.tools.is_some(), |reason| {
                 Failure::finding(format!("iOS core engine cannot admit plan: {reason}"), &fix)
             })?;
         }
@@ -242,6 +264,6 @@ pub(super) fn admit(
         haptics,
         app_bytecode,
         share_code,
-        standalone_drawers,
+        app_canvas,
     })
 }

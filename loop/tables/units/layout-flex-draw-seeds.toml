@@ -4,5 +4,5 @@ requires = ["python3 -c 'import tomllib'", "command -v bun"]
 gate = false
 daily = true
 package = "exact-layout-corpus"
-paths = ["layout/api", "layout/flex", "layout/corpus"]
+paths = ["layout/api", "layout/flex", "layout/corpus", "plan/build/product.rs", "plan/src/code_links.rs"]
 reason = "Each rule of the share, of the stack path or of alignment seeded into the solver must lose the recorded containers of the drawn family, the probes, the edge family and the stack set, by count and digest; the stack set is read through a build with debug assertions, whose counter says each line took the stack path."

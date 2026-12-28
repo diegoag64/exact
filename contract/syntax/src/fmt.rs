@@ -1233,7 +1233,7 @@ impl<'a> Layout<'a> {
                     && (self
                         .position(previous.span)
                         .and_then(|i| i.checked_sub(1))
-                        .is_some_and(|i| self.tokens[i].kind == TokenKind::Punct("&"))
+                        .is_some_and(|i| matches!(self.tokens[i].kind, TokenKind::Punct("&" | "(")))
                         || self
                             .lines
                             .get(previous.span.line as usize - 1)

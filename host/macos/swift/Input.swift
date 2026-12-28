@@ -408,6 +408,9 @@ extension SessionView {
         "\(p.x),\(p.y),\(macPointerModifiers(mouse, device: macPressPointer)),\(mouse.clickCount),\(local.x - box.minX),\(local.y - box.minY)"
     }
     addMacPressRange(self, id, to: &mouseValue)
+    if let done = takeMacListKeys(self, snapshot, node, shortcut: shortcut) {
+      return done || queuedGeneration != nil
+    }
     if macosHasDialogs && handleAppDialogPress(self, id, snapshot, mouseValue) { return done() }
     if macosHasHrefs && followAppHref(self, id, snapshot) { return done() }
     let target = ExactSceneTarget(

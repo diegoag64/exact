@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import os
 
 struct SpeechUtteranceInfo: Sendable {
   let id: String
@@ -12,9 +14,16 @@ struct SpeechSynthesisEnd: Sendable, Equatable {
 struct SpeechSynthesisState: Equatable {
   let utterance: String
   let charIndex, charLength: Double
+  let paused: Bool
+}
+
+struct SpeechSynthesisVoice: Sendable {
+  let voiceURI, name, lang, quality: String
+  let localService, `default`: Bool
 }
 
 enum ModuleCallError: Error {
+  case invalidArgument(field: String, detail: String)
   case declaredRefusal(reason: String)
 }
 
@@ -23,7 +32,21 @@ struct AVSpeechSynthesisVoice {
   static let unblock = DispatchSemaphore(value: 0)
   static let releaseHead = DispatchSemaphore(value: 0)
   static let started = AsyncStream<Void>.makeStream()
-  init?(language: String) {
+  enum Quality { case premium, enhanced }
+  let identifier = "tea"
+  let name = "Tea"
+  let language = "ja-JP"
+  let quality = Quality.premium
+  static let installed = OSAllocatedUnfairLock(initialState: true)
+  static func speechVoices() -> [Self] {
+    precondition(!Thread.isMainThread)
+    return [Self(identifier: "tea")].compactMap { $0 }
+  }
+  init?(identifier: String) {
+    guard Self.installed.withLock({ $0 }) && identifier == self.identifier else { return nil }
+  }
+  init?(language: String?) {
+    guard let language else { return }
     if language == "missing" { return nil }
     if language.hasPrefix("head") {
       Self.started.continuation.yield()
@@ -45,10 +68,21 @@ class AVSpeechUtterance {
 }
 
 class AVSpeechSynthesizer {
+  static let availableVoicesDidChangeNotification = Notification.Name("voices")
   enum Boundary { case immediate }
   weak var delegate: SpeechReader?
   var spoken = [AVSpeechUtterance]()
   func speak(_ utterance: AVSpeechUtterance) { spoken.append(utterance) }
+  var isPaused = false
+  var accepts = true
+  func pauseSpeaking(at: Boundary) -> Bool {
+    isPaused = accepts
+    return accepts
+  }
+  func continueSpeaking() -> Bool {
+    if accepts { isPaused = false }
+    return accepts
+  }
   func stopSpeaking(at: Boundary) {}
 }
 
@@ -59,6 +93,7 @@ struct ReadAlong {
       print("Speech request did not retire")
       exit(1)
     }
+    precondition(SpeechReader.activation == NSApplication.didBecomeActiveNotification)
     let reader = SpeechReader()
     var states = reader.states().makeAsyncIterator()
     let idle = await states.next()!
@@ -76,12 +111,16 @@ struct ReadAlong {
       reader.speechSynthesizer(
         voice, willSpeakRangeOfSpeechString: NSRange(location: start, length: length), utterance: u)
     }
-    func check(_ id: String = "", _ start: Double = 0, _ length: Double = 0) async {
+    func check(_ id: String = "", _ start: Double = 0, _ length: Double = 0, paused: Bool = false)
+      async
+    {
       await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
       var sample = reader.states().makeAsyncIterator()
       let state = await sample.next()
       precondition(
-        state == SpeechSynthesisState(utterance: id, charIndex: start, charLength: length))
+        state
+          == SpeechSynthesisState(
+            utterance: id, charIndex: start, charLength: length, paused: paused))
     }
     await check()
     reader.speechSynthesizer(voice, didStart: old)
@@ -90,11 +129,23 @@ struct ReadAlong {
     range(old, 1, 2)
     range(old, 4, 2)
     await check(first.id, 2, 1)
+    precondition(reader.control(first.id, pause: true))
+    reader.speechSynthesizer(voice, didPause: old)
+    await check(first.id, 2, 1, paused: true)
+    for uri in ["missing", ""] {
+      do {
+        _ = try await reader.speak("B", lang: "missing", uri: uri)
+        fatalError("Accepted an unavailable replacement")
+      } catch is ModuleCallError {}
+      await check(first.id, 2, 1, paused: true)
+    }
     let next = try await reader.speak("本を読む", lang: "ja-JP")
     precondition(next.id != first.id)
+    precondition(!voice.isPaused && !reader.control(first.id, pause: false))
     let current = voice.spoken[1]
     reader.speechSynthesizer(voice, didStart: current)
     range(current, 3, 1)
+    reader.speechSynthesizer(voice, didPause: old)
     range(old, 0, 2)
     reader.speechSynthesizer(voice, didFinish: old)
     reader.speechSynthesizer(voice, didCancel: old)
@@ -128,6 +179,19 @@ struct ReadAlong {
     let b = try await reader.speak("B", lang: "en", queue: true)
     let two = voice.spoken.last!
     precondition(two !== one)
+    await check(a.id, 0, 1)
+    voice.accepts = false
+    precondition(!reader.control(a.id, pause: true))
+    await check(a.id, 0, 1)
+    voice.accepts = true
+    precondition(!reader.control(b.id, pause: true))
+    precondition(reader.control(a.id, pause: true))
+    await check(a.id, 0, 1)
+    reader.speechSynthesizer(voice, didPause: one)
+    await check(a.id, 0, 1, paused: true)
+    precondition(reader.control(a.id, pause: false))
+    await check(a.id, 0, 1, paused: true)
+    reader.speechSynthesizer(voice, didContinue: one)
     await check(a.id, 0, 1)
     async let bEnd = reader.end(of: b.id)
     reader.speechSynthesizer(voice, didFinish: one)
@@ -177,6 +241,29 @@ struct ReadAlong {
         pair.output.spoken.map(\.speechString) == (outcome == "head" ? ["A", "B"] : ["B"]))
       pair.close()
     }
+    let catalog = SpeechReader()
+    precondition(catalog.watching == nil)
+    var voices = catalog.voices().makeAsyncIterator()
+    let empty = await voices.next()
+    precondition(empty?.isEmpty == true)
+    let choice = await voices.next()!.first!
+    precondition(choice.voiceURI == "tea" && choice.default && choice.quality == "premium")
+    for present in [false, true] {
+      AVSpeechSynthesisVoice.installed.withLock { $0 = present }
+      NotificationCenter.default.post(
+        name: AVSpeechSynthesizer.availableVoicesDidChangeNotification, object: nil)
+      let list = await voices.next()!
+      precondition(list.count == (present ? 1 : 0))
+      do {
+        _ = try await catalog.speak("茶", lang: "ja-JP", uri: choice.voiceURI)
+        precondition(present && catalog.output.spoken.count == 1)
+      } catch ModuleCallError.invalidArgument {
+        precondition(!present && catalog.output.spoken.isEmpty)
+      }
+    }
+    precondition(catalog.watching != nil)
+    catalog.close()
+    precondition(catalog.watching == nil)
     try await endings()
     print("SpeechReader passed")
   }
@@ -262,5 +349,6 @@ extension SpeechReader {
     while voice.spoken.isEmpty && loading.last?.request.selected == nil { await Task.yield() }
   }
 
+  var watching: NSObjectProtocol? { observer }
   var output: AVSpeechSynthesizer { voice }
 }

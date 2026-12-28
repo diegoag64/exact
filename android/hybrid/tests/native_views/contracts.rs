@@ -125,8 +125,9 @@ fn plain_plan_does_not_enable_native_views() {
 fn build_script_uses_positional_args_for_all_optional_kotlin_sources_and_stub_omits_companion() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let build_sh = std::fs::read_to_string(root.join("build.sh")).unwrap();
+    let sources = std::fs::read_to_string(root.join("host-sources.sh")).unwrap();
     assert!(
-        !build_sh.contains("kt_sources"),
+        !build_sh.contains("kt_sources") && !sources.contains("kt_sources"),
         "build.sh must append every optional Kotlin source via `set -- \"$@\"`, never dead $kt_sources"
     );
     for required in [
@@ -150,7 +151,7 @@ fn build_script_uses_positional_args_for_all_optional_kotlin_sources_and_stub_om
         ("backdrop_blur", "backdrop/ExactBackdropBlur.kt"),
     ] {
         let entry = format!("\"$has_{flag}:{source}\"");
-        assert!(build_sh.contains(&entry), "build.sh misses {source}");
+        assert!(sources.contains(&entry), "host-sources.sh misses {source}");
     }
     let activity =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactActivity.kt"))

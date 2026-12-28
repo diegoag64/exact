@@ -140,7 +140,8 @@ fn stamped_drag_files_need_the_same_read_grant_as_linked_files() {
     fs::write(&entry, r#"export const grants = "fs.read app:/data/mail";"#).unwrap();
     let linked = TempDir::new().unwrap();
     let (plan, map) = contract::compile_path_mapped(&app.path().join("app.contract")).unwrap();
-    let stage = || exact_apple_stamp::drag_files::stage_drag_reads(linked.path(), &plan, &map);
+    let stage =
+        || exact_apple_stamp::drag_files::stage_file_reads(linked.path(), &plan, &map, None);
     stage().unwrap();
     let bundle = stamp(&req, |_| {}).unwrap().bundle_path;
     for dir in [linked.path(), bundle.as_path()] {

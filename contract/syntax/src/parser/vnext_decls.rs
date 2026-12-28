@@ -573,7 +573,7 @@ impl Parser<'_> {
     ) -> R<()> {
         self.next(); // `&`
         let colon = self.expect_punct(":")?;
-        let (state_name, sspan) = self.ident()?;
+        let (state_name, sspan) = self.state_name()?;
         let state = format!(":{state_name}");
         if !crate::state::STATES.contains(&state_name.as_str()) {
             return Err(SyntaxError {
@@ -889,6 +889,13 @@ impl Parser<'_> {
                         return Err(SyntaxError {
                             id: "syntax-source-line",
                             message: "Move `live` from the `api` to each source whose answer must stay up to date.".into(),
+                            span: kspan,
+                        });
+                    }
+                    if line.key == SourceForm::Readonly.word() {
+                        return Err(SyntaxError {
+                            id: "syntax-source-line",
+                            message: "Move `readonly` from the `api` to each source that is safe to repeat and asks for no change.".into(),
                             span: kspan,
                         });
                     }

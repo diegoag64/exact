@@ -1,4 +1,4 @@
-//! A package that the app's Swift writes from an Exact window (LLP 1115.002).
+//! Finder viewers and packages written by Swift (LLP 1115.002).
 use crate::{
     admit::keyed, links::hooks, plist::string_entry, select::SelectedPlan, MacosAdmissionRefusal,
     MacosAppConfig,
@@ -47,8 +47,90 @@ impl DocumentConfig {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Handler {
+    action: String,
+    name: Option<String>,
+    accept: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Viewer {
+    pub name: String,
+    pub identifier: String,
+    pub action: String,
+}
+
 impl MacosAppConfig {
-    pub(crate) fn admit_document(&self, plan: &Plan) -> Result<(), MacosAdmissionRefusal> {
+    pub(crate) fn read_viewers(&mut self, manifest: &serde_json::Value) -> Result<(), String> {
+        let Some(handlers) = manifest.get("file_handlers") else {
+            return Ok(());
+        };
+        let handlers = Vec::<Handler>::deserialize(handlers).map_err(|e| {
+            format!(
+                "Invalid file_handlers in app.json. Supply action and accept for each type. {e}"
+            )
+        })?;
+        if handlers.is_empty() {
+            return Ok(());
+        }
+        reject_if!(!crate::launches_documents(manifest) =>
+            "For macOS file_handlers, set launch_handler.client_mode to navigate-new.");
+        reject_if!(!local::approves(manifest, "fs.read doc:/") =>
+            "For macOS file_handlers, add fs.read doc:/ to grants.");
+        for Handler {
+            action,
+            name,
+            accept,
+        } in handlers
+        {
+            reject_if!(name.as_ref().is_some_and(|s| s.trim().is_empty() || s.contains(char::is_control)) =>
+                "Give file_handlers.name a document kind or omit it.");
+            reject_if!(accept.is_empty() => "List at least one MIME type in file_handlers.accept.");
+            for (mime, extensions) in accept {
+                let (ext, identifier, kind) = match mime.as_str() {
+                    "application/epub+zip" => ("epub", "org.idpf.epub-container", "EPUB"),
+                    "application/pdf" => ("pdf", "com.adobe.pdf", "PDF"),
+                    "text/plain" => ("txt", "public.plain-text", "Plain Text"),
+                    "text/markdown" => ("md", "net.daringfireball.markdown", "Markdown"),
+                    _ => return Err(format!("Unsupported macOS file_handlers.accept type {mime:?}. Use EPUB, PDF, plain text or Markdown.")),
+                };
+                reject_if!(extensions != [format!(".{ext}")] =>
+                    "For {mime} in file_handlers.accept, list only .{ext}.");
+                reject_if!(self.workspace.is_some() && matches!(ext, "txt" | "md") =>
+                    "Remove {mime} from file_handlers. The workspace edits this type.");
+                reject_if!(self.document.as_ref().is_some_and(|d| d.extension.eq_ignore_ascii_case(ext) || d.identifier.eq_ignore_ascii_case(identifier)) =>
+                    "Choose a different host.macos.document type and extension. file_handlers already opens .{ext}.");
+                let row = Viewer {
+                    name: name.clone().unwrap_or_else(|| kind.into()),
+                    identifier: identifier.into(),
+                    action: action.clone(),
+                };
+                reject_if!(self.viewers.insert(ext.into(), row).is_some() =>
+                    "Keep only one file_handlers entry for .{ext}.");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit_document(
+        &self,
+        plan: &Plan,
+        standalone: bool,
+    ) -> Result<(), MacosAdmissionRefusal> {
+        if !self.viewers.is_empty() {
+            reject_if!(!standalone => keyed("file_handlers", crate::admit::VIEWER_STANDALONE));
+            let routes = exact_core_route::route_table(plan);
+            for viewer in self.viewers.values() {
+                let path = &viewer.action;
+                reject_if!(!path.starts_with('/') || path.starts_with("//")
+                    || path.contains(['?', '#', '\\']) || path.chars().any(char::is_control)
+                    || routes.matches_pattern(path).is_none()
+                    || exact_core_route::canonical_url(plan, Some(path)).as_ref() != Ok(path) =>
+                    keyed("file_handlers", format!("Set file_handlers.action {path:?} to a declared local route path without a query or fragment.")));
+            }
+        }
         reject_if!(self.document.is_some() && !local::has_calls(plan) && !local::has_views(plan) =>
             keyed(KEY, format!("{KEY} needs a Swift module that calls openDocument. Add one with `exact module new` and use it in app.contract, or remove the setting.")));
         Ok(())

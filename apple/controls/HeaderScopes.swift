@@ -15,7 +15,8 @@ extension SearchEvents {
   func syncSearchScopes(
     _ host: SessionView, _ bar: UISearchBar, _ scene: Snapshot, _ item: ExactSceneChromeItem?
   ) {
-    guard let item, let node = scene.node(item.node),
+    let tokens = syncSearchTokens(host, bar.searchTextField, scene, item?.node)
+    guard !tokens, let item, let node = scene.node(item.node),
       scene.acceptsTarget(item.node, generation: node.generation)
     else {
       if bar.scopeButtonTitles != nil {
@@ -25,7 +26,9 @@ extension SearchEvents {
       }
       return
     }
-    if #available(iOS 16.0, *), bar.scopeButtonTitles == nil,
+    let previous = objc_getAssociatedObject(bar, Self.key) as? (UInt32, UInt32)
+    let identity = (item.node, node.generation)
+    if #available(iOS 16.0, *), previous.map({ $0 != identity }) ?? true,
       let visit = host.entryByNode[item.route]?.visit,
       let search = host.controllers[visit]?.navigationItem.searchController
     {
@@ -33,12 +36,17 @@ extension SearchEvents {
         item.flags & (1 << 15) == 0 ? .onSearchActivation : .onTextEntry
       search.scopeBarActivation =
         search.isActive || opened == .onSearchActivation ? opened : .manual
+      if search.scopeBarActivation == .manual { bar.showsScopeBar = false }
     }
     objc_setAssociatedObject(
-      bar, Self.key, (item.node, node.generation), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+      bar, Self.key, identity, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     let (titles, _, selected) = scene.searchOptions(item.node)
     if bar.scopeButtonTitles != titles { bar.scopeButtonTitles = titles }
     if bar.selectedScopeButtonIndex != selected { bar.selectedScopeButtonIndex = selected }
     bar.accessibilityLabel = scene.name(item.node)
   }
 }
+
+@inline(__always) private func syncSearchTokens<T>(
+  _ host: T, _ field: UISearchTextField, _ scene: Snapshot, _ id: UInt32?
+) -> Bool { false }

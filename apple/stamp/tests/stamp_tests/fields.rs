@@ -168,3 +168,51 @@ fn show_picker_needs_a_host_that_routes_the_command() {
             .any(|r| r.kind == "show_picker_unlinked"));
     }
 }
+
+#[test]
+fn scroll_features_require_a_capable_host_pack() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"org.example.scroll","name":"Scroll"}}),
+    );
+    let sdk = SdkTarget::Simulator;
+    let current = HostPackManifest::default_for(sdk);
+    let mut old = serde_json::to_value(&current).unwrap();
+    old["hosts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("scroll_phase_and_flash");
+    let old = serde_json::from_value(old).unwrap();
+    for source in [
+        r#"component App:
+  action hint:
+    flashScrollIndicators("card")
+  view:
+    scroll id="card" height=100:
+      button "Hint" press=hint
+"#,
+        r#"type Port = { phase: string }
+type Card = { scroll: Port? }
+component App:
+  resource card = exactGeometry("card") as shape Card
+  view:
+    scroll id="card" height=160:
+      text (card.scroll?.phase ?? "none")
+"#,
+    ] {
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        let plan = classify_template(app.path(), sdk, &current);
+        assert!(plan.stampable, "{plan:?}");
+        let plan = classify_template(app.path(), sdk, &old);
+        assert!(
+            !plan.stampable
+                && !plan.module_link
+                && plan
+                    .native_reasons
+                    .iter()
+                    .any(|r| r.kind == "scroll_features_unlinked"),
+            "{plan:?}"
+        );
+    }
+}

@@ -44,7 +44,7 @@ fn account_code(dir: &Path, select: Select) -> std::result::Result<Vec<String>, 
         &mut header,
         &mut swift,
         &mut sources,
-        false,
+        Options::release(false),
         false,
         None,
         account.as_ref().map(|a| (a.record.as_str(), false)),
@@ -110,7 +110,7 @@ fn an_account_app_that_signs_in_selects_the_account_unit_with_its_record() {
         &mut header,
         &mut swift,
         &mut sources,
-        true,
+        Options::release(true),
         false,
         None,
         Some((&record, false)),
@@ -258,21 +258,39 @@ fn an_ios_account_app_that_can_open_another_window_shares_its_origin() {
             origin: &origin,
             button_hints: false,
             access_options: false,
+            accessibility_actions: false,
             access_focus: false,
+            access_disabled: false,
             press_detail: false,
             pointer_events: false,
+            pointer_samples: false,
             context_events: false,
             apple_backdrop: false,
             popover_side: false,
             popover_anchor: false,
             background_layers: false,
             live_options: false,
+            search_tokens: false,
         };
         let target = catalogue::target(true);
         let (_, dev) =
             delivery::archive_command(target, "account-origin", Some(archive), true).unwrap();
+        let tokens = delivery::AccountArchive {
+            search_tokens: true,
+            ..archive
+        };
+        let (_, tokens) =
+            delivery::archive_command(target, "account-origin", Some(tokens), false).unwrap();
         let (_, archive) =
             delivery::archive_command(target, "account-origin", Some(archive), false).unwrap();
+        for (args, selected) in [(&archive, false), (&tokens, true)] {
+            let dir = args.iter().position(|arg| arg == "--target-dir").unwrap() + 1;
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_search_tokens")),
+                selected
+            );
+            assert_eq!(args[dir].contains("-tokens"), selected, "{}", args[dir]);
+        }
         for (args, development) in [(&dev, true), (&archive, false)] {
             let dir = args.iter().position(|arg| arg == "--target-dir").unwrap() + 1;
             assert_eq!(args[dir].contains("-development"), development);
@@ -411,13 +429,13 @@ fn account_sources_require_the_selected_account_archive() {
         )
     };
     let (mapped, origin) = compile().unwrap();
-    let missing = origin::admit_mapped(&mapped, None, Failure::Check)
+    let missing = origin::admit_mapped(&mapped, None, false, Failure::Check)
         .unwrap_err()
         .to_string();
     for name in ["exactAccount", "exactSignIn", "exactSignOut"] {
         assert!(missing.contains(name), "{missing}");
     }
-    origin::admit_mapped(&mapped, origin.as_ref(), Failure::Check).unwrap();
+    origin::admit_mapped(&mapped, origin.as_ref(), false, Failure::Check).unwrap();
     let origin = origin.unwrap();
     origin.check_view(false, true).unwrap();
     assert!(origin.check_view(false, false).is_err());
@@ -432,7 +450,7 @@ fn account_sources_require_the_selected_account_archive() {
         );
     fs::write(&source, text).unwrap();
     let (mapped, origin) = compile().unwrap();
-    let error = origin::admit_mapped(&mapped, origin.as_ref(), Failure::Check)
+    let error = origin::admit_mapped(&mapped, origin.as_ref(), false, Failure::Check)
         .unwrap_err()
         .to_string();
     assert!(error.contains("command.openURL.reply"), "{error}");
@@ -1216,7 +1234,7 @@ fn admit(
     admit_origin(dir, manifest, action, options, false)
 }
 
-/// `qualify_origin` also takes a collection outside an account, for the maintainers' origin build.
+/// Qualification requires a collection even when the app has no account.
 pub(in crate::build) fn admit_origin(
     dir: &Path,
     manifest: &contract::Manifest,
@@ -1381,7 +1399,7 @@ fn an_account_origin_carries_each_stream_format() {
 }
 
 #[test]
-fn account_archive_folders_distinguish_stream_rows_on_both_hosts() {
+fn account_archive_folders_distinguish_stream_rows_and_readers_on_both_hosts() {
     let app = account_app(true);
     let dir = app.path();
     let (_, origin) = origin::compile_for_build(
@@ -1393,7 +1411,9 @@ fn account_archive_folders_distinguish_stream_rows_on_both_hosts() {
     )
     .unwrap();
     let mut origin = origin.unwrap();
-    let mut folders = |rows: &str| {
+    let mut folders = |(rows, modes, dials): (&str, bool, bool)| {
+        origin.archive.code.theme_modes = modes;
+        origin.archive.code.dials = dials;
         origin.account_streams = rows.into();
         let archive =
             origin_product::account_archive("rust", origin.archive, &origin, &Default::default());
@@ -1414,7 +1434,7 @@ fn account_archive_folders_distinguish_stream_rows_on_both_hosts() {
         };
         let mac = origin_product::target_directory(
             dir,
-            origin.archive.collection,
+            origin.archive,
             false,
             &plan,
             &origin_product::target_flags(&plan),
@@ -1422,10 +1442,13 @@ fn account_archive_folders_distinguish_stream_rows_on_both_hosts() {
         [ios, mac]
     };
     let choices = [
-        "",
-        "profile record - - 60000 0 0",
-        "profile record - - 60000 1 0",
-        "profile record - - 60000 0 socket",
+        ("", false, false),
+        ("", true, false),
+        ("", false, true),
+        ("", true, true),
+        ("profile record - - 60000 0 0", false, false),
+        ("profile record - - 60000 1 0", false, false),
+        ("profile record - - 60000 0 socket", false, false),
     ];
     let paths = choices.map(&mut folders);
     assert_eq!(paths, choices.map(folders));

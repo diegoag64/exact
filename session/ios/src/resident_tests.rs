@@ -45,7 +45,7 @@ fn unpresentable_app_source_plan_is_refused_before_build() {
     let both = refusal(r#"overflow-wrap="break-word""#);
     assert!(
         both.contains(
-            "app.contract:7:12: The iOS development app cannot present `overflow-wrap=\"break-word\"`"
+            "app.contract:7:12: The iOS development app and a build with `--host-pack` cannot present `overflow-wrap=\"break-word\"`"
         ),
         "{both}"
     );

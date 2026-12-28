@@ -1,6 +1,9 @@
 //! Self-framing `FieldHints` wire packing, captured-shown field submit/text helpers,
 //! and lossless UTF-16 JNI decoding (`LLP 1246.000`).
 
+#[cfg(all(exact_native, exact_markdown_field))]
+pub mod markdown;
+
 #[cfg(exact_native)]
 use crate::delta::rgba_to_argb;
 #[cfg(exact_select_control)]
@@ -23,6 +26,7 @@ use exact_scene::Snapshot;
 /// - bit  `21`     (1 bit):  effective dark scheme for the native editor
 /// - bit  `22`     (1 bit):  compositionend reader
 /// - bit  `23`     (1 bit):  compositionstart reader
+/// - bit  `24`     (1 bit):  the text is Markdown source
 pub const CAP_MASK: u32 = 0x7;
 pub const KEYBOARD_SHIFT: u32 = 3;
 pub const KEYBOARD_MASK: u32 = 0x7;
@@ -37,6 +41,7 @@ pub const PLACEHOLDER_COLOURED_BIT: u32 = 1 << 18;
 pub const CONTENT_SIZING_BIT: u32 = 1 << 19;
 pub const CARET_COLOURED_BIT: u32 = 1 << 20;
 pub const DARK_FIELD_BIT: u32 = 1 << 21;
+pub const MARKDOWN_BIT: u32 = 1 << 24;
 
 /// Unpacked editor traits carried over `delta_buf` (`MASK_META_STR`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,7 +104,7 @@ pub(crate) fn field_surface(kind: u32) -> bool {
     kind == exact_scene::Kind::Field as u32 || picker(kind)
 }
 
-/// A button that opens an Android picker and names the chosen value.
+/// A button that opens an Android picker and names what a person chose.
 pub(crate) fn picker(kind: u32) -> bool {
     use exact_scene::Kind;
     cfg!(all(exact_native, exact_date_input))
@@ -108,6 +113,7 @@ pub(crate) fn picker(kind: u32) -> bool {
             Some(Kind::Date | Kind::Time | Kind::DateTimeLocal)
         )
         || cfg!(all(exact_native, exact_select_control)) && kind == Kind::Select as u32
+        || cfg!(all(exact_native, exact_file_input)) && kind == Kind::File as u32
 }
 
 /// A checkbox or switch, which the canvas draws and a press changes.
@@ -252,6 +258,13 @@ pub(crate) fn date_or_time(snapshot: &Snapshot, id: u32) -> Option<exact_scene::
         .filter(|kind| matches!(kind, Kind::Date | Kind::Time | Kind::DateTimeLocal))
 }
 
+/// A picker whose button shows words that the host makes from the whole record.
+#[cfg(all(exact_native, any(exact_date_input, exact_file_input)))]
+pub(crate) fn named_by_host(snapshot: &Snapshot, id: u32) -> bool {
+    let select = exact_scene::Kind::Select as u32;
+    (snapshot.item(id)).is_some_and(|item| item.node.kind != select && picker(item.node.kind))
+}
+
 #[cfg(exact_native)]
 pub(crate) fn uses_insets(snapshot: &Snapshot, id: u32) -> bool {
     snapshot.item(id).is_some_and(|item| {
@@ -320,6 +333,7 @@ fn caret_color(
 ///   for each option.
 /// - Tag 12 carries whether a time has a date, its minimum and maximum (i64::MIN if absent) in
 ///   minutes since midnight or 1970-01-01T00:00, and its step in minutes, with 0 for no step.
+/// - Tag 15 carries the `FormControl` flags of a file input, whose text is its `accept`.
 /// - Tag 10 carries a slider's value, minimum, maximum and step, with 0 for no step, then a
 ///   byte with a bit for each styled part and, for a set bit, its word in the order of
 ///   `SliderParts`: a colour as ARGB or a size.
@@ -356,6 +370,13 @@ pub fn encode_field_hints(
             for option in &choices.options {
                 encode_option(buf, option);
             }
+            return;
+        }
+        #[cfg(exact_file_input)]
+        if (snapshot.item(node)).is_some_and(|i| i.node.kind == exact_scene::Kind::File as u32) {
+            let row = snapshot.row::<exact_scene::FormControl>(node);
+            buf.push(15);
+            buf.extend_from_slice(&row.map_or(0, |(row, _)| row.flags).to_le_bytes());
             return;
         }
         #[cfg(exact_android_slider)]
@@ -462,6 +483,8 @@ pub fn encode_field_hints(
                 #[cfg(exact_composition)]
                 let packed = packed | ((h.editor_events & 2) << 21) | ((h.editor_events & 8) << 20);
                 let packed = packed | (u32::from(caret.is_some()) * CARET_COLOURED_BIT);
+                #[cfg(exact_markdown_field)]
+                let packed = packed | (u32::from(h.markdown != 0) * MARKDOWN_BIT);
                 #[cfg(any(exact_field_scheme, not(target_os = "android")))]
                 let packed = packed | (u32::from(dark) * DARK_FIELD_BIT);
                 let argb = if coloured {

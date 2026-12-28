@@ -113,6 +113,20 @@ class FieldAtomsTest {
         assertEquals("hi @ada and @cy ", edit.text.toString())
     }
 
+    @Test fun aMentionReturnsWhenTheAppTakesBackAnEdit() {
+        field.flags = field.flags or FLAG_FIELD_COMPUTED
+        open("hi @ada ")
+        edit.setSelection(edit.length())
+        val keyboard = edit.onCreateInputConnection(EditorInfo())!!
+        // The pills are not read again while the keyboard marks a word.
+        keyboard.setComposingText("x", 1)
+        assertEquals("hi @ada x", sent.last())
+        field.text = "hi @ada "
+        fields.sync(darkMode = false)
+        keyboard.finishComposingText()
+        assertEquals("hi <@ada> |", shown())
+    }
+
     @Test fun textGoesOnEitherSideOfAMention() {
         open("hi @ada ok")
         val keyboard = edit.onCreateInputConnection(EditorInfo())!!
@@ -274,6 +288,16 @@ class FieldAtomsTest {
         field.fieldAtoms = FieldAtoms("""["kinds","faces",[${row("")},${row("@ada")}]]""", false, ::read)
         fields.sync(darkMode = false)
         assertEquals("a [<@ada> ]b", shown())
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aFieldRestoresLigaturesWhenSpacingClears() {
+        open("office")
+        for (spacing in listOf(0f, 0.25f, -0.25f, 0f)) {
+            field.letterSpacing = spacing
+            fields.sync(darkMode = false)
+            assertEquals("spacing $spacing", if (spacing == 0f) 4 else 6, edit.paint.officeAdvances())
+        }
     }
 
     @Test fun aLabelFollowsTheLanguageAndTheSpacingOfItsField() {

@@ -100,10 +100,9 @@ internal class ListPlacement {
         fun held() = request?.takeUnless(::ends)?.let(::unapplied) ?: 0.0
 
         // At delivery the reader can be looking at different rows from
-        // those at publication. Only a new correction needs a vote. Rows that moved inside
-        // a section have none, and Core has counted them.
+        // those at publication. A grouped slot can stand still while rows move in its card.
         fun resolve(scene: SceneState, list: SceneNode, next: Request): Request {
-            if (!holding || next.kind == 2 || ends(next) || Integer.compareUnsigned(next.sequence, latest) <= 0) return next
+            if (!holding || ends(next) || Integer.compareUnsigned(next.sequence, latest) <= 0) return next
             val held = held()
             val start = (list.scrollY + held).coerceAtLeast(0.0)
             // Core keeps a reader at the start there. Without a shift from Core
@@ -115,16 +114,20 @@ internal class ListPlacement {
             var count = 0
             var top = Float.POSITIVE_INFINITY
             var first = 0
-            for (id in list.children) {
-                val row = scene.nodes[id] ?: continue
-                if (row.children.isEmpty()) continue
+            fun visit(id: Int, oldTop: Float, newTop: Float, levels: Int) {
+                val row = scene.nodes[id] ?: return
+                if (row.children.isEmpty()) return
                 val prior = before?.get(id)
-                if (prior == null && row.mountedAt == scene.revision) continue
-                if (prior != null && prior.generation != row.generation) continue
-                val y = prior?.y ?: row.y
+                if (prior == null && row.mountedAt == scene.revision) return
+                if (prior != null && prior.generation != row.generation) return
+                val y = oldTop + (prior?.y ?: row.y)
                 val h = prior?.height ?: row.height
-                if (h <= 0 || y >= start + viewport || y + h <= start) continue
-                val delta = row.y - y
+                if (h <= 0 || y >= start + viewport || y + h <= start) return
+                if (levels > 0) {
+                    for (child in row.children) visit(child, y, newTop + row.y, levels - 1)
+                    return
+                }
+                val delta = newTop + row.y - y
                 val shift = (abs(delta) * 64).roundToInt() * if (delta < 0) -1 else 1
                 if (y < top) {
                     top = y
@@ -133,7 +136,12 @@ internal class ListPlacement {
                 votes[shift] = (votes[shift] ?: 0) + 1
                 count++
             }
+            // Grouped lists add a slot, section and card above each row wrapper. Only visible
+            // wrappers with children vote. Spacers are empty and nested content moves with its row.
+            val levels = if (next.kind == 2) 3 else 0
+            for (id in list.children) visit(id, 0f, 0f, levels)
             if (count == 0) {
+                if (next.kind == 2) return next
                 val old = before ?: return next
                 if (old.values.none { it.y < start + viewport && it.y + it.height > start }) return next
             }
@@ -150,9 +158,16 @@ internal class ListPlacement {
     private lateinit var send: (ListReport) -> Unit
     private lateinit var moved: (SceneNode) -> Unit
 
-    fun remember(node: SceneNode, y: Float, height: Float, retiring: Boolean = false) {
-        val state = mounts[node.parentId] ?: return
-        if (!state.holding || node.children.isEmpty()) return
+    fun remember(scene: SceneState, node: SceneNode, y: Float, height: Float, retiring: Boolean = false) {
+        if (node.children.isEmpty() || mounts.isEmpty()) return
+        var parent = node.parentId
+        var levels = 0
+        while (parent !in mounts && levels < 3) {
+            parent = scene.nodes[parent]?.parentId ?: return
+            levels++
+        }
+        val state = mounts[parent] ?: return
+        if (!state.holding || (retiring && levels > 0)) return
         // Scrolling recycles offscreen wrappers without editing the rows.
         if (retiring) {
             val start = state.offset + state.held()

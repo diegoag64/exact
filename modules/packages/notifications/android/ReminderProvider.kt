@@ -19,6 +19,9 @@ import kotlin.coroutines.suspendCoroutine
 /** The channel of a post that names none. */
 internal const val CHANNEL = "default"
 
+/** The preference that is set once the person has answered the permission request. */
+private const val ASKED = "asked"
+
 /** A channel in the app's `host.android.notificationChannels`. `sound` names a raw resource. */
 internal class ReminderChannel(val id: String, val name: String, val importance: Int, val sound: String? = null)
 
@@ -50,7 +53,9 @@ internal fun note(context: Context, channel: String, tag: String, title: CharSeq
 
 /** A tap opens the running app or starts it. A path arrives as a link does. */
 private fun tap(context: Context, tag: String, path: String?): PendingIntent {
-    val open = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+    // The launcher entry can be an alias that a later choice of icon disables.
+    val open = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        .setClassName(context, "exact.android.ExactActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     if (path != null) open.setAction(Intent.ACTION_VIEW).setData(Uri.parse("https://localhost$path"))
     // Reach the open activity instead of starting a second one above it.
     open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -58,6 +63,9 @@ private fun tap(context: Context, tag: String, path: String?): PendingIntent {
     open.setIdentifier(tag)
     return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 }
+
+/** The declaration's `NotificationSettings`. */
+internal class NotificationSettings(val authorizationStatus: String, val alertSetting: String, val badgeSetting: String)
 
 /** What a reminder shows, and where. */
 internal class Reminder(
@@ -170,9 +178,28 @@ internal class ReminderProvider(
             // A call that retires can lose its request.
             context.onStop { release(false) }
             // The host refuses a request that no press started.
-            release(runCatching { context.requestPermission(POST_NOTIFICATIONS) }.isSuccess)
+            val answered = runCatching { context.requestPermission(POST_NOTIFICATIONS) }.isSuccess
+            if (answered) asked(checkNotNull(context.androidContext)).edit().putString(ASKED, "yes").apply()
+            release(answered)
         }
     }
+
+    /** Reads the current choices of the person. Android itself reports the time before the first request as a refusal. */
+    suspend fun notificationSettings(context: ExactModuleContext): NotificationSettings {
+        val activity = checkNotNull(context.androidContext) as Activity
+        val manager = activity.getSystemService(NotificationManager::class.java)
+        val allowed = manager.areNotificationsEnabled()
+        val waits = Build.VERSION.SDK_INT >= 33 && ASKED !in asked(activity).all
+        val channels = manager.notificationChannels
+        val shows = allowed && (channels.isEmpty() || channels.any { it.importance != NotificationManager.IMPORTANCE_NONE })
+        return NotificationSettings(
+            authorizationStatus = if (allowed) "authorized" else if (waits) "undetermined" else "denied",
+            alertSetting = if (shows) "enabled" else "disabled",
+            badgeSetting = "notSupported",
+        )
+    }
+
+    private fun asked(context: Context) = context.getSharedPreferences("exact.notifications", Context.MODE_PRIVATE)
 
     /** Removes a reminder that waits or shows, also one of an earlier run of the app. */
     suspend fun cancelLocal(context: ExactModuleContext, id: String) {

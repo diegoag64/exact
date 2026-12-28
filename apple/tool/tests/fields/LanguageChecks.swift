@@ -1,8 +1,7 @@
 import CoreText
 import UIKit
 
-/// Reads the language in which each text is drawn, measured and spoken while `lang` changes and the
-/// words stay.
+/// Checks drawing, measurement and speech as the language and the words change.
 @MainActor final class LanguageChecks {
   private weak var host: SessionView?
   private var failures: [String] = []
@@ -76,6 +75,7 @@ import UIKit
     let tag = ["ja", "zh-Hans", "", "ja"][step]
     func own(_ words: String) -> String { tag.isEmpty ? words : "\(tag)(\(words))" }
     let texts = [
+      "city": own(step == 1 ? "北京" : "東京"),
       "one": own("骨Reads直。「はい」"),
       "wrapped": own("東京キャッチコピーがあります。っとッとー、「はい」と言った。"),
       "sentence": "en(Read )\(own("東京"))en( aloud.)", "caption": own("骨直"),

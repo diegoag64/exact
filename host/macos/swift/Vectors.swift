@@ -316,7 +316,7 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
   override func updateLayer() { repaint() }
 
   override func repaint() {
-    if macosIsCanonical || isHiddenOrHasHiddenAncestor { clearDisplay() } else { drawLayers() }
+    if macosIsUniform || isHiddenOrHasHiddenAncestor { clearDisplay() } else { drawLayers() }
   }
 
   /// Draws a hidden view too. A status item takes its picture from one.

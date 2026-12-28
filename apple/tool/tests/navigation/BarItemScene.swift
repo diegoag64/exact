@@ -13,9 +13,12 @@ enum SceneTable: UInt32 {
   case authored = 9
   case label = 10
   case colourscope = 11
+  case heading = 12
 }
 
 enum SceneScopeScheme: UInt32 { case inherit, light, dark }
+
+struct ExactSceneHeading {}
 
 struct ExactSceneColourScope { var scheme: UInt32 }
 
@@ -88,6 +91,7 @@ enum SceneKind: UInt32 { case button, field, box, image, text }
 enum SceneFlag {
   static let authoredInert: UInt32 = 1 << 9
   static let pressable: UInt32 = 1
+  static let disabled: UInt32 = 2
 }
 
 struct ExactSceneNode {
@@ -162,6 +166,8 @@ final class Snapshot {
     mounting + Array(chromes.keys) + Array(covered.keys)
       + chromeItems.keys.filter { !mounting.contains($0) }
   }
+  var hidden: UInt32?
+  func displayNone(_ id: UInt32) -> Bool { hidden == id }
   var labelled: Set<UInt32> = []
   var blockedTargets: Set<UInt32> = []
   var inertNodes: Set<UInt32> = []
@@ -184,6 +190,7 @@ final class Snapshot {
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    case .heading: return id == 66 ? ExactSceneHeading() as? T : nil
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     case .node: return node(id) as? T
@@ -228,7 +235,27 @@ func arrangementOwnsBar(_ host: SessionView, _ controller: UIViewController) -> 
   host.arrangementOwner === controller
 }
 
+struct LoadedImage { let image: UIImage }
+
+final class MarkLoader {
+  var pixels = CGSize.zero
+  var source = ""
+  var pending: [(Result<LoadedImage, Error>) -> Void] = []
+  func loadAsset(
+    _ name: String, pixels: CGSize, done: @escaping (Result<LoadedImage, Error>) -> Void
+  ) {
+    self.pixels = pixels
+    source = name
+    pending.append(done)
+  }
+}
+
 final class SessionView: UIView {
+  let imageLoader = MarkLoader()
+  var markSource = "assets/mark.png"
+  func currentImageSource(_ scene: Snapshot, _ id: UInt32) -> String {
+    id == 65 ? markSource : ""
+  }
   weak var arrangementOwner: UIViewController?
   let editor = BarEditor()
   var identity: UInt64 = 1
@@ -328,6 +355,16 @@ struct ChromeBarItemsMain {
     #endif
   }
 
+  @available(iOS 27.1, *)
+  static func checkAxis(_ project: (UInt32) -> UIBarButtonItem?) {
+    let cases: [(UInt32, UIBarButtonItem.AxisBehavior)] = [
+      (1, .horizontalOnly), (2, .verticalPreferred), (0, .automatic),
+    ]
+    for (wire, expected) in cases {
+      check(project(wire << 18)?.axisBehavior == expected, "stale bar axis")
+    }
+  }
+
   static func checkConfirmation(_ session: SessionView, _ snap: Snapshot) {
     let sheet = UIViewController()
     session.controllers[3] = sheet
@@ -391,6 +428,13 @@ struct ChromeBarItemsMain {
       if #available(iOS 26, *) {
         check(save.style == .prominent, "missing confirmation prominence")
         check(leave.style != .prominent, "Close must not look like the confirmation")
+      }
+    }
+    if #available(iOS 27.1, *) {
+      checkAxis { flags in
+        snap.chromeItems[34]?.flags = 1 | 3 << 13 | flags
+        session.applyModalChrome()
+        return sheet.navigationItem.rightBarButtonItem
       }
     }
     // An app's own symbol stays, and the overflow menu cannot press a disabled button.
@@ -710,6 +754,17 @@ struct ChromeBarItemsMain {
       "photo lost its circle or cover crop")
     refreshChromeBadges(session, [26], [22, 25])
     check(profile.image === photo, "unchanged photo redrew")
+    // A new account can arrive before its picture URL is known.
+    snap.kids[25] = []
+    refreshChromeBadges(session, [25], [22])
+    check(
+      profile.image?.size == placeholder?.size && pixel(profile.image, 0, 0)[3] == 0
+        && pixel(profile.image, 18, 18)[2] > 200 && (profile.title ?? "").isEmpty
+        && profile.accessibilityLabel == "Profile",
+      "an empty badge must keep its fill and spoken name")
+    snap.kids[25] = [26]
+    refreshChromeBadges(session, [25], [22])
+    check(pixel(profile.image, 5, 18)[1] > 200, "the returning picture missed its badge")
     picture.image = nil
     refreshChromeBadges(session, [26], [22, 25])
     check(pixel(profile.image, 18, 18)[2] > 200, "source change kept old pixels")
@@ -973,6 +1028,13 @@ struct ChromeBarItemsMain {
       node: 42, route: 20, header: 40, ordinal: 1, flags: 1 << 6)
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 42] = "5:Press0:0:"
     session.applyNavigationChrome(changed: true, coverage: [40])
+    if #available(iOS 27.1, *) {
+      checkAxis { flags in
+        snap.chromeItems[42]?.flags = 1 << 6 | flags
+        session.applyNavigationChrome(changed: true, coverage: [40])
+        return detailVC.toolbarItems?.last
+      }
+    }
     let bottomItems = detailVC.toolbarItems ?? []
     check(
       !nav.isToolbarHidden && bottomItems.count == 2 && bottomItems.last?.title == "Press"

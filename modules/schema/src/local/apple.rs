@@ -5,7 +5,15 @@ use exact_plan_analysis::device::{
     ICLOUD_ENVIRONMENT, ICLOUD_GRANTS, UBIQUITY_CONTAINERS,
 };
 
+/// The desktop window provider mounts routes without an openWindow action.
+pub fn mounts_routes(plan: &exact_plan::Plan) -> bool {
+    plan.views
+        .iter()
+        .any(|view| plan.str(view.package) == "local/desktop-window")
+}
+
 const HEALTH_BACKGROUND: &str = "device.health-background";
+const PRIVATE_CLOUD: &str = "device.private-cloud-compute";
 
 #[derive(Default, serde::Serialize)]
 pub struct AppleAccess {
@@ -83,14 +91,16 @@ impl From<String> for AppleAccessError {
 }
 
 pub(super) const CALLS: &str = "device.calls";
-pub(super) const PUSH: &str = "device.calls-push";
+use calls::PUSH;
 const LIVE_ACTIVITIES: &str = "device.live-activities";
 pub(super) const NO_PUSH: &str =
-    "Remove device.calls-push. Exact cannot wake the app for a VoIP push. \
-    On iOS, use device.calls only for calls while the app is running.";
+    "Remove device.calls-push from the local provider. Use callEvents from @exact/calls. \
+    Keep device.calls on the iOS transport.";
 pub(super) const RECORDING: &str = "geolocation.background-updates";
 /// The provider runs at each start of the process, before a window opens.
 pub const LAUNCH: &str = "app.launch";
+/// A Swift provider maps a selected search result to a local route.
+pub const SPOTLIGHT: &str = "app.spotlight";
 const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
 
 pub(super) fn check_provider_requirements(
@@ -135,6 +145,12 @@ pub(super) fn check_provider_requirements(
             ));
         }
     }
+    if requires(SPOTLIGHT) && !matches!(target, Target::Ios | Target::Macos) {
+        return Err(format!(
+            "{SPOTLIGHT} requires iOS or macOS. On {}, select a module without {SPOTLIGHT}.",
+            target.as_str()
+        ));
+    }
     for (grant, instead) in [
         (ICLOUD_DOCUMENTS, "read a file that the person picks"),
         (
@@ -149,9 +165,21 @@ pub(super) fn check_provider_requirements(
             ));
         }
     }
+    if requires("device.system-audio-recording") && target != Target::Macos {
+        return Err(format!(
+            "device.system-audio-recording is macOS only. On {}, select a provider without process audio capture.",
+            target.as_str()
+        ));
+    }
     if requires(HEALTH_BACKGROUND) && target != Target::Ios {
         return Err(format!(
             "{HEALTH_BACKGROUND} is iOS only. On {}, select a module without it. That module can read new samples when the app opens.",
+            target.as_str()
+        ));
+    }
+    if requires(PRIVATE_CLOUD) && target != Target::Ios {
+        return Err(format!(
+            "{PRIVATE_CLOUD} requires the iOS signing entitlement. On {}, select a module without it.",
             target.as_str()
         ));
     }
@@ -198,7 +226,12 @@ fn signed_row(name: &str) -> Option<&'static Device> {
     row(name).filter(|row| {
         matches!(
             row.name,
-            "health-read" | "health-write" | "health-background" | "cloudkit" | "icloud-documents"
+            "health-read"
+                | "health-write"
+                | "health-background"
+                | "private-cloud-compute"
+                | "cloudkit"
+                | "icloud-documents"
         )
     })
 }
@@ -433,8 +466,11 @@ pub fn ios_calls_requested(manifest: &Value) -> Result<bool, String> {
         let Some(name) = line.split_whitespace().next() else {
             continue;
         };
-        if name == PUSH {
-            return Err(NO_PUSH.into());
+        if name == PUSH && (line != PUSH || !approves(manifest, CALLS)) {
+            return Err(format!(
+                "List {PUSH} and {CALLS} together in app.json grants without arguments. \
+                 Select an iOS transport that requires {CALLS} and media.microphone."
+            ));
         }
         if name == CALLS && line != CALLS {
             return Err(format!(
@@ -455,22 +491,31 @@ pub fn check_ios_background(
     manifest: &Value,
     selected: &BTreeSet<GrantSpec>,
 ) -> Result<(), String> {
-    location_keys(manifest)?;
-    let granted = |name| {
-        let grants = manifest["grants"].as_array();
-        grants.is_some_and(|grants| grants.iter().any(|grant| grant == name))
-    };
-    for (name, requested) in [
-        (RECORDING, granted(RECORDING)),
-        (LAUNCH, granted(LAUNCH)),
-        (CALLS, ios_calls_requested(manifest)?),
-    ] {
+    check_apple_grants(manifest, selected, Target::Ios)
+}
+
+pub(super) fn check_apple_grants(
+    manifest: &Value,
+    selected: &BTreeSet<GrantSpec>,
+    target: Target,
+) -> Result<(), String> {
+    let check = |name: &str, requested: bool| {
         if requested && !selected.contains(&GrantSpec::Capability { name: name.into() }) {
             return Err(format!(
                 "Remove {name} from app.json grants or select a provider that requires it."
             ));
         }
+        Ok(())
+    };
+    check(SPOTLIGHT, approves(manifest, SPOTLIGHT))?;
+    if target != Target::Ios {
+        return Ok(());
     }
+    location_keys(manifest)?;
+    for name in [RECORDING, LAUNCH, PUSH] {
+        check(name, approves(manifest, name))?;
+    }
+    check(CALLS, ios_calls_requested(manifest)?)?;
     check_background_modes(manifest)
 }
 
@@ -497,22 +542,28 @@ pub fn apple_access(
     for grant in required {
         if let GrantSpec::Capability { name } = grant {
             if picked_file_grant(target, name) {
-                if !permits_temporary_files(&manifest, name) {
+                let viewer =
+                    target == Target::Macos && name == "fs.read" && permits_launch_file(&manifest);
+                if viewer {
+                    result.names.push("fs.read doc:/".into());
+                }
+                if permits_temporary_files(&manifest, name) {
+                    result.names.push(name.clone());
+                } else if !viewer {
                     return Err(format!("{id} requires {name} app:/tmp in app.json grants").into());
                 }
-                result.names.push(name.clone());
                 continue;
             }
         }
         let name = approved_capability(&manifest, id, grant)?;
         if let Some(group) = install::group_id(name) {
-            if target != Target::Ios
-                || !manifest["host"]["ios"]["appGroups"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == group))
+            let host = target.as_str();
+            if !manifest["host"][host]["appGroups"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == group))
             {
                 return Err(format!(
-                    "{id} needs {name}. Add \"{group}\" to host.ios.appGroups in app.json."
+                    "{id} needs {name}. Add \"{group}\" to host.{host}.appGroups in app.json, for example \"appGroups\": [\"{group}\"]."
                 )
                 .into());
             }
@@ -561,6 +612,7 @@ pub fn apple_access(
                     .extend(service_types(&manifest).map(str::to_owned));
                 &["NSLocalNetworkUsageDescription"]
             }
+            "signin.apple" if id == SIGN_IN => continue,
             passkeys::GRANT => {
                 result.passkey_domain = Some(passkeys::rp_id(&manifest)?.into());
                 continue;
@@ -660,9 +712,13 @@ pub fn apple_provider(
         local_auth_schema,
         local_network_schema,
         location_schema,
+        sign_in_schema,
         passkeys_schema,
+        photos_schema,
         background_schema,
     ): (
+        impl FnOnce() -> ModuleSchema,
+        impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
@@ -682,7 +738,8 @@ pub fn apple_provider(
         let schema = recording_schema(plan, id, media_schema(), target)?;
         let folder = root.join("modules/packages/media/swift");
         let playback = schema.slice(media::PLAYBACK).is_some();
-        recording = !playback || schema.slices.len() > 1;
+        let photos = schema.slice(media::CAMERA).is_some();
+        recording = schema.slice(media::AUDIO).is_some() || schema.slice(media::VIDEO).is_some();
         let control =
             target == Target::Ios && release::read_manifest(app)?.get("controls").is_some();
         let mut sources = if recording {
@@ -694,9 +751,14 @@ pub fn apple_provider(
                     "RecordingProvider.swift"
                 }),
             ]
+        } else if photos {
+            vec![]
         } else {
             vec![folder.join("PlaybackProvider.swift")]
         };
+        if photos {
+            sources.push(folder.join("Viewfinder.swift"));
+        }
         let audio = schema.slice(media::AUDIO).is_some();
         if audio {
             sources.push(folder.join("Voice.swift"));
@@ -737,21 +799,45 @@ pub fn apple_provider(
     | clipboard::PACKAGE_ID
     | contacts::PACKAGE_ID
     | device::PACKAGE_ID
+    | language_model::PACKAGE_ID
+    | bluetooth::PACKAGE_ID
+    | sensors::PACKAGE_ID
+    | calls::PACKAGE_ID
     | dictionary::PACKAGE_ID
     | local_auth::PACKAGE_ID
     | local_network::PACKAGE_ID
     | location::PACKAGE_ID
-    | passkeys::PACKAGE_ID) = provider_interface(id)
+    | SIGN_IN
+    | passkeys::PACKAGE_ID
+    | photos::PACKAGE_ID) = provider_interface(id)
     {
         let schema = match package {
             background::PACKAGE_ID => background_provider(plan, id, background_schema()),
             clipboard::PACKAGE_ID => clipboard_provider(plan, id, clipboard_schema(), target),
             contacts::PACKAGE_ID => contacts_provider(plan, id, contacts_schema()),
             device::PACKAGE_ID => device_provider(plan, id, device_schema()),
+            language_model::PACKAGE_ID => language_model::linked(plan, id),
+            bluetooth::PACKAGE_ID => bluetooth::linked(plan, id),
+            sensors::PACKAGE_ID => sensors::linked(plan, id),
+            calls::PACKAGE_ID => linked_slice(
+                plan,
+                id,
+                calls::schema(),
+                &[("core", &["callEvents"])],
+                include_bytes!("../../../registry/declarations/calls.json"),
+            ),
             dictionary::PACKAGE_ID => dictionary_provider(plan, id),
             local_auth::PACKAGE_ID => local_auth_provider(plan, id, local_auth_schema()),
             local_network::PACKAGE_ID => local_network_provider(plan, id, local_network_schema()),
             location::PACKAGE_ID => location_provider(plan, id, location_schema()),
+            photos::PACKAGE_ID => photos_provider(plan, id, photos_schema()),
+            SIGN_IN => linked_slice(
+                plan,
+                id,
+                sign_in_schema(),
+                &[("apple", &["signInWithApple", "getAppleCredentialState"])],
+                include_bytes!("../../../registry/declarations/sign-in.json"),
+            ),
             _ => passkeys_provider(plan, id, passkeys_schema()),
         }?;
         let name = &package["@exact/".len()..];
@@ -832,7 +918,12 @@ pub fn apple_provider(
         }
         (schema, folder, sources)
     } else {
-        let (schema, folder) = if id == BROWSER_PROVIDER {
+        let (schema, folder) = if id == PENCIL_PROVIDER {
+            (
+                pencil::provider(plan, target)?,
+                root.join("modules/packages/pencil"),
+            )
+        } else if id == BROWSER_PROVIDER {
             (
                 webview::provider(plan, target)?,
                 root.join("modules/packages/webview"),
@@ -933,7 +1024,8 @@ pub fn apple_provider(
         library = rust::inputs(&folder)?;
         sources.clear();
     }
-    let picked_files = access.names.iter().any(|g| picked_file_grant(target, g));
+    let picked_files = schema.package_id == photos::PACKAGE_ID
+        || access.names.iter().any(|g| picked_file_grant(target, g));
     Ok(AppleProvider {
         implementations,
         schema,

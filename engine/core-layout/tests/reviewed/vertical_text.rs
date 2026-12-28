@@ -531,6 +531,57 @@ fn a_lower_window_shrinks_a_box_of_a_given_height_around_vertical_text() {
     }
 }
 
+/// A column shrinks a box to the least height of the vertical text in it. The lines then have the
+/// smallest of the box's own height, its maximum and the page's as room; in a column the page's
+/// limits only a percentage. Chromium's boxes. In Firefox the page's height limits none of them.
+#[test]
+fn the_page_limits_the_height_that_holds_vertical_text() {
+    let long: &'static str = "word ".repeat(500).leak();
+    for (style, height) in [
+        ("height: 300px", 300),
+        ("height: 600px", 600),
+        ("height: 1800px", 1800),
+        ("height: 1800px; max-height: 1200px", 1200),
+        ("height: 1800px; max-height: 300px", 300),
+    ] {
+        for around in ["display: block", "display: flex", COLUMN] {
+            let around: &'static str = format!("{around}; {style}; align-items: flex-start").leak();
+            let page = |words, text| -> Page {
+                let shrinks = "display: flex; flex-direction: column; height: 18px";
+                vec![
+                    (None, "", "display: block"),
+                    (Some(0), "", shrinks),
+                    (Some(1), "", around),
+                    (Some(2), words, text),
+                ]
+            };
+            for window_height in [600, 400] {
+                let room = height.min(window_height);
+                let lines = if around.starts_with(COLUMN) {
+                    height
+                } else {
+                    room
+                };
+                let heights = |page: &Page| {
+                    let (mut s, ids) = lay_out(page, 600);
+                    s.turn(|t| t.constrain_root(ids[0], window(window_height)))
+                        .unwrap();
+                    let now = boxes(&s, &ids);
+                    assert_eq!(now, fresh(page, window_height), "{around}");
+                    [now[2].height / 64, now[3].height / 64]
+                };
+                let vertical = "writing-mode: vertical-rl";
+                assert_eq!(heights(&page(long, vertical)), [lines; 2], "{around}");
+                assert_eq!(
+                    heights(&page("one", TEXT)),
+                    [room / 2, room / 4],
+                    "{around}"
+                );
+            }
+        }
+    }
+}
+
 /// The text first takes half of the page's height. A row that stretches the block makes that
 /// height definite, and the text then takes half of it: the boxes of Chromium and Firefox.
 #[test]

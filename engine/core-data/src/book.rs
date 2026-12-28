@@ -398,7 +398,7 @@ book! {
     #[cfg(any(not(exact_core_product), exact_event_streams))]
     fn subscribed(&mut self, index: usize) {
         let held = &mut self.resources[index].held;
-        held.in_flight_http = None;
+        held.http = Http::Idle;
         #[cfg(exact_rereads)]
         {
             held.reread = false;
@@ -433,6 +433,11 @@ book! {
         facts: host_facts::HostFacts,
     ) -> Option<host_facts::HostFacts> {
         let host = self.host_facts.as_mut()?;
+        // Attaching the window counter leaves the other host resources unchanged.
+        #[cfg(any(not(exact_core_product), exact_frame_counts))]
+        if host.sample.frames != facts.frames {
+            host.sample.frames.clone_from(&facts.frames);
+        }
         // Preferences have already selected resolvedLocale. Keep the latest list
         // for the next host update without refreshing resources for it alone.
         #[cfg(any(not(exact_core_product), exact_localized))]
@@ -993,6 +998,7 @@ book! {
         }
         match target {
             Target::Resource(index) => {
+                self.resources[index].held.http.finish(refused.is_none() && outcome.is_ok());
                 if let Some(cause) = refused {
                     self.pending_failures.push((target, 0, cause));
                 } else if !PAGINATED || self.resources[index].pages().is_none() {
@@ -1014,7 +1020,6 @@ book! {
                     sequence.set(0);
                 }
                 row.held.active = None;
-                row.held.in_flight_http = None;
             }
             Target::Member { .. } => {
                 if let Some(cause) = refused {

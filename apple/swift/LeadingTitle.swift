@@ -21,6 +21,8 @@ private final class LeadingTitle: UIView, ProjectedTitle {
     subtitle.font = .preferredFont(forTextStyle: .caption1)
     subtitle.textColor = .secondaryLabel
     subtitle.isHidden = true
+    // UIKit stops a centered title at this size.
+    stack.maximumContentSizeCategory = .extraExtraLarge
     button.customView = stack
     if #available(iOS 26, *) { button.hidesSharedBackground = true }
   }

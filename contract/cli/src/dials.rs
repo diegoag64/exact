@@ -97,7 +97,11 @@ pub(crate) fn refusals(
     host: &str,
     map: Option<&crate::SourceMap>,
 ) -> Vec<CompileError> {
-    if matches!(host, "web" | "linux" | "android" | "windows") || plan.dials.is_empty() {
+    if matches!(
+        host,
+        "web" | "linux" | "android" | "windows" | "ios" | "macos"
+    ) || plan.dials.is_empty()
+    {
         return Vec::new();
     }
     let design = map.and_then(|map| {
@@ -111,18 +115,12 @@ pub(crate) fn refusals(
         let name = &design.dials.iter().find(|d| d.name.value == name)?.name;
         Some(Span::at(name.line, name.col, name.col, *id as _))
     };
-    let shown = match host {
-        "ios" => "iOS",
-        "macos" => "macOS",
-        "preview" => "the preview",
-        other => other,
-    };
     let refusal = |dial: exact_plan::DialsRow| {
         let name = plan.str(dial.name);
         CompileError::from(contract_lower::LowerError {
             id: "forma-dial-target",
             span: line(name).unwrap_or_default(),
-            message: format!("`{name}` changes while the app runs, which {shown} does not show yet. Target the web, or remove `runtime` and `setDial`"),
+            message: format!("`{name}` changes while the app runs, which {host} does not show yet. Remove `runtime` and `setDial`"),
         })
     };
     plan.dials.iter().cloned().map(refusal).collect()

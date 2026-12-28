@@ -69,7 +69,10 @@ private fun asksAndChooses() {
     val session = Session()
     check(session.opening(Context(featured = false)).get() == "unavailable")
     val asking = session.call(Context(allowed = false))
-    asking.permission = { name -> check(name == "android.permission.RECORD_AUDIO"); false }
+    asking.permissions = { names ->
+        check(names.single() == "android.permission.RECORD_AUDIO")
+        names.associateWith { false }
+    }
     check(session.opening(call = asking).get() == "denied")
     check(session.read().state == "closed")
 

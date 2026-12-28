@@ -39,6 +39,65 @@ const PAGE: &str = r##"component App:
 "##;
 const ACCENT: u32 = 0x0067c0;
 
+#[test]
+fn seeded_radio_groups_follow_names_and_report_a_new_value_once() {
+    let mut display = open(
+        r#"component App:
+  state size = "l"
+  state changes = 0
+  action pick(v: string):
+    size = v
+    changes = changes + 1
+  view:
+    column gap=8 align-items="start":
+      input type="radio" name="size" value="s" checked=(size == "s") change=pick aria-label="Small" testId="small"
+      input type="radio" name="other" checked=true aria-label="Other"
+      input type="radio" name="size" value="m" disabled=true change=pick aria-label="Medium"
+      label:
+        input type="radio" name="size" value="l" checked=(size == "l") change=pick testId="large"
+        text "Large" testId="caption"
+      text `${size} ${changes}`
+"#,
+    );
+    let watch = read(&mut display);
+    let focused = || {
+        let tree = watch.tree();
+        let radio = tree.items.iter().find(|e| e.focused).unwrap();
+        assert_eq!(radio.kind, Kind::Radio);
+        assert_ne!(radio.state & exact_scene::state::CHECKED, 0);
+        radio.name.clone()
+    };
+    key(&mut display, "Tab");
+    assert_eq!(focused(), "Other");
+    key(&mut display, "Tab");
+    assert_eq!(focused(), "Large");
+    key(&mut display, "ArrowRight");
+    assert_eq!(focused(), "Small");
+    assert_eq!(said(&watch), "s 1");
+    assert_eq!(count(&display, "large", ACCENT), 0);
+    key(&mut display, " ");
+    assert_eq!(said(&watch), "s 1");
+    key(&mut display, "ArrowLeft");
+    assert_eq!(said(&watch), "l 2");
+    click(&mut display, "small");
+    assert_eq!(said(&watch), "s 3");
+    assert!(count(&display, "small", ACCENT) > 30);
+    let tree = watch.tree();
+    let large = tree
+        .items
+        .iter()
+        .find(|e| e.name == "Large" && e.kind == Kind::Radio)
+        .unwrap();
+    let request = display.targets().act(large.id, Action::Press);
+    assert!(display.deliver(request, |frame, _| Ok(frame)).unwrap());
+    show(&mut display);
+    assert_eq!(said(&watch), "l 4");
+    click(&mut display, "small");
+    let [x, y, w, h] = bounds(&display, "caption");
+    press(&mut display, x + w / 2, y + h / 2);
+    assert_eq!(said(&watch), "l 6");
+}
+
 fn read(display: &mut Display<Standard>) -> Watch {
     let watch = display.targets().watch();
     send(display, Input::Expose);
@@ -54,6 +113,32 @@ fn said(watch: &Watch) -> String {
 fn key(display: &mut Display<Standard>, name: &'static str) {
     send(display, Input::Stroke(name, Held::default(), false));
     show(display);
+}
+
+#[test]
+fn radio_group_tracks_a_changed_name_and_skips_the_group_on_tab() {
+    let mut display = open(
+        r#"component App:
+  state picked = ""
+  action pick(v: string):
+    picked = v
+  view:
+    column gap=8 align-items="start":
+      input type="radio" name="a" value="first" checked=(picked == "first") change=pick aria-label="First"
+      input type="radio" name=(picked == "" ? "a" : "b") value="second" checked=(picked == "second") change=pick aria-label="Second"
+      input type="radio" name="b" change=pick aria-label="Third"
+      text picked
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "second");
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "on");
+    key(&mut display, "Tab");
+    key(&mut display, " ");
+    assert_eq!(said(&watch), "first");
 }
 
 #[test]
@@ -418,4 +503,144 @@ fn a_long_title_of_a_right_to_left_select_is_cut_at_its_left() {
     assert!(cut != blank, "the title goes on to the left edge");
     let ([first, _], [start, _]) = (shown("Small", "ltr"), shown(long, "ltr"));
     assert!(first == start, "the other direction keeps the left edge");
+}
+
+#[test]
+fn radio_arrows_follow_shortcuts_and_cancelable_keydown() {
+    let mut display = open(
+        r#"component App:
+  state log = ""
+  action hear(k: string):
+    if k == "ArrowUp":
+      log = "kept"
+      preventDefault()
+    if k == "ArrowDown":
+      log = "heard"
+  action shortcut:
+    log = "shortcut"
+  action pick(v: string):
+    log = `${log} ${v}`
+  view:
+    column keydown=hear:
+      input type="radio" name="size" checked=true aria-label="Small"
+      input type="radio" name="size" value="large" change=pick aria-label="Large"
+      button "Next" aria-keyshortcuts="ArrowRight" press=shortcut
+      text log
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    let log = ["ArrowRight", "ArrowUp", "ArrowDown"].map(|arrow| {
+        key(&mut display, arrow);
+        said(&watch)
+    });
+    assert_eq!(log, ["shortcut", "kept", "heard large"]);
+}
+
+#[test]
+fn rtl_radio_arrows_send_input_in_reading_order() {
+    let mut display = open(
+        r#"component App:
+  state size = "s"
+  action pick(v: string):
+    size = v
+  view:
+    column direction="rtl":
+      input type="radio" name="size" value="s" checked=(size == "s") input=pick aria-label="Small"
+      input type="radio" name="size" value="m" checked=(size == "m") input=pick aria-label="Medium"
+      input type="radio" name="size" value="l" checked=(size == "l") input=pick aria-label="Large"
+      text size
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    key(&mut display, "ArrowRight");
+    assert_eq!(said(&watch), "l");
+    key(&mut display, "ArrowLeft");
+    assert_eq!(said(&watch), "s");
+}
+
+#[test]
+fn sole_enabled_radio_takes_an_arrow_only_to_select_itself() {
+    let mut display = open(
+        r#"component App:
+  state picked = "none"
+  action pick(v: string):
+    picked = v
+  view:
+    scroll width=200 height=200:
+      column width=200 height=600:
+        input type="radio" name="size" checked=(picked == "on") change=pick aria-label="Small"
+        input type="radio" name="size" disabled=true aria-label="Large"
+        text picked
+"#,
+    );
+    let watch = read(&mut display);
+    key(&mut display, "Tab");
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "on");
+    assert_eq!(display.host.presented().unwrap().scrollers[0].offset, 0.);
+    key(&mut display, "ArrowDown");
+    assert!(display.host.presented().unwrap().scrollers[0].offset > 0.);
+}
+
+#[test]
+fn a_reopened_select_tracks_the_bound_value_and_only_accepts_live_choices() {
+    let mut display = open(
+        r#"component App:
+  state deck = "b"
+  state decks = ["a", "b"]
+  action reorder:
+    decks = ["b", "c"]
+  action replace:
+    decks = ["d", "e"]
+  view:
+    column:
+      select bind=deck aria-label="Deck" testId="deck":
+        for d in decks key=d:
+          option d value=d
+      button "Reorder" press=reorder testId="reorder"
+      button "Replace" press=replace testId="replace"
+      text deck
+"#,
+    );
+    let watch = read(&mut display);
+    let tree = watch.tree();
+    let id = tree
+        .items
+        .iter()
+        .find(|e| e.kind == Kind::Choice)
+        .unwrap()
+        .id;
+    let reopen = |display: &mut Display<Standard>| {
+        click(display, "deck");
+        assert_eq!(display.host.take_opened(), Some(id.node));
+        display.host.choices(id.node).unwrap()
+    };
+    let first = reopen(&mut display);
+    assert_eq!(first.selected, Some(1));
+    click(&mut display, "reorder");
+    let next = reopen(&mut display);
+    assert_eq!(next.selected, Some(0));
+    assert_eq!(next.options[1].title, "c");
+    click(&mut display, "replace");
+    let last = reopen(&mut display);
+    assert_eq!(last.selected, None);
+    assert_eq!(last.options[0].title, "d");
+    let choose = |display: &mut Display<Standard>, action: Action| {
+        let message = display.targets().act(id, action);
+        display.deliver(message, |frame, _| Ok(frame)).unwrap();
+        show(display);
+        said(&watch)
+    };
+    assert_eq!(
+        choose(&mut display, Action::Choose(next.options[1].clone())),
+        "b"
+    );
+    key(&mut display, "ArrowDown");
+    assert_eq!(said(&watch), "d");
+    assert_eq!(
+        choose(&mut display, Action::Choose(last.options[1].clone())),
+        "e"
+    );
 }

@@ -60,6 +60,14 @@ pub fn swipe_content(plan: &Plan, id: exact_plan::NodesId) -> Option<usize> {
     })
 }
 
+/// Whether a host offers the buttons of this swipe to assistive technology on the row's content:
+/// the buttons of a `SwipeActions`, or the Delete of `delete=`.
+pub fn offers_buttons(plan: &Plan, id: exact_plan::NodesId) -> bool {
+    let node = plan.node(id);
+    is_delete_row(plan, &node)
+        || node_bindings(plan, &node).any(|b| swipe_group(plan, &b).is_some())
+}
+
 /// Whether an element of an Android app offers the press of a button to assistive technology:
 /// one that `aria-actions` names, or the Delete of its row.
 pub fn android_actions(plan: &Plan) -> bool {

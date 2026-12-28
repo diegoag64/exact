@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-mod canonical;
+mod dials;
+mod uniform;
 
 /// A picture as rows of blue, green and red.
 struct Picture {

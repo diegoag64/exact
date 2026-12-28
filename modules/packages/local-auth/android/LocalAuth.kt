@@ -3,6 +3,7 @@ package exact.modules.exact_local_auth
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
@@ -28,8 +29,21 @@ internal suspend fun canAuthenticate(context: ExactModuleContext): LocalAuthCapa
         enrolled(Authenticators.BIOMETRIC_WEAK) -> "weak-class2"
         else -> "none"
     }
-    return LocalAuthCapabilities(available = secured(android), biometry = biometry)
+    // From Android 11 the prompt takes no weak biometry.
+    val asks = biometry == "strong-class3" || (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && biometry != "none")
+    return LocalAuthCapabilities(
+        available = secured(android),
+        biometry = biometry,
+        biometryType = if (asks) sensor(android.packageManager) else null,
+    )
 }
+
+/** Android does not say which sensor is enrolled, so a device with several has no answer. */
+private fun sensor(device: PackageManager) = listOf(
+    PackageManager.FEATURE_FACE to "face",
+    PackageManager.FEATURE_FINGERPRINT to "fingerprint",
+    PackageManager.FEATURE_IRIS to "iris",
+).filter { device.hasSystemFeature(it.first) }.singleOrNull()?.second
 
 /** Runs on the main thread, and the host lets one prompt hold the screen. */
 @SuppressLint("MissingPermission")

@@ -160,7 +160,7 @@ component App:
         text "Always Black"
 ```
 
-`axes`, `setMode` and `-exact-mode` work on every host. In a native app, a mode changes only colour tokens. If a `when` line changes a length, a number or a shadow, `exact check` names the token and refuses the app on iOS, Android, macOS, Linux and Windows. It also refuses a token that is `AccentColor`, or another role drawn in the tint, in one of its modes. Give the token a colour of its own there. The app opens in the default modes. An axis cannot be named `scheme`, `contrast` or `color-scheme`, because the host sets those.
+`axes`, `setMode` and `-exact-mode` work on every host. In a native app, a mode changes only colour tokens. If a `when` line changes a length, a number or a shadow, `exact check` names the token and refuses the app on iOS, Android, macOS, Linux and Windows. On an axis without a scheme condition, a mode can select a tint role. For example, `when density=compact: AccentColor` follows the local accent while compact mode is active. The app opens in the default modes. An axis cannot be named `scheme`, `contrast` or `color-scheme`, because the host sets those.
 
 ## Dials
 
@@ -220,11 +220,29 @@ Only colours can follow the dial, through the hue and the chroma of `oklch()`:
 - The chroma is a constant, or `calc(c0 + c1 * pow(max(0, cos((hue - peak) * 1deg)), n))`, which adds up to `c1` near the hue `peak`. `n` is a whole number from 1 to 8.
 - `color-mix()` takes two colours, and each is fixed or one of the forms above: `color-mix(in oklab, oklch(0.62 0.15 hue) 85%, #16a34a)` pulls a fixed green towards the accent. A mix cannot be mixed again.
 
-A token, together with its `pair`, can follow one such dial. A token that replaces a colour role, such as `AccentColor`, cannot follow one yet. `contract forma check` checks the contrast of each `pair` at every value of the dial.
+A token, together with its `pair`, can follow one such dial. `contract forma check` checks the contrast of each `pair` at every value of the dial.
 
-A run-time dial runs on the web, Linux, Android and Windows. `exact check` refuses it on iOS and macOS. A native app saves a kept value with the app's own data, and its first frame has the saved colours.
+`AccentColor` can follow the dial too, and then the controls take the colour a person picks:
 
-On Android two places keep one colour, so `exact check android` refuses a token that follows the dial in a `decoration` or an `atom`. The `color` and `backgroundColor` of an `AtomFace` take no such token either: the pill keeps the colours of its declaration. The handles and the highlight of a text selection keep the system's colours.
+```forma
+forma appearance
+
+dials
+  hue: number = 295  in 0..360  step=1  runtime persist
+
+theme
+  AccentColor = light-dark(oklch(0.54 calc(0.11 + 0.1 * pow(max(0, cos((hue - 295) * 1deg)), 3)) hue), oklch(0.8 0.15 hue))
+```
+
+Checkboxes, switches, sliders, prominent buttons, links and the iOS text cursor change where they take the design's accent. [Accent colour on controls](controls.md#accent-colour-on-controls) lists those that keep the platform's. Text, fills and borders in `AccentColor` change with them, and `AccentColorText` stays black or white, whichever has more contrast. An element with its own `accent-color` keeps it. No other colour role can follow a dial: `exact check` names the role and asks for a token with a name of its own.
+
+A run-time dial works on the web, iOS, macOS, Linux, Android and Windows. A native app saves a kept value with the app's own data, and its first frame has the saved colours.
+
+On Android, iOS and macOS, use fixed colours for an `atom` and for the `color` and `backgroundColor` of an `AtomFace`. A `decoration` also needs a fixed colour on these three hosts.
+
+Use fixed colours in iOS widgets and Live Activities. If an entry uses a colour token that follows a dial, `exact check ios` names the token. `AccentColor` is the exception: a widget, a Live Activity, a notification and the app icon show it at the dial's default.
+
+On Android, the handles and the highlight of a text selection keep the system's colours.
 
 ## Component parameters
 
@@ -267,7 +285,7 @@ If you change the dark value of `text.muted` to `#333333`, the checker prints a 
 ./app.forma:9:3: forma-contrast: `text.muted` on `surface.card` is 1.35:1 in dark: below 4.5:1, WCAG's ratio for text
 ```
 
-`exact check` measures `AccentColor` where the app uses it. It warns below 3:1 under the white label of a prominent button, and below 4.5:1 as the text of a link that has no `color` of its own.
+`exact check` measures `AccentColor` where the app uses it. It warns below 3:1 under the white label of a prominent button, and below 4.5:1 as the text of a link that has no `color` of its own. If the accent follows a dial, each warning gives the lowest ratio and the value of the dial that has it.
 
 A refusal has the same form and exits with status 1. Run `exact check <host>` as well to catch styles the host refuses.
 

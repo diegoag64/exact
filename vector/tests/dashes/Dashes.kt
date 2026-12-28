@@ -224,5 +224,8 @@ fun main(args: Array<String>) {
             check(wrong.isEmpty() == (seed == 0)) { "$name $seed" }
         }
     }
+    val many = Drawing(File(dir, "many-0")).also { it.show(File(dir, "many-tail0")) }.ink()
+    val line = many.copyOfRange(90 * SCALE * WIDTH * SCALE, (90 * SCALE + 1) * WIDTH * SCALE)
+    check(line.all { Color.blue(it) < 32 }) { "a stroke of too many dashes is not solid" }
     println("every drawing matches")
 }

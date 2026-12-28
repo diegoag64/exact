@@ -47,13 +47,15 @@ fn require_handler(input: &Input, handler: &Handler) -> Result<(), String> {
     Ok(())
 }
 
+/// The claim for one test, and each URL that it reached if it passed.
 pub fn check(
     test: &TestDecl,
     app: TestApp<'_>,
     supplied_answers: bool,
     journal: &Journal,
-) -> Claim<String> {
-    let checked = || -> Result<(Outcome, String), String> {
+) -> (Claim<String>, Vec<String>) {
+    let mut reached = Vec::new();
+    let mut checked = || -> Result<(Outcome, String), String> {
         if supplied_answers {
             return Err("the walk's supplied app answers cannot start a fresh test session".into());
         }
@@ -81,13 +83,14 @@ pub fn check(
                 return Err("the test did not record its launch".into());
             };
             let root = url.clone();
+            let urls: Vec<_> = turns.iter().map(|turn| turn.url.clone()).collect();
             let inputs: Vec<_> = turns.into_iter().map(|turn| turn.input.to_string()).collect();
             let observed = (messages(result.assertions), result.request_mismatches, incomplete);
-            Ok((root, inputs, observed, checkpoint))
+            Ok((root, inputs, observed, checkpoint, urls))
         };
 
         let start = Instant::now();
-        let (root, inputs, observation, _) = run()?;
+        let (root, inputs, observation, _, urls) = run()?;
         let depth = (inputs.len() - 1) as u32;
         let states = u64::from(depth) + 1;
         let evidence = Evidence::Tested(Walked {
@@ -105,9 +108,10 @@ pub fn check(
             elapsed_ms: start.elapsed().as_millis() as u64,
         });
         if observation.0.is_empty() {
+            reached = urls;
             return Ok((Outcome::Held { evidence }, "the authored test passed".into()));
         }
-        let (_, again, repeated, checkpoint) = run()?;
+        let (_, again, repeated, checkpoint, _) = run()?;
         let counterexample =
             Replayed::observed((&inputs, &observation), (again, repeated), checkpoint)?;
         let mut detail = observation.0.join("; ");
@@ -129,7 +133,7 @@ pub fn check(
     let (outcome, detail) = checked.unwrap_or_else(|obligation| {
         (Outcome::Unknown { obligation }, "authored test unconfirmed".into())
     });
-    Claim::authored(test.name.clone(), outcome, detail)
+    (Claim::authored(test.name.clone(), outcome, detail), reached)
 }
 
 #[cfg(test)]

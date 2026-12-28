@@ -7,7 +7,7 @@
 
 use crate::component::Class;
 use crate::work::{Count, Work};
-use exact_game_data::{Data, DecodeError, Reader, Shape, Writer};
+use exact_game_data::{Data, DecodeError, Hasher, Reader, Shape, Writer};
 use std::alloc::{self, Layout};
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
@@ -18,11 +18,30 @@ pub(crate) const HEAD: usize = 64;
 /// How many unused pages a kind keeps for the next copy.
 const POOL: usize = 1024;
 
+/// Writes the encodings of the rows named, of the page whose row 0 is given, one after
+/// another.
+#[cfg(not(target_arch = "wasm32"))]
+type Place = unsafe fn(*const u8, &[u16], &mut [u8]);
+
 /// The canonical encoding of one component, for a saved column.
 struct Codec {
     encode: unsafe fn(*const u8, &mut Writer),
+    /// The length of every encoding, for a component whose encodings are all one
+    /// length, and what writes them.
+    #[cfg(not(target_arch = "wasm32"))]
+    place: Option<(usize, Place)>,
     decode: unsafe fn(&mut Reader, *mut u8) -> Result<(), DecodeError>,
     shape: fn() -> Shape,
+}
+
+/// What a row's hash is of, before its canonical encoding.
+#[derive(Clone, Copy)]
+pub(crate) enum Message {
+    /// The row's index in its column, as a word: this for the page's first row.
+    Row(u64),
+    /// The length of what follows, as a word; then, where rows are indexed, the row's
+    /// index: this for the page's first row.
+    Sized(Option<u32>),
 }
 
 /// One page of a table: where it is, and which count of references is its own.
@@ -173,12 +192,25 @@ impl Kind {
         unsafe fn encode<C: Data>(row: *const u8, w: &mut Writer) {
             (*row.cast::<C>()).encode(w);
         }
+        // SAFETY: as `encode`, for each row named of the page `rows` is row 0 of.
+        #[cfg(not(target_arch = "wasm32"))]
+        unsafe fn place<C: Data>(rows: *const u8, named: &[u16], out: &mut [u8]) {
+            let out = out.chunks_exact_mut(C::SIZE.unwrap_or(1));
+            for (&row, out) in named.iter().zip(out) {
+                let row = &*rows.cast::<C>().add(row as usize);
+                row.place(out);
+                #[cfg(debug_assertions)]
+                assert_eq!(out, exact_game_data::encode(row), "one encoding");
+            }
+        }
         unsafe fn decode<C: Data>(r: &mut Reader, row: *mut u8) -> Result<(), DecodeError> {
             row.cast::<C>().write(C::decode(r)?);
             Ok(())
         }
         Some(Codec {
             encode: encode::<C>,
+            #[cfg(not(target_arch = "wasm32"))]
+            place: C::SIZE.filter(|n| *n > 0).map(|n| (n, place::<C> as _)),
             decode: decode::<C>,
             shape: C::shape,
         })
@@ -391,6 +423,68 @@ impl Kind {
     pub(crate) unsafe fn encode_row(&self, ptr: *mut u8, row: usize, w: &mut Writer) {
         let codec = self.codec.as_ref().expect("a saved column");
         (codec.encode)(self.row(ptr, row), w);
+    }
+
+    /// The wrapping sum of a hash for each row present in a page, and how many bytes
+    /// were hashed, taking the rows of one presence word at a time. `one` hashes a
+    /// message some other way, for a seeded failure.
+    ///
+    /// # Safety
+    /// As [`Kind::encode_row`], for every row present.
+    pub(crate) unsafe fn hash_rows(
+        &self,
+        ptr: *mut u8,
+        w: &mut Writer,
+        message: Message,
+        one: impl Fn(u64, &[u8]) -> Option<u64>,
+    ) -> (u64, u64) {
+        let codec = self.codec.as_ref().expect("a saved column");
+        let (mut sum, mut hashed) = (0u64, 0);
+        let mut rows = [0u16; 64];
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut words = [0u64; 64];
+        for (at, mask) in Self::mask(ptr).iter().enumerate() {
+            let (mut mask, start) = (mask.get(), at * 64);
+            let held = mask.count_ones() as usize;
+            if held == 64 {
+                rows = std::array::from_fn(|i| (start + i) as u16);
+            } else {
+                for row in &mut rows[..held] {
+                    *row = (start + mask.trailing_zeros() as usize) as u16;
+                    mask &= mask - 1;
+                }
+            }
+            let rows = &rows[..held];
+            #[cfg(not(target_arch = "wasm32"))]
+            if let (Some((size, place)), Message::Row(base)) = (codec.place, message) {
+                for (word, row) in words.iter_mut().zip(rows) {
+                    *word = base.wrapping_add(u64::from(*row));
+                }
+                let bytes = w.over(held * size);
+                place(self.row(ptr, 0), rows, bytes);
+                if held > 0 && one(words[0], &bytes[..size]).is_none() {
+                    hashed += bytes.len() as u64;
+                    sum = sum.wrapping_add(crate::lanes::sum(&words[..held], bytes));
+                    continue;
+                }
+            }
+            for &row in rows {
+                w.clear();
+                if let Message::Sized(Some(base)) = message {
+                    w.u32(base + u32::from(row));
+                }
+                (codec.encode)(self.row(ptr, row as usize), w);
+                let bytes = w.as_bytes();
+                let word = match message {
+                    Message::Row(base) => base + u64::from(row),
+                    Message::Sized(_) => bytes.len() as u64,
+                };
+                hashed += bytes.len() as u64;
+                let hash = one(word, bytes).unwrap_or_else(|| Hasher::sum(&[word], bytes));
+                sum = sum.wrapping_add(hash);
+            }
+        }
+        (sum, hashed)
     }
 
     /// Reads one row into a page and makes it present. The bit is set after the

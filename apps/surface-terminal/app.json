@@ -4,6 +4,7 @@
     "name": "Terminals"
   },
   "host": {
+    "android": {},
     "ios": {},
     "linux": {},
     "macos": {}

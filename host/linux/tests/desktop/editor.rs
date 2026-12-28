@@ -294,6 +294,7 @@ fn seeded_text_commands_require_the_command_presenter() {
         r#"setSelectionRange("note", 1, 3, "backward")"#,
         r#"setRangeText("note", "new")"#,
         r#"setRangeText("note", "", 1, 3, "end")"#,
+        r#"format("note", "bold")"#,
         r#"focus("note")"#,
     ] {
         let source = format!(

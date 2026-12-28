@@ -1,0 +1,22 @@
+// The web and Android show a file. The app needs the grant `fs.read app:/data`.
+// The check for Android refuses the path that no grant covers. A computed path
+// that no grant covers is refused at run time.
+component App:
+  state name = "plan"
+  action showPlan:
+    showFile("app:/data/plan.pdf", title="Floor plan.pdf")
+  action showComputed:
+    showFile(`app:/data/${name}.pdf`)
+  action showUngranted:
+    showFile("app:/cache/plan.pdf")
+  action choose(e: string):
+    name = e
+  view:
+    column padding=16 gap=8:
+      input value=name input=choose aria-label="Name of the file" testId="name"
+      button press=showPlan testId="show-plan":
+        text "Show the plan"
+      button press=showComputed testId="show-computed":
+        text "Show the named file"
+      button press=showUngranted testId="show-ungranted":
+        text "Show an ungranted file"

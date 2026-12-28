@@ -3,6 +3,9 @@ use super::*;
 use crate::desktop::motion::{player, Player};
 use gtk4::{graphene::Point, PickFlags};
 
+#[path = "drags.rs"]
+mod drags;
+
 const CARD: &str = r##"component App:
   state open = false
   action toggle:
@@ -35,11 +38,16 @@ impl Stage {
         let actions = turns.take(presses * 2).chain([Action::End]);
         let frames = replies_with::<true>(host, actions, Options::default());
         assert_eq!(frames.len(), presses + 1);
+        Self::show(frames, target, held)
+    }
+
+    fn show(frames: Vec<Frame>, target: Target, held: bool) -> Self {
         let mut state = super::semantics::button_window(mpsc::channel().0);
         state.window.set_default_size(400, 300);
         let player = player(&state.window);
         player.held.set(held);
         state.motion = Some(Box::new(player.clone()));
+        state.gesture = Some(gesture::attach);
         let mut stage = Self {
             state,
             player,
@@ -78,6 +86,21 @@ impl Stage {
         let (wide, high) = (w.width().into(), w.height().into());
         snapshot.render_background(&w.style_context(), 0., 0., wide, high);
         snapshot.to_node()
+    }
+
+    /// The color of the most opaque pixel that the widget draws.
+    fn ink(&self) -> u32 {
+        let w = self.widget();
+        let (wide, high) = (w.width() as usize, w.height() as usize);
+        let snapshot = gtk4::Snapshot::new();
+        gtk4::WidgetPaintable::new(Some(&w)).snapshot(&snapshot, wide as f64, high as f64);
+        let area = gtk4::graphene::Rect::new(0., 0., wide as f32, high as f32);
+        let renderer = self.state.window.renderer().unwrap();
+        let texture = renderer.render_texture(snapshot.to_node().unwrap(), Some(&area));
+        let mut pixels = vec![0; wide * high * 4];
+        gdk::prelude::TextureExtManual::download(&texture, &mut pixels, wide * 4);
+        let solid = pixels.chunks_exact(4).max_by_key(|p| p[3]).unwrap();
+        u32::from_be_bytes([solid[2], solid[1], solid[0], solid[3]])
     }
 
     /// The opacity, the center in the page, the drawn length of the top edge and the fill.
@@ -184,6 +207,187 @@ fn seeded_moved_box_takes_the_press_where_it_is_drawn() {
     stage.expect((1., [150., 40.], 200., 0x0000ffff));
 }
 
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_uneven_linear_and_spring_keep_their_own_course() {
+    let moving = |easing: &str| {
+        let transition = format!("translate {easing}");
+        let source = CARD
+            .replace("100px 50%", "100px 0")
+            .replace("translate 1s linear", &transition);
+        let mut stage = Stage::open(&source, "card", 1, true);
+        stage.next();
+        stage.at(10.);
+        stage
+    };
+    // Half the time gives a fifth of the way.
+    let stage = moving("1s linear(0, 0.2 50%, 1)");
+    for (now, x) in [(10.25, 60.), (10.5, 70.), (10.75, 110.), (11., 150.)] {
+        stage.at(now);
+        assert!(
+            (stage.seen().1[0] - x).abs() < 0.6,
+            "{now}: {:?}",
+            stage.seen()
+        );
+    }
+    drop(stage);
+    // A stiffness of 180, a damping of 12 and a mass of 1 decay by 6 a second and swing at 12
+    // radians a second, past the end and back.
+    let stage = moving("0s -exact-spring(180, 12, 1)");
+    for after in [0.05_f32, 0.1, 0.25, 0.5] {
+        stage.at(10. + f64::from(after));
+        let left = (-6. * after).exp() * ((12. * after).cos() + 0.5 * (12. * after).sin());
+        let x = 50. + 100. * (1. - left);
+        assert!(
+            (stage.seen().1[0] - x).abs() < 0.6,
+            "{after}: {x} {:?}",
+            stage.seen()
+        );
+    }
+    stage.at(20.);
+    assert_eq!(stage.player.step(20.), None);
+    assert!((stage.seen().1[0] - 150.).abs() < 0.6);
+}
+
+#[cfg(all(feature = "origin", feature = "commands"))]
+const SHELF: &str = r##"type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
+  order (id)
+component Notebook:
+  state chosen = false
+  action add:
+    write added = notes.add(Note(title="Tea"))
+  action choose:
+    chosen = !chosen
+  view:
+    column width=400 height=300:
+      if !pending(notes):
+        button "Add" press=add height=40
+      button "Choose" press=choose height=40
+      list virtualized=true height=200 estimated-item-height=48:
+        for n in notes:
+          row height=48 opacity=(chosen ? 1 : 0.2) transition="opacity 1s linear":
+            text n.title
+"##;
+
+#[cfg(all(feature = "origin", feature = "commands"))]
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_row_of_a_collection_fades_in_its_place() {
+    use crate::desktop::origin::tests as origin;
+    let project = tempfile::tempdir().unwrap();
+    let row = |f: &Frame| {
+        f.controls
+            .iter()
+            .find(|c| c.motion.is_some())
+            .map(|c| c.target)
+    };
+    let mut frames = Vec::new();
+    origin::device(project.path(), SHELF, Default::default(), |input, pages| {
+        let first = origin::wait_for(input, pages, |f| origin::target(f, "Add").is_some());
+        input.send(Action::Presented(first.receipt.id)).unwrap();
+        let add = origin::target(&first, "Add").unwrap();
+        input.send(Action::Press(add)).unwrap();
+        let shown = origin::wait_for(input, pages, |f| row(f).is_some());
+        input.send(Action::Presented(shown.receipt.id)).unwrap();
+        let choose = origin::target(&shown, "Choose").unwrap();
+        input.send(Action::Press(choose)).unwrap();
+        let target = row(&shown).unwrap();
+        frames.push(shown);
+        frames.push(origin::wait_for(input, pages, |f| {
+            f.controls
+                .iter()
+                .any(|c| c.target == target && c.meta.opacity == 1.)
+        }));
+    });
+    let target = row(&frames[0]).unwrap();
+    let mut stage = Stage::show(frames, target, true);
+    let place = stage.seen().1;
+    let fades = |stage: &Stage, opacity: f64| {
+        let seen = stage.seen();
+        assert!(
+            (seen.0 - opacity).abs() < 0.01 && seen.1 == place,
+            "{seen:?}"
+        );
+    };
+    fades(&stage, 0.2);
+    stage.next();
+    stage.at(10.);
+    fades(&stage, 0.2);
+    stage.at(10.5);
+    fades(&stage, 0.6);
+    stage.at(11.);
+    fades(&stage, 1.);
+    assert_eq!(stage.player.step(11.), None);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_label_moves_with_its_button_and_fades_on_its_own() {
+    let label = "text \"Card\" opacity=(open ? 1 : 0) transition=\"opacity 2s linear\"";
+    let source = CARD
+        .replace("text \"Card\"", label)
+        .replace("100px 50%", "100px 0")
+        .replace("90deg", "0deg")
+        .replace("2 1", "1 1");
+    let mut stage = Stage::open(&source, "card", 1, true);
+    let button = stage.widget();
+    let labels = stage.state.widgets.values().map(|n| n.widget.clone());
+    let label = labels.into_iter().find(|w| w.is::<Label>()).unwrap();
+    let left = |w: &Widget| w.compute_bounds(&stage.state.fixed).unwrap().x();
+    let (from, inside) = (left(&button), left(&label) - left(&button));
+    stage.next();
+    stage.at(10.);
+    stage.at(10.5);
+    let left = |w: &Widget| w.compute_bounds(&stage.state.fixed).unwrap().x();
+    assert_eq!(left(&button) - from, 50.);
+    assert_eq!(left(&label) - left(&button), inside);
+    assert!((button.opacity() - 0.5).abs() < 0.01 && (label.opacity() - 0.25).abs() < 0.01);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_row_that_replaces_a_moving_one_starts_at_its_own_place() {
+    let source = r##"component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column width=400 height=300:
+      button "Next" testId="go" press=next height=40
+      list virtualized=true height=200 estimated-item-height=40:
+        for n in (step < 2 ? ["a", "c"] : ["b", "c"]) key=n:
+          row height=40 testId=`row-${n}` opacity=(step == 1 && n == "a" ? 1 : 0.2) translate=(step == 1 && n == "a" || step == 3 ? "100px 0" : "0 0") transition="translate 1s linear, opacity 1s linear":
+            button n press=next width=100 height=40 appearance="none" background-color="#ff0000"
+"##;
+    let mut stage = Stage::open(source, "row-a", 3, true);
+    let rest = stage.seen();
+    stage.next();
+    stage.at(10.);
+    stage.at(10.5);
+    let half = stage.seen();
+    assert_eq!((half.0 * 10., half.1[0]), (6., rest.1[0] + 50.));
+    let gone = stage.widget();
+    let mut next = stage.frames.as_slice()[0].controls.iter();
+    let new = next.find(|c| c.motion.is_some()).unwrap().target;
+    stage.next();
+    assert!(gone.root().is_none());
+    stage.widget = Some(stage.state.widgets[&new].widget.clone());
+    stage.wait();
+    assert_eq!(stage.seen(), rest);
+    assert_eq!(stage.player.step(10.6), None);
+    assert_eq!(stage.seen(), rest);
+    // Its own change starts from there, on a new clock.
+    stage.next();
+    stage.at(20.);
+    assert_eq!(stage.seen().1, rest.1);
+    stage.at(20.5);
+    assert_eq!(stage.seen().1[0], rest.1[0] + 50.);
+}
+
 const AWNING: &str = r##"keyframes sway:
   0% transform="skewX(-3deg) scaleY(1.06)"
   35% transform="skewX(2deg) scaleY(1)"
@@ -219,6 +423,11 @@ impl Stage {
 
     /// Whether the page shows the awning's red at each place.
     fn red<const N: usize>(&self, places: [(usize, usize); N]) -> [bool; N] {
+        self.pixels(places).map(|pixel| pixel == [0, 0, 255, 255])
+    }
+
+    /// The blue, green, red and alpha that the page shows at each place.
+    fn pixels<const N: usize>(&self, places: [(usize, usize); N]) -> [[u8; 4]; N] {
         let page = self.state.fixed.upcast_ref::<Widget>();
         let (wide, high) = (page.width(), page.height());
         let snapshot = gtk4::Snapshot::new();
@@ -231,8 +440,7 @@ impl Stage {
         let row = wide as usize * 4;
         let mut pixels = vec![0; row * high as usize];
         picture.download(&mut pixels, row);
-        // Blue, green, red and alpha.
-        places.map(|(x, y)| pixels[y * row + x * 4..][..4] == [0, 0, 255, 255])
+        places.map(|(x, y)| pixels[y * row + x * 4..][..4].try_into().unwrap())
     }
 }
 
@@ -468,6 +676,19 @@ component App:
       text "After" testId="after"
 "##;
 
+fn hidden_from_assistive_technology(widget: &Widget) -> bool {
+    use gtk4::ffi;
+    // GTK's variadic check takes a `gboolean` and returns an owned mismatch.
+    let mismatch: Option<glib::GString> = unsafe {
+        glib::translate::from_glib_full(ffi::gtk_test_accessible_check_state(
+            widget.upcast_ref::<gtk4::Accessible>().as_ptr(),
+            ffi::GTK_ACCESSIBLE_STATE_HIDDEN,
+            glib::ffi::GTRUE,
+        ))
+    };
+    mismatch.is_none()
+}
+
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_gone_box_plays_its_exit_out_of_the_layout() {
@@ -478,6 +699,7 @@ fn seeded_gone_box_plays_its_exit_out_of_the_layout() {
     stage.at(5.);
     stage.expect(start);
     assert!(stage.hits(50., 60.) && card.grab_focus());
+    assert!(!hidden_from_assistive_technology(&card));
     stage.next();
     stage.wait();
     // The rest of the page has moved, and nothing reaches the box.
@@ -490,6 +712,7 @@ fn seeded_gone_box_plays_its_exit_out_of_the_layout() {
     assert_eq!(bounds.unwrap().y(), 40.);
     assert!(!stage.hits(50., 60.) && !card.grab_focus());
     assert!(gtk4::prelude::GtkWindowExt::focus(&stage.state.window).is_none());
+    assert!(hidden_from_assistive_technology(&card));
     // Its container has shrunk and does not cut it off.
     assert_eq!((parent.width(), parent.height()), (200, 0));
     assert_eq!(parent.overflow(), gtk4::Overflow::Visible);
@@ -769,6 +992,100 @@ fn seeded_arrow_keys_pass_over_a_tab_on_its_way_out() {
     assert!(first.is_focus());
 }
 
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn an_exit_is_cut_off_by_its_scroller_while_the_next_row_moves_up() {
+    let source = r##"keyframes leave:
+  from opacity=1 translate="0 0"
+  to opacity=0 translate="-200px 0"
+
+component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column width=400 height=300:
+      button "Toggle" testId="go" press=toggle height=40
+      scroll width=200 height=150 margin-left=100:
+        if shown:
+          view testId="card" width=200 height=100 background-color="#ff0000" -exact-exit-animation="leave 1000ms linear both"
+        button "Row" press=toggle width=200 height=40 appearance="none"
+"##;
+    let mut stage = Stage::open(source, "card", 1, true);
+    // Left of the scroller, its left half, and its right half.
+    let places = [(50, 110), (150, 110), (250, 110)];
+    let (none, red) = ([0; 4], [0, 0, 255, 255]);
+    assert_eq!(stage.pixels(places), [none, red, red]);
+    stage.next();
+    stage.at(10.);
+    assert_eq!(stage.pixels(places), [none, red, red]);
+    // The row has the box's place at once, and takes the press through the box.
+    let row = stage.state.fixed.pick(250., 50., PickFlags::DEFAULT);
+    let row = row.and_then(|w| w.ancestor(Button::static_type()));
+    let bounds = row.unwrap().compute_bounds(&stage.state.fixed).unwrap();
+    assert_eq!((bounds.x(), bounds.y()), (100., 40.));
+    stage.at(10.5);
+    let [outside, half, right] = stage.pixels(places);
+    assert_eq!((outside, right), (none, none));
+    assert!(
+        (126..=129).contains(&half[2]) && half[2] == half[3],
+        "{half:?}"
+    );
+    assert_eq!(stage.player.step(11.), None);
+    stage.wait();
+    assert_eq!(stage.pixels(places), [none; 3]);
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn an_element_removed_ten_times_leaves_no_widget_behind() {
+    fn count(w: &Widget) -> usize {
+        let children = std::iter::successors(w.first_child(), Widget::next_sibling);
+        1 + children.map(|w| count(&w)).sum::<usize>()
+    }
+    let source = EXIT.replace("step == 0", "step % 2 == 0");
+    let source = source.replace("step < 2", "step < 99");
+    // Each exit is over before the element returns, or ten play at once.
+    for pause in [2., 0.01] {
+        let mut stage = Stage::open(&source, "card", 20, true);
+        let page = stage.state.fixed.clone().upcast::<Widget>();
+        let before = count(&page);
+        let mut now = 10.;
+        for _ in 0..10 {
+            for _ in 0..2 {
+                stage.next();
+                stage.player.step(now);
+                now += pause;
+            }
+        }
+        assert_eq!(count(&page) > before, pause < 1.);
+        assert_eq!(stage.player.step(now + 1.), None);
+        assert_eq!(count(&page), before);
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn an_exit_does_not_outlive_a_plain_box_around_it() {
+    // A plain box has no widget of its own. Both leave together.
+    let row = "          if step == 0:\n";
+    for around in ["column", "column role=\"listitem\""] {
+        let inside = format!("{row}           {around}:\n            text \"Beside\"\n");
+        let mut stage = Stage::open(&EXIT.replace(row, &inside), "card", 1, true);
+        stage.next();
+        assert!(stage.widget().root().is_none(), "{around}");
+    }
+    // The plain box leaves while the exit in it plays.
+    let source = EXIT.replace(" transition=\"opacity 1s\"", "");
+    let mut stage = Stage::open(&source, "card", 2, true);
+    stage.next();
+    stage.at(10.);
+    assert!(stage.widget().root().is_some());
+    stage.next();
+    assert!(stage.widget().root().is_none());
+    assert_eq!(stage.player.step(10.1), None);
+}
+
 fn until(stage: &Stage, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
@@ -846,6 +1163,96 @@ fn seeded_box_scaled_to_nothing_takes_no_press() {
     assert!(!stage.hits(150., 40.) && !stage.hits(5., 5.));
 }
 
+const INK: &str = r##"keyframes glow:
+  from color="#0000ff"
+  to color="#ff0000"
+
+component App:
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    column width=400 height=300:
+      button "Go" testId="go" press=toggle
+      text testId="label" font-size=60 color=(open ? "#ffffff" : "#000000") transition="color 1s linear":
+        text "MMM"
+"##;
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_text_color_passes_through_the_colors_between() {
+    let settings = gtk4::Settings::default().unwrap();
+    let mut stage = Stage::open(INK, "label", 1, true);
+    assert_eq!(stage.ink(), 0x000000ff);
+    stage.next();
+    for (now, ink) in [
+        (10., 0x000000ff),
+        (10.25, 0x404040ff),
+        (10.5, 0x808080ff),
+        (11., 0xffffffff),
+    ] {
+        stage.at(now);
+        assert_eq!(stage.ink(), ink, "{now}");
+    }
+    assert_eq!(stage.player.step(11.), None);
+    drop(stage);
+
+    // A text without a color starts from the one that it takes from the box around it.
+    let bare = INK
+        .replace("  from color=\"#0000ff\"\n", "")
+        .replace("color=(open ? \"#ffffff\" : \"#000000\") ", "")
+        .replace("transition=\"color 1s", "animation=\"glow 1s");
+    let stage = Stage::open(&bare, "label", 0, true);
+    let rest = stage.ink().to_be_bytes();
+    stage.at(5.);
+    assert_eq!(stage.ink().to_be_bytes(), rest);
+    stage.at(5.5);
+    let [red, green, ..] = stage.ink().to_be_bytes();
+    assert!(
+        red > rest[0] && red < 0xff && green < rest[1],
+        "{red:x} {green:x}"
+    );
+    drop(stage);
+
+    let glow = INK.replace(
+        "transition=\"color 1s linear\"",
+        "animation=\"glow 1s linear both\"",
+    );
+    let stage = Stage::open(&glow, "label", 0, true);
+    for (now, ink) in [(5., 0x0000ffff), (5.5, 0x800080ff), (6., 0xff0000ff)] {
+        stage.at(now);
+        assert_eq!(stage.ink(), ink, "{now}");
+    }
+    drop(stage);
+
+    settings.set_gtk_enable_animations(false);
+    let mut stage = Stage::open(INK, "label", 1, true);
+    stage.next();
+    stage.wait();
+    assert_eq!(stage.ink(), 0xffffffff);
+    settings.set_gtk_enable_animations(true);
+}
+
+#[test]
+fn seeded_run_with_its_own_color_keeps_it_while_the_text_changes() {
+    // The text itself goes from black to white, so it passes the color of each run.
+    let source = INK.replace(
+        "text \"MMM\"",
+        "text \"M\"\n        text color=\"#000000\":\n          text \"M\"\n        text \"M\" color=\"#ffffff\"\n        text \"M\" color=\"inherit\"",
+    );
+    let host = boot(&source);
+    let label = target(&host, "label");
+    let go = Action::Press(target(&host, "go"));
+    let actions = [Action::Presented(1), go, Action::End];
+    let frames = replies_with::<true>(host, actions, Options::default());
+    assert_eq!(frames.len(), 2);
+    for frame in frames {
+        let c = frame.controls.iter().find(|c| c.target == label);
+        let inks: Vec<_> = c.unwrap().runs.iter().map(|run| run.ink).collect();
+        assert_eq!(inks, [None, Some(0x000000ff), Some(0xffffffff), None]);
+    }
+}
+
 #[test]
 fn seeded_reduced_motion_reaches_a_style_rule_and_the_viewport() {
     let source = r#"style Fade:
@@ -886,6 +1293,52 @@ component App:
     assert_eq!(
         frames.iter().map(shown).collect::<Vec<_>>(),
         [(0.25, 10), (0.75, 20), (0.25, 10)]
+    );
+}
+
+#[test]
+fn seeded_a_device_that_leaves_takes_its_pointer_along() {
+    use exact_plan::pointers::{FINGER, MOUSE};
+    let source = r#"type Pointers = { pointer: string, hover: string, anyPointer: string[], anyHover: string }
+
+component App:
+  resource at = exactViewport() as shape Pointers
+  view:
+    text `${at.pointer} ${at.hover} ${at.anyPointer.join(",")} ${at.anyHover}` testId="at"
+"#;
+    let host = boot(source);
+    let target = target(&host, "at");
+    let system = |pointers| {
+        Action::Appearance(appearance::System {
+            pointers,
+            ..Default::default()
+        })
+    };
+    let actions = [
+        Action::Presented(1),
+        system(FINGER),
+        Action::Presented(2),
+        system(FINGER | MOUSE),
+        Action::Presented(3),
+        system(FINGER),
+        Action::Presented(4),
+        system(MOUSE),
+        Action::End,
+    ];
+    let frames = replies_with::<true>(host, actions, Options::default());
+    let shown = |f: &Frame| {
+        let c = f.controls.iter().find(|c| c.target == target).unwrap();
+        c.name.clone()
+    };
+    assert_eq!(
+        frames.iter().map(shown).collect::<Vec<_>>(),
+        [
+            "fine hover fine hover",
+            "coarse none coarse none",
+            "fine hover coarse,fine hover",
+            "coarse none coarse none",
+            "fine hover fine hover"
+        ]
     );
 }
 

@@ -1,0 +1,3 @@
+module:
+  requires fs.read
+  async readBook() -> string

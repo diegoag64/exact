@@ -338,7 +338,7 @@ fn member(schema: &mut ModuleSchema, line: &str) -> Result<Option<String>, Strin
             tag
         }
         "requires" => {
-            if text == apple::PUSH {
+            if text == calls::PUSH && schema.package_id != calls::PACKAGE_ID {
                 return Err(apple::NO_PUSH.into());
             }
             if install::group_id(text).is_none()

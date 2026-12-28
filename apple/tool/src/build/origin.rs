@@ -103,12 +103,13 @@ pub(super) fn compile_for_build(
     contract::check_plan_target(plan, "ios", Some(map), source).map_err(compiler_error)?;
     match compiled {
         PortCompiled::Ordinary(plan, map) => {
+            reject_if!(qualify => "origin qualification requires a collection envelope".into());
             let mut plan = fixed_answers(map.compiled_app_root(), plan)
                 .map_err(|why| Failure::finding(why, &["exact", "check", "ios"]))?;
             crate::admit::select_scroll_views(&mut plan, &map);
             Ok(((plan, map), None))
         }
-        PortCompiled::Collection(compiled) => select_collection(source, target, compiled, qualify)
+        PortCompiled::Collection(compiled) => select_collection(source, target, compiled)
             .map(|(mapped, origin)| (mapped, Some(origin))),
     }
 }
@@ -135,6 +136,7 @@ pub fn fixed_answers(app: &Path, plan: Plan) -> std::result::Result<Plan, String
 pub(super) fn admit_mapped(
     (plan, map): &(Plan, SourceMap),
     origin: Option<&Origin>,
+    intents: bool,
     fallback: impl FnOnce(String) -> Failure,
 ) -> Result<()> {
     use exact_core_link::IosArchive::*;
@@ -146,7 +148,7 @@ pub(super) fn admit_mapped(
     };
     let images = exact_core_link::plan_uses_images(plan)
         || archive != Account && crate::selection::native(plan, "Image");
-    exact_core_link::admit_ios_with_sites(plan, images, archive, &mut gaps)
+    exact_core_link::admit_ios_product(plan, images, archive, intents, &mut gaps)
         .map(drop)
         .map_err(|reason| {
             crate::admit::paint_failure(plan, map, &gaps).unwrap_or_else(|| fallback(reason))
@@ -159,9 +161,8 @@ pub fn admit_ios_collection(
     compiled: CompiledCollection,
 ) -> Result<(Plan, SourceMap)> {
     let app = compiled.directory.clone();
-    let (mapped, origin) =
-        select_collection(source, Target::Standalone(&app, false), compiled, false)?;
-    admit_mapped(&mapped, Some(&origin), |why| {
+    let (mapped, origin) = select_collection(source, Target::Standalone(&app, false), compiled)?;
+    admit_mapped(&mapped, Some(&origin), false, |why| {
         refusal(source, origin.range.clone(), why)
     })?;
     Ok(mapped)
@@ -171,7 +172,6 @@ pub(super) fn select_collection(
     source: &Path,
     target: Target<'_>,
     compiled: CompiledCollection,
-    qualify: bool,
 ) -> Result<((Plan, SourceMap), Origin)> {
     let at_collection = |why| refusal(source, collection_declaration_range(&compiled.map), why);
     reject_if!(compiled.map.admitted_manifest().is_some_and(|(m, _)| m.frame_health_core()) =>
@@ -196,22 +196,71 @@ pub(super) fn select_collection(
         origin.account_sources = !exact_core_plan::app_sources(&plan.0).is_empty()
             && plan.1.compiled_app_root().join("app.ts").is_file();
     } else {
-        reject_if!(!qualify => origin.account_required(source));
-        reject_if!(crate::selection::paste(&plan.0) =>
-            refusal(source, origin.range, "The iOS origin qualification archive does not support `paste` handlers.".into()));
-        reject_if!(exact_core_plan::uses_scroll_metrics(&plan.0) =>
-            refusal(source, origin.range, "The iOS origin qualification archive does not support `scrollMetrics`.".into()));
-        reject_if!(exact_apple_stamp::classify::unlinked_geometry(&plan.0).is_some() =>
-            refusal(source, origin.range, "The iOS origin qualification archive does not support `resize`, `intersect` or `truncationchange`.".into()));
-        reject_if!(unsupported_dialogs(&plan.0, false) =>
-            refusal(source, origin.range,
-                "The iOS origin qualification archive does not support alerts, dialogs or Back guards. \
-                 Remove them from the qualification app.".into()));
+        let auth = plan
+            .1
+            .admitted_manifest()
+            .map(|(manifest, _)| manifest.auth_on("ios"))
+            .transpose()
+            .map_err(|why| refusal(source, origin.range.clone(), why))?
+            .flatten();
+        reject_if!(auth.is_some() || plan.0.account_call().is_some() => origin.account_required(source));
+        if let Some(feature) = unsupported_local(&plan.0, &origin.archive) {
+            return Err(refusal(source, origin.range, format!(
+                "A local iOS collection does not support {feature}. Remove the unsupported feature or build without the collection."
+            )));
+        }
     }
     if !origin.account_sources {
         super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
     }
     Ok((plan, origin))
+}
+
+fn unsupported_local(plan: &Plan, archive: &OriginArchive) -> Option<&'static str> {
+    if unsupported_dialogs(plan, false) {
+        return Some("alerts, dialogs or Back guards");
+    }
+    if exact_core_plan::any_command(plan, |name, _| matches!(name, "focus" | "blur")) {
+        return Some("`focus` or `blur` commands");
+    }
+    if plan.bindings.iter().any(|binding| {
+        use exact_core_plan::BindingKey;
+        binding.is_prop(exact_schema::PropId::Autofocus)
+            && exact_core_plan::literal_value(plan, &binding)
+                != Some(exact_plan::Value::Bool(false))
+    }) {
+        return Some("`autofocus`");
+    }
+    if exact_core_plan::needs_switch(plan) {
+        return Some("a checkbox with `switch` or `role=\"switch\"`");
+    }
+    if crate::selection::shortcuts(plan) {
+        return Some("`aria-keyshortcuts`");
+    }
+    if archive.geometry {
+        return Some("`resize`, `intersect` or `truncationchange`");
+    }
+    if exact_core_plan::uses_scroll_metrics(plan) {
+        return Some("`scrollMetrics`");
+    }
+    if super::publication::supports_multiple_scenes(plan) {
+        return Some("multiple windows");
+    }
+    if plan.router.is_some() {
+        return Some("`routes`");
+    }
+    if archive.page {
+        return Some("`exactPage()`");
+    }
+    if super::images::uses_images(plan) || crate::selection::native(plan, "Svg") {
+        return Some("images or vector drawings");
+    }
+    if !plan.fetches.is_empty() || !plan.mutations.is_empty() {
+        return Some("HTTP requests");
+    }
+    super::account_origin::unsupported(plan, true)
+        .into_iter()
+        .next()
 }
 
 pub(super) fn unsupported_dialogs(plan: &Plan, ios_account: bool) -> bool {
@@ -225,7 +274,7 @@ impl Origin {
         reject_if!(!scrolling => "An origin collection requires scroll reports.");
         // AccountOriginStartup passes measureText. OriginStartup needs measureStyledText.
         reject_if!(self.account.is_none() && !styled =>
-            "Origin qualification requires styled text.");
+            "The local collection host requires a styled text measurer.");
         Ok(())
     }
 
@@ -257,9 +306,7 @@ impl Origin {
                 format!("Apple builds do not yet carry the served collection `{name}`.")
             }
             (ORIGIN, Target::Resident) => {
-                let account = compiled.plan.account_partition().is_some();
                 let build = " Run `exact build ios --sdk simulator` and install its bundle with `xcrun simctl install booted <bundle>`.";
-                let build = if account { build } else { "" };
                 format!("Apple's resident host does not yet carry the collection `{name}`.{build}")
             }
             (ORIGIN, Target::Core) => {
@@ -301,7 +348,9 @@ impl Origin {
     pub(super) fn account_required(self, source: &Path) -> Failure {
         let repair = "Keep the same id, fields and order. Add `partition account keep-sealed` after `order`. \
             Declare an `exactAccount()` resource in the root component and configure `oauth2-pkce` in the `auth` block of `app.json`.";
-        let message = format!("iOS requires an account partition for origin collections. {repair}");
+        let message = format!(
+            "Sign-in on iOS requires an account partition for origin collections. {repair}"
+        );
         Failure::Findings(vec![
             diagnostic(source, self.range, message).expected(repair)
         ])

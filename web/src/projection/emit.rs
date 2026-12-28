@@ -158,8 +158,13 @@ fn emit_window(
     if let Some(section) = window.section_gap {
         gap.push_str(&format!(";--exact-section-gap:{}px", section.top));
     }
+    let size = if window.across {
+        "display:flex;gap:inherit;align-self:stretch;align-items:inherit;width"
+    } else {
+        "height"
+    };
     page.html.push_str(&format!(
-        "<div data-k=\"window-rail\" style=\"position:relative;overflow-anchor:none;flex:none;height:{}px{gap}\">",
+        "<div data-k=\"window-rail\" style=\"position:relative;overflow-anchor:none;flex:none;{size}:{}px{gap}\">",
         total as f64 * window.pitch
     ));
     let mut occurrences = BTreeMap::new();
@@ -199,6 +204,9 @@ fn emit_window(
                 " style=\"position:absolute;inset-inline:0;top:{}px\"",
                 index as f64 * window.pitch,
             ));
+        } else if window.across {
+            page.html
+                .push_str(" style=\"display:flex;flex:none;align-items:inherit\"");
         } else if crate::list_window::contains_margin(child) {
             page.html.push_str(" style=\"display:flow-root\"");
         }

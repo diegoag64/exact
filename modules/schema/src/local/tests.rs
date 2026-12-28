@@ -742,7 +742,15 @@ fn meter_schema(source: &str) -> ModuleSchema {
 }
 
 #[test]
-fn installed_web_players_follow_the_active_take_or_utterance() {
+fn installed_web_providers_follow_their_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, source) in install::files("gamepad").unwrap() {
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let gamepad = dir.path().join("web/shortcuts.test.mjs");
+    fs::copy("src/local/install/gamepad/shortcuts.mjs", &gamepad).unwrap();
     let output = std::process::Command::new("bun")
         .args([
             "test",
@@ -750,7 +758,9 @@ fn installed_web_players_follow_the_active_take_or_utterance() {
             "./src/local/install/audio/transport.test.mjs",
             "./src/local/install/midi/input.test.mjs",
             "./src/local/install/microphone/tap.test.mjs",
+            "./src/local/install/camera/preview.test.mjs",
         ])
+        .arg(gamepad)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -844,4 +854,61 @@ fn parameterless_streams_keep_their_wire_format() {
             schema.streams[0]
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn sdk_binary_aliases_and_bytes_enter_the_provider_receipt() {
+    use std::os::unix::fs::symlink;
+    let app = App::new();
+    for target in [Target::Ios, Target::Macos] {
+        let provider = format!("modules/scanner/{}", target.as_str());
+        app.file(&format!("{provider}/Camera.swift"), "// adapter");
+        let base = format!("{provider}/SDK/Kit/Camera.xcframework/macos-arm64/Camera.framework");
+        let image = format!("{base}/Versions/A/Camera");
+        app.file(&image, "first");
+        let dir = app.0.join(base);
+        symlink("A", dir.join("Versions/Current")).unwrap();
+        symlink("Versions/Current/Camera", dir.join("Camera")).unwrap();
+        let record = || release_for(&app.0, target, "shop", &["local/scanner"]);
+        let first = record().unwrap();
+        app.file(&image, "second");
+        assert!(first.check(&record().unwrap()).is_err());
+        fs::remove_file(dir.join("Camera")).unwrap();
+        symlink("../../outside", dir.join("Camera")).unwrap();
+        assert!(record().is_err());
+    }
+}
+
+#[test]
+fn shared_swift_package_tracks_migrations_and_pins_on_both_hosts() {
+    let app = App::new();
+    let record = |target| release_for(&app.0, target, "shop", &["local/scanner"]).unwrap();
+    app.file("modules/scanner/apple/Words.swift", "import Lexicon");
+    app.file(
+        "modules/scanner/apple/SDK/Lexicon/Package.swift",
+        "// package",
+    );
+    let migration = "modules/scanner/apple/SDK/Lexicon/Sources/Migration.swift";
+    app.file(migration, "let version = 1");
+    let pin = |rev| {
+        app.file(
+            "modules/Package.resolved",
+            &format!(r#"{{"pins":[{{"identity":"vendor","state":{{"revision":"{rev}"}}}}]}}"#),
+        )
+    };
+    pin("abc");
+    let ios = record(Target::Ios);
+    let mac = record(Target::Macos);
+    app.file(migration, "let version = 2");
+    assert!(ios.check(&record(Target::Ios)).is_err());
+    assert!(mac.check(&record(Target::Macos)).is_err());
+    app.file(migration, "let version = 1");
+    pin("xyz");
+    assert!(ios.check(&record(Target::Ios)).is_err());
+    assert!(mac.check(&record(Target::Macos)).is_err());
+    pin("abc");
+    app.file("modules/scanner/ios/Scanner.swift", "struct Phone {}");
+    assert!(ios.check(&record(Target::Ios)).is_err());
+    mac.check(&record(Target::Macos)).unwrap();
 }

@@ -72,6 +72,12 @@ fn a_stream_reaches_the_engine_in_order_and_each_seed_is_refused() {
             "        taken.release()",
         ),
         (
+            "chatty",
+            "a stopped stream closes its socket and says nothing more",
+            "        if (!host.holds(this)) return@execute\n",
+            "",
+        ),
+        (
             "greedy",
             "the engine takes one message at a time",
             "            taken.acquire()\n            if",
@@ -258,9 +264,10 @@ fn an_activity_without_a_shared_app_makes_and_ends_its_own() {
     let host = repo_root().join("android/hybrid").join(HOST);
     let activity = fs::read_to_string(host.join("ExactActivity.kt")).unwrap();
     for step in [
-        "const val OWNS_APP = EXACT_OPEN_URL || EVENT_STREAMS",
-        "if (EVENT_STREAMS && appHost == null) Native.appCreate(plan) else null",
-        "urlApp(plan, appHost?.sharedAppHandle(plan) ?: ownApp)",
+        "const val OWNS_APP = EXACT_OPEN_URL || EVENT_STREAMS || COLLECTION",
+        "EXACT_OPEN_URL -> urlApp(plan, appHost?.sharedAppHandle(plan))",
+        "appHost != null -> appHost.sharedAppHandle(plan)",
+        "OWNS_APP -> Native.appCreate(plan)",
         "if (OWNS_APP && appHost == null) {\n            check(!ROOT_SETTINGS)",
         "if (OWNS_APP && application !is ExactAppHost) {",
     ] {

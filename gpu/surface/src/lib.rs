@@ -25,7 +25,7 @@ pub use exact_gpu_device::{
 pub use glyphs::Boxes;
 pub use glyphs::{Bitmap, Font, Glyphs, Metrics, Pixels};
 pub use gpu::{Gpu, Pass, VertexBuffer};
-pub use input::{Input, Key, Modifiers, Phase, Pinch, Pointer, Wheel};
+pub use input::{Edit, Input, Key, Modifiers, Phase, Pinch, Pointer, Wheel};
 pub use link::{Full, Link, MAX_MESSAGE_BYTES, MAX_MESSAGES};
 pub use pipeline::{Blend, Bundle, Pipeline, Shader};
 pub use rows::Rows;

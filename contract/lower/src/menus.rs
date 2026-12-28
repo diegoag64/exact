@@ -218,6 +218,7 @@ pub(crate) fn shortcut(
     value: &mut Expr,
     command: Option<&'static str>,
     host: Option<&str>,
+    attrs: &[Attr],
 ) -> Result<(), LowerError> {
     if let Expr::Str(text, span) = value {
         for chord in text.split_whitespace() {
@@ -226,6 +227,18 @@ pub(crate) fn shortcut(
                 return err(
                     "lower-attr-value",
                     format!("`aria-keyshortcuts` {why}"),
+                    *span,
+                );
+            }
+            if matches!(host, Some("web" | "linux"))
+                && exact_stdlib::shortcut::GAMEPAD.contains(&chord)
+                && attrs
+                    .iter()
+                    .any(|a| matches!(a.name.as_str(), "keydown" | "keyup" | "keycapture"))
+            {
+                return err(
+                    "lower-attr-value",
+                    format!("Only iOS and macOS send `keydown` and `keyup` for `{chord}`. Use `press` alone here or put the hold in a file for the platform (`use … by platform`)"),
                     *span,
                 );
             }
@@ -722,8 +735,8 @@ fn alert_shaped(rows: &[Row]) -> bool {
     let of = |keep: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| keep(r)).collect::<Vec<_>>();
     // A prompt field or a labelled checkbox can supply the question.
     let texts = of(&|r| r.tag == "text" || text_field(r) || r.checkbox());
-    let actions = of(&|r| r.tag == "button" && has(&r.attrs, "press"));
-    let cancels = of(&|r| r.tag == "button" && !has(&r.attrs, "press"));
+    let actions = of(&|r| r.tag == "button" && !r.cancel());
+    let cancels = of(&|r| r.tag == "button" && r.cancel());
     !actions.iter().chain(&cancels).any(|r| r.repeats)
         && exact_kernel_style::confirmation::is_alert(
             texts.len(),
@@ -743,15 +756,73 @@ fn text_field(row: &Row) -> bool {
     row.tag == "input" && literal(&row.attrs, "type").is_none_or(|t| TYPES.contains(&t))
 }
 
-fn literal<'a>(attrs: &'a [Attr], name: &str) -> Option<&'a str> {
+pub(super) fn literal<'a>(attrs: &'a [Attr], name: &str) -> Option<&'a str> {
     match &attrs.iter().rev().find(|a| a.name == name)?.value {
         Expr::Str(v, _) => Some(v),
         _ => None,
     }
 }
 
-/// The system button that a header button stands for (LLP 1172.023.000 R10).
+/// A system header button (LLP 1172.023.000 R10) or an alert's Cancel (LLP 1115 D6).
 pub(crate) const BUTTON_ROLE: &str = "-exact-button-role";
+
+/// A click sends only `press` before `close`. Escape and Back send `cancel`
+/// instead. Give the two paths the same action without observing every close.
+pub(crate) fn alert_cancel(
+    tag: &str,
+    attrs: &[Attr],
+    children: &[Node],
+) -> Result<Option<(Vec<Attr>, Vec<Node>)>, LowerError> {
+    if tag != "dialog" || literal(attrs, "role") != Some("alertdialog") {
+        return Ok(None);
+    }
+    let mut buttons = children.iter().enumerate().filter_map(|(i, node)| {
+        let Node::Element {
+            tag, attrs, span, ..
+        } = node
+        else {
+            return None;
+        };
+        (tag == "button" && literal(attrs, BUTTON_ROLE) == Some("cancel"))
+            .then_some((i, attrs, *span))
+    });
+    let Some((index, button, span)) = buttons.next() else {
+        return Ok(None);
+    };
+    let refuse = |why| err("lower-alertdialog", why, span);
+    if buttons.next().is_some() {
+        return refuse("An alert has only one Cancel button. Remove the second cancel role.");
+    }
+    if has(attrs, "cancel") {
+        return refuse("The Cancel button supplies the alert's `cancel=` action. Remove `cancel=` from the dialog or leave the button without a role and `press`.");
+    }
+    if has(button, "disabled") || has(button, "inert") || has(button, "destructive") {
+        return refuse("An alert's Cancel must always be available. Remove `disabled`, `inert` and `destructive` from this button.");
+    }
+    let Some(press) = button.iter().rev().find(|a| a.name == "press") else {
+        return refuse("A closing button without `press` is already Cancel. Leave off `-exact-button-role` or add a `press` action.");
+    };
+    if literal(attrs, "id").is_none()
+        || literal(button, "commandfor") != literal(attrs, "id")
+        || literal(button, "command") != Some("close")
+    {
+        return refuse("Give the alert a literal `id` and its Cancel button the same `commandfor` and `command=\"close\"`.");
+    }
+    let mut dialog = attrs.to_vec();
+    dialog.push(Attr {
+        name: "cancel".into(),
+        written: crate::IMPLIED,
+        ..press.clone()
+    });
+    let mut rows = children.to_vec();
+    if let Node::Element { attrs, .. } = &mut rows[index] {
+        for role in attrs.iter_mut().filter(|a| a.name == BUTTON_ROLE) {
+            role.name = "alertPart".into();
+            role.written = crate::IMPLIED;
+        }
+    }
+    Ok(Some((dialog, rows)))
+}
 
 /// How serious a native alert is (LLP 1258.001).
 const SEVERITY: &str = "-exact-severity";
@@ -776,6 +847,10 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
+    fn cancel(&self) -> bool {
+        !has(&self.attrs, "press") || literal(&self.attrs, "alertPart") == Some("cancel")
+    }
+
     fn checkbox(&self) -> bool {
         self.tag == "input" && literal(&self.attrs, "type") == Some("checkbox")
     }
@@ -810,7 +885,7 @@ pub(crate) fn check_button_role(
     {
         return err(
             "lower-attr-tag",
-            "`-exact-button-role` needs a button with `press` or `commandfor` directly in a route’s `header`. Move the action there or remove the attribute",
+            "`-exact-button-role` needs a button with `press` or `commandfor` directly in a route’s `header`. A closing button with `press` directly in a `dialog role=\"alertdialog\"` also takes `-exact-button-role=\"cancel\"`. Move the button or remove the attribute",
             a.span,
         );
     }
@@ -829,7 +904,7 @@ impl Lowerer<'_> {
     /// confirmation, which an Apple host presents as the platform's sheet.
     /// Its rows are text, an optional picture, prompt field and suppression checkbox,
     /// actions (a `button` with `press` that hides it) and at most one
-    /// cancel (a `button` without `press` that hides it), with at least one
+    /// cancel (a closing button without `press` or with the cancel role), with at least one
     /// action unless it is an alert with no field: text and its one
     /// button, the platform's one-button alert ("Couldn't save." and OK). What a
     /// literal shows breaks that is refused;
@@ -1092,7 +1167,7 @@ impl Lowerer<'_> {
         let refuse = |row: &Row, why: String| {
             err(
                 "lower-alertdialog",
-                format!("alertdialog `{id}` cannot be presented as a native confirmation: {why}. Its rows are text, one `image` (in a `dialog`), text fields (`input`), actions (a `button` with `press` and {how}) and at most one cancel (a `button` without `press`, with {how})"),
+                format!("alertdialog `{id}` cannot be presented as a native confirmation: {why}. Its rows are text, one `image` (in a `dialog`), text fields (`input`), actions (a `button` with `press` and {how}) and at most one cancel (a `button` with {how} and no `press`, or a dialog button with `press` and `-exact-button-role=\"cancel\"`)"),
                 row.span,
             )
         };
@@ -1107,7 +1182,7 @@ impl Lowerer<'_> {
                 "input" if text_field(row) || row.checkbox() => {}
                 // The hosts present buttons only; a `link` is refused as
                 // any other element row is.
-                "button" if has(&row.attrs, "press") => {
+                "button" if !row.cancel() => {
                     if hides(&row.attrs) == Some(false) {
                         return refuse(row, format!("this action's `press` does not also hide it ({how})"));
                     }
@@ -1123,7 +1198,7 @@ impl Lowerer<'_> {
                     _ => cancels.push(row),
                 },
                 // A modal laid out as a column of rows is a sheet.
-                other => return refuse(row, format!("a `{other}` row is not text, an action or the cancel; a modal you lay out yourself is a sheet, a route with `navigationPresentation=\"modal\"` (docs/recipes/navigation-stack.md)")),
+                other => return refuse(row, format!("a `{other}` row is not text, an action or the cancel; a modal you lay out yourself is a sheet, a route with `navigationPresentation=\"modal\"` (`contract vocab navigation-stack`)")),
             }
         }
         for (i, later) in cancels.iter().enumerate() {

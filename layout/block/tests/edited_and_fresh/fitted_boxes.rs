@@ -231,3 +231,86 @@ fn a_box_of_its_least_width_follows_a_row_of_max_content_width() {
         assert_fresh(page, &edits);
     }
 }
+
+/// 0 page > { 1 text, 2 row > { 3 field > 4 text, 5 field > 6 text, 7 button > 8 box > 9 image } }
+/// The row shrinks its fields, and the box is as wide as the image, or as an icon that holds it.
+#[test]
+fn a_resize_costs_no_more_after_an_edit_in_a_box_as_wide_as_its_content() {
+    let resize = |width| Edit::Style(0, block(width));
+    let work = |around: LengthValue, sides: LengthValue, held: Option<Display>, edits: &[Edit]| {
+        let words = |n| text(style(Display::Block), n);
+        let mut picture = sized(sides.clone(), sides);
+        picture.leaf_sizing = LeafSizing::Replaced {
+            ratio_from_host: true,
+        };
+        let mut icon = Node(picture, images::loaded(2, 2), vec![]);
+        if let Some(display) = held {
+            icon = node(style(display), vec![icon]);
+        }
+        let mut field = style(Display::Flex);
+        field.size = [px(300.), px(32.)];
+        let field = || node(field.clone(), vec![words(2)]);
+        let mut button = column(20.);
+        button.align_items = AlignItems::Center;
+        button.size = [LengthValue::Auto, px(32.)];
+        let button = node(
+            button,
+            vec![node(sized(around, LengthValue::Auto), vec![icon])],
+        );
+        let row = row(vec![field(), field(), button]);
+        assert_fresh(node(block(300.), vec![words(9), row]), edits)[0].clone()
+    };
+    let icons = [Display::Block, Display::Flex, Display::Grid].map(Some);
+    for held in [None].into_iter().chain(icons) {
+        let at = if held.is_some() { 10 } else { 9 };
+        // A grid without columns is laid out by the general solver after an edit in it.
+        let more = if held == Some(Display::Grid) { 22 } else { 6 };
+        let image = |width, height| Edit::Text(at, images::loaded(width, height));
+        for sides in [px(20.), LengthValue::Auto] {
+            let edits = [
+                resize(290.),
+                image(3, 3),
+                resize(280.),
+                resize(270.),
+                Edit::Text(1, 11),
+                image(1, 2),
+                resize(260.),
+                Edit::Together(vec![image(4, 1), resize(250.)]),
+                resize(240.),
+            ];
+            let [fitted, given] = [LengthValue::Auto, px(20.)].map(|width| {
+                let all = work(width, sides.clone(), held, &edits);
+                [all[3], all[4], all[7], all[9]]
+            });
+            assert!(
+                (0..4).all(|turn| fitted[turn] <= given[turn] + more),
+                "{held:?}: {fitted:?} boxes and questions, {given:?} in a box of a given width"
+            );
+        }
+    }
+}
+
+/// 0 page > 1 block > 2 row > 3 box > 4 text. The box is as wide as its text, and the text of one
+/// line is as high at any width.
+#[test]
+fn an_edit_of_a_text_widens_the_box_as_wide_as_it() {
+    let words = text(style(Display::Block), 3);
+    let row = row(vec![node(style(Display::Block), vec![words])]);
+    let root = node(block(300.), vec![node(style(Display::Block), vec![row])]);
+    let edits = [5, 4, 2, 6, 1].map(|n| Edit::Text(4, n));
+    assert_fresh(root, &edits);
+}
+
+/// 0 page > 1 row > 2 box > 3 icon > 4 image. The icon has a width, which the box takes, and what
+/// it holds can change without either.
+#[test]
+fn an_edit_in_an_icon_of_a_given_width_does_not_reach_the_box_around_it() {
+    let mut icon = style(Display::Flex);
+    icon.size = [px(40.), px(40.)];
+    let icon = node(icon, vec![text(style(Display::Block), 2)]);
+    let row = row(vec![node(style(Display::Block), vec![icon])]);
+    let root = node(block(300.), vec![row]);
+    let edits = [3, 5, 1, 4].map(|n| Edit::Text(4, n));
+    let work = assert_fresh(root, &edits)[0].clone();
+    assert!(work[1..].iter().all(|&edit| edit <= 53), "{work:?}");
+}

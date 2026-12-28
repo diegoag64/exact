@@ -6,7 +6,7 @@ use exact_plan::{Opcode, Plan, Stdlib, StrId};
 use exact_schema::{NodeType, PropId, StyleId};
 
 /// The styles that this host draws and the bitmap painter does not.
-const DRAWN: [StyleId; 24] = {
+const DRAWN: [StyleId; 25] = {
     use StyleId::*;
     [
         Translate,
@@ -28,6 +28,7 @@ const DRAWN: [StyleId; 24] = {
         LineClamp,
         TextOverflow,
         TextDecorationLine,
+        TextDecorationColor,
         TextWrapStyle,
         Appearance,
         // A frame has no pointer to show, and its text cannot be selected.
@@ -189,6 +190,8 @@ pub(super) fn admit(plan: &Plan) -> Result<(), String> {
             Stdlib::Frame => Some("frame"),
             Stdlib::Measure => Some("measure"),
             Stdlib::LangOf => Some("langOf"),
+            Stdlib::ElementFromPoint => Some("elementFromPoint"),
+            Stdlib::ElementsFromPoint => Some("elementsFromPoint"),
             _ => None,
         },
         _ => None,

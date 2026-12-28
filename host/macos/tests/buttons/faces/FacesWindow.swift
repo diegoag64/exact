@@ -66,12 +66,30 @@ extension ExactMacAppDelegate {
       expect(contrast >= 4.5, "\(state) has a label with contrast \(contrast)")
     }
     /// The face draws as the system button does, at the size that button wants.
+    var stepIndex = 0
     func check(
       _ name: String, title: NSAttributedString? = nil, bezel: NSColor? = nil,
       size: NSControl.ControlSize = .regular, pressed: Bool = false, fits: Bool = true
     ) {
       let view = face(name)
       let box = control(name)
+      let destructive = name == "delete" || (name == "app" && stepIndex == 0)
+      let shaped = name == "known" && stepIndex < 2
+      if #available(macOS 26.0, *) {
+        reference.borderShape =
+          shaped ? (stepIndex == 0 ? .capsule : .roundedRectangle) : .automatic
+      }
+      reference.hasDestructiveAction = destructive
+      if name == "app" || name == "delete" {
+        let probe = NSButton()
+        probe.cell = view.cell
+        view.cell.controlView = probe
+        let id = host.testIds.first { $0.value == name }!.key
+        macButtonRole(view, host.snapshot!, id)
+        expect(view.cell.controlView === probe, "unchanged role reattached cell")
+        expect(probe.hasDestructiveAction == destructive, "wrong destructive role")
+        expect(window.defaultButtonCell !== view.cell)
+      }
       reference.controlSize = size
       reference.font = .systemFont(ofSize: NSFont.systemFontSize(for: size))
       if title != nil { reference.font = view.cell.font }
@@ -80,7 +98,7 @@ extension ExactMacAppDelegate {
       reference.title = view.cell.title
       if let title { reference.attributedTitle = title }
       reference.bezelColor = box.isDisabled ? nil : bezel
-      reference.isEnabled = !box.isDisabled || bezel == nil
+      reference.isEnabled = !box.isDisabled
       reference.highlight(pressed)
       reference.frame = NSRect(origin: NSPoint(x: -400, y: 0), size: view.bounds.size)
       window.layoutIfNeeded()
@@ -103,6 +121,17 @@ extension ExactMacAppDelegate {
       let image = view.layer!.contents as! CGImage
       let drawn = image.dataProvider!.data! as Data
       box.setPressed(false)
+      if #available(macOS 26.0, *), shaped {
+        expect(view.bounds.size == CGSize(width: 96, height: 32))
+        let focus = macDrawBitmap(box.bounds.size, 2) { _ in box.drawFocusRingMask() }!
+        let mask = macDrawBitmap(box.bounds.size, 2) { _ in reference.drawFocusRingMask() }!
+        expect(focus.dataProvider!.data! as Data == mask.dataProvider!.data! as Data, "focus mask")
+        if stepIndex == 0 {
+          reference.borderShape = .automatic
+          expect(drawn != native(), "capsule kept the default outline")
+          reference.borderShape = .capsule
+        }
+      }
       expect(drawn == native(), "\(state) differs from the system's button")
       if let bezel, title == nil, !pressed, !box.isDisabled { checkInk(image, bezel, state) }
     }
@@ -202,6 +231,20 @@ extension ExactMacAppDelegate {
       }
     }
     let app: [UInt32] = [0x0b6b3a, 0x7fe0a8]
+    if #available(macOS 26.0, *) {
+      try! Data().write(to: URL(fileURLWithPath: "shape-supported"))
+      check("radius")
+      check("zero")
+    }
+    let reused = face("app")
+    let beforeReturn = control("plain").accessibilityLabel()
+    let enter = NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+      keyCode: 36)!
+    expect(!window.performKeyEquivalent(with: enter), "Return took a default action")
+    expect(control("plain").accessibilityLabel() == beforeReturn, "Return pressed Delete")
     let steps: [[UInt32]] = [[0xfde047, 0x7a1fa2], [0x7a1fa2, 0xfde047], app]
     for (step, around) in steps.enumerated() {
       reference.controlSize = step == 0 ? .small : .regular
@@ -240,7 +283,9 @@ extension ExactMacAppDelegate {
         for pressed in [false, true] {
           check("prominent", bezel: near, pressed: pressed)
           check("filled", bezel: near, pressed: pressed)
+          check("delete", pressed: pressed)
           check("app", bezel: own, pressed: pressed)
+          if #available(macOS 26.0, *) { check("known", pressed: pressed, fits: false) }
           check("inner", bezel: own, pressed: pressed)
         }
         check("bordered")
@@ -256,11 +301,26 @@ extension ExactMacAppDelegate {
         press("lock")
         check("prominent", bezel: near)
         check("app", bezel: own)
+        check("delete")
+        let muted = host.testIds.first { $0.value == "muted" }!.key
+        expect(
+          snapshotEffectRow(host.snapshot!, muted)?.disabled_styled == 1, "missing disabled look")
+        for name in ["opacity", "muted", "known", "delete"] {
+          expect(!face(name).cell.isEnabled, "enabled disabled cell " + name)
+          let alpha = name == "opacity" ? 0.8 : 1.0
+          expect(abs(control(name).alphaValue - alpha) < 0.001, "wrong alpha " + name)
+        }
+        if #available(macOS 26.0, *) { check("known", fits: false) }
         press("lock")
         check("prominent", bezel: near)
         capture("step\(step)-\(dark ? "dark" : "light")")
       }
+      press("lock")
+      stepIndex += 1
       press("recolour")
+      expect(face("app") === reused, "replaced the face on a role change")
+      check("known", fits: false)
+      press("lock")
     }
     window.appearance = NSAppearance(named: .aqua)
     host.refreshAllAppearances()

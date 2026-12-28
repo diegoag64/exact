@@ -17,9 +17,15 @@ internal val CanvasHitResult.keysId get() = 0
 internal fun CanvasHitResult.meetKeys(node: SceneNode) {}
 
 internal fun ExactCanvasView.focusKeys(id: Int) = false
-internal fun ExactCanvasView.commandKeys(id: Int, blur: Boolean) {}
+internal inline fun ExactCanvasView.commandKeys(id: Int, blur: Boolean) {
+    if (SURFACE_KEYBOARD && blur) blurSurface(id)
+}
 internal inline fun ExactCanvasView.keysNode(left: Boolean): Int? = null
 internal fun ExactCanvasView.syncKeys() {}
+internal fun ExactCanvasView.autofocusKeys(dialog: Int) {}
+internal inline fun ExactCanvasView.pairKeys(isActive: () -> Boolean, pair: (id: Int, gen: Int, focused: Boolean, send: (String) -> Unit) -> Unit) {}
+internal fun SceneState.noteKeys(node: SceneNode, previous: Int?) {}
+internal val SceneState.newKeys: MutableList<Int> get() = mutableListOf()
 internal fun SceneState.releaseKey(event: KeyEvent) {}
 internal fun KeyEditText.hearKeys(canvas: ExactCanvasView, id: Int) {}
 internal fun ExactActivity.dispatchKeyOnOwner(canvas: ExactCanvasView, rev: Long, node: Int, gen: Int, key: String) {}

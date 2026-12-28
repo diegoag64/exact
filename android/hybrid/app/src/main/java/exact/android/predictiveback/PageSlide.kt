@@ -12,7 +12,7 @@ private const val FADE_OUT = 0.35f
  * fades out before the new one fades in, as in Material's forward and backward transition:
  * https://m3.material.io/styles/motion/transitions/transition-patterns
  */
-internal class PageSlide {
+internal class PageSlide : PageKeyframes() {
     /** How far the new page has to go to its place, in dp. It is 0 while no page slides. */
     private var way = 0f
     private var closing = false
@@ -36,7 +36,7 @@ internal class PageSlide {
     var leavesTo = 0
         private set
     val running get() = way != 0f
-    val duration get() = if (over) (PAGE_SLIDE_MS * FADE_OUT).toLong() else PAGE_SLIDE_MS
+    val duration get() = (if (PAGE_KEYFRAMES) playLength else null) ?: if (over) (PAGE_SLIDE_MS * FADE_OUT).toLong() else PAGE_SLIDE_MS
 
     /** The top page, if the change that removes these nodes lets it slide away. */
     fun leave(scene: SceneState, removed: IntArray, density: Float): SceneNode? {
@@ -46,7 +46,9 @@ internal class PageSlide {
         val beneath = scene.beneath(top) ?: return null
         if (!scene.samePlace(top.nodeId, beneath.nodeId, density)) return null
         val node = scene.nodes[top.nodeId]?.takeIf { !it.isCovered && it.canSlide(density) } ?: return null
+        if (PAGE_KEYFRAMES && top.leavesAtOnce) return null
         leavesOver = !scene.isDrawn(node) || scene.nodes[beneath.nodeId]?.let(scene::isDrawn) == false
+        if (PAGE_KEYFRAMES && keepLeaving(top, node)) leavesOver = true
         leaving = longArrayOf(top.visit, beneath.visit)
         leavesTo = beneath.nodeId
         return node
@@ -63,6 +65,7 @@ internal class PageSlide {
         // The picture has a surface only if it was taken to go over this page.
         if (!leavesOver && !scene.isDrawn(node)) return null
         begin(node, closing = true, over = leavesOver)
+        if (PAGE_KEYFRAMES) playLeave()
         return alone(node)
     }
 
@@ -75,9 +78,11 @@ internal class PageSlide {
         // A replacement and a switch of tabs have another page beneath them.
         if (beneath.visit !in before || !old.isCovered || !ExactPredictiveBack.isPaintedBefore(scene, old.id, node.id)) return null
         if (!node.canSlide(density) || !old.canSlide(density)) return null
+        if (PAGE_KEYFRAMES && scene.entersAtOnce(node)) return null
         val over = !scene.isDrawn(node) || !scene.isDrawn(old)
         if (over && !scene.samePlace(node.id, old.id, density)) return null
         begin(node, closing = false, over)
+        if (PAGE_KEYFRAMES) playEnter(scene, node, over)
         covered = old.id
         return if (over) alone(node) else page.over(intArrayOf(old.id))
     }
@@ -94,6 +99,7 @@ internal class PageSlide {
 
     /** The pages after this part of the `duration`. */
     fun frame(part: Float, density: Float): StackFrame {
+        if (PAGE_KEYFRAMES) pageFrame(part, over, density)?.let { return it }
         val elapsed = if (over) part * FADE_OUT else part
         val moved = ExactPredictiveBack.easeProgress(elapsed)
         val old = -way * density * moved
@@ -120,6 +126,7 @@ internal class PageSlide {
     }
 
     fun end() {
+        if (PAGE_KEYFRAMES) releasePage()
         way = 0f
         over = false
         covered = 0
@@ -129,7 +136,7 @@ internal class PageSlide {
 /** The page right under `page` in the same outlet, unless one of them is a sheet, a modal or a column. */
 private fun SceneState.beneath(page: SceneEntry): SceneEntry? =
     entries.filter { it.selected && it.outlet == page.outlet && it.order < page.order }.maxByOrNull { it.order }
-        ?.takeIf { it.isPlain && page.isPlain }
+        ?.takeIf { if (PAGE_KEYFRAMES) it.isPlain && page.isPlain || playsBoth(page, it) else it.isPlain && page.isPlain }
 
 private val SceneEntry.isPlain
     get() = !isPlaceholder && presentation == 0 && modalGroup == 0 && colW == 0f

@@ -33,7 +33,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             (None, false)
         };
-        self.push_window_intent(Asked::Open(url.to_owned(), target_id, reuse));
+        use exact_engine_api::WindowPlacement;
+        let placement = match link_target {
+            "_exact_tab" => WindowPlacement::Tab,
+            "_exact_separate" => WindowPlacement::Separate,
+            _ => WindowPlacement::Automatic,
+        };
+        self.push_window_intent(Asked::Open(url.to_owned(), target_id, reuse, placement));
         Some(Verdict::Accepted)
     }
 
@@ -58,7 +64,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(exact_core_no_std)]
         let issued_epoch = 0u64;
         let intent = match asked {
-            Asked::Open(url, target_id, reuse) => WindowIntent::Open {
+            Asked::Open(url, target_id, reuse, placement) => WindowIntent::Open {
+                placement,
                 url,
                 target_id,
                 reuse,

@@ -149,7 +149,9 @@ import UIKit
           area.setMarkedText("@", selectedRange: NSRange(location: 1, length: 0))
           self.check(self.controls("field").isEmpty, "a pill to press while a text is composed")
           area.unmarkText()
-          self.finish()
+          area.resignFirstResponder()
+          self.tap("begin")
+          self.wait({ self.boxes().count == 2 }) { self.tasks(area) }
         }
       }
     }
@@ -169,5 +171,187 @@ import UIKit
       .appendingPathComponent("press-atoms.json")
     try! JSONSerialization.data(withJSONObject: ["failures": failures]).write(
       to: path, options: .atomic)
+  }
+}
+
+extension AtomPressChecks {
+  private func boxes() -> [UIButton] {
+    view("field").layoutIfNeeded()
+    return (host?.accessibleContent(nil) ?? []).compactMap { $0 as? UIButton }
+      .filter { $0.superview === view("field") }.sorted { $0.frame.minY < $1.frame.minY }
+  }
+
+  private func tasks(_ area: UITextView) {
+    guard let first = boxes().first, boxes().count == 2, let window = area.window else {
+      check(false, "missing task checkboxes")
+      return finish()
+    }
+    let original =
+      "- [ ] Send the notes to everyone who came to the meeting\n- [X] Book **the** [rooms](who:1)\ncontinuation"
+    let checked = original.replacingOccurrences(of: "[ ]", with: "[x]")
+    let range = (original as NSString).range(of: "Book")
+    area.selectedRange = range
+    check(first.frame.height >= 24 && first.currentImage != nil, "missing or small box")
+    check(
+      first.accessibilityLabel == "Send the notes to everyone who came to the meeting"
+        && !first.isSelected && boxes()[1].isSelected,
+      "task label or state")
+    check(first.frame.maxY <= boxes()[1].frame.minY, "overlap \(first.frame), \(boxes()[1].frame)")
+    check(
+      boxes()[1].accessibilityLabel == "Book the rooms",
+      "task label includes markup or continuation")
+    // Reapply the atom faces and let TextKit cache the new colour before the next layout.
+    (area as? AtomTextArea)?.applyAtoms()
+    area.textColor = .red
+    let layout = area.textLayoutManager!
+    _ = layout.textLayoutFragment(for: layout.documentRange.location)
+    area.setNeedsLayout()
+    area.layoutIfNeeded()
+    let line =
+      layout.textLayoutFragment(for: layout.documentRange.location)?.textElement as? NSTextParagraph
+    let color =
+      line?.attributedString.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+    check(color == .clear, "task source visible \(String(describing: line?.attributedString))")
+    if #available(iOS 17, *) {
+      check(first.accessibilityTraits.contains(.toggleButton), "missing toggle trait")
+    }
+    // Selecting the second task can scroll the first line out of this short field.
+    area.setContentOffset(.zero, animated: false)
+    area.layoutIfNeeded()
+    let word = area.caretRect(for: area.position(from: area.beginningOfDocument, offset: 6)!)
+    func hit(_ x: CGFloat) -> UIView? {
+      window.hitTest(area.convert(CGPoint(x: x, y: word.midY), to: window), with: nil)
+    }
+    let end = (original as NSString).range(of: "meeting").location
+    let last = area.caretRect(for: area.position(from: area.beginningOfDocument, offset: end)!)
+    check(last.minY > word.minY && first.frame.maxY <= last.midY, "box covers a wrapped line")
+    check(
+      hit(word.minX - 2) === first, "gutter at \(word) misses \(first.frame), field \(area.bounds)")
+    let target = hit(word.minX + 4)
+    check(
+      target === area || target?.isDescendant(of: area) == true && target !== first,
+      "box covers words")
+    func ticked() -> Bool {
+      area.text == checked && area.selectedRange == range && !area.isFirstResponder
+    }
+    // Seed the original fault by sending the touch to a box with no target.
+    let actions = first.actions(forTarget: first, forControlEvent: .touchUpInside) ?? []
+    first.removeTarget(first, action: nil, for: .touchUpInside)
+    first.sendActions(for: .touchUpInside)
+    for action in actions {
+      first.addTarget(first, action: NSSelectorFromString(action), for: .touchUpInside)
+    }
+    check(!ticked(), "accepted a disconnected checkbox")
+    area.isEditable = false
+    first.sendActions(for: .touchUpInside)
+    check(area.text == original, "read-only task changed")
+    area.isEditable = true
+    first.sendActions(for: .touchUpInside)
+    check(ticked(), "press lost focus, selection or source")
+    func delivered(_ count: Int, _ value: String) -> Bool {
+      self.said == "\(count) " + value.replacingOccurrences(of: "\n", with: " ")
+    }
+    wait({ delivered(1, checked) && self.boxes().first?.isSelected == true }) {
+      self.check(
+        delivered(1, checked) && first.accessibilityValue == "Checked",
+        "one task input: \(self.said)")
+      area.becomeFirstResponder()
+      area.undoManager?.undo()
+      self.wait({ delivered(2, original) }) {
+        self.check(
+          delivered(2, original) && area.text == original && area.selectedRange == range,
+          "one task undo")
+        guard let second = self.boxes().last else {
+          self.check(false, "lost box on undo")
+          return self.finish()
+        }
+        let off = original.replacingOccurrences(of: "[X]", with: "[ ]")
+        self.check(second.accessibilityActivate(), "VoiceOver press")
+        self.wait({ delivered(3, off) }) {
+          self.check(
+            delivered(3, off) && area.text == off && area.selectedRange == range
+              && area.isFirstResponder,
+            "focused task press")
+          let history = area.undoManager
+          area.isEditable = false
+          self.check(history?.canUndo == true, "task missing from Undo")
+          history?.undo()
+          self.check(area.text == off, "Undo changed a read-only task")
+          area.isEditable = true
+          area.becomeFirstResponder()
+          self.compose(area)
+        }
+      }
+    }
+  }
+
+  private func compose(_ area: UITextView) {
+    let position = (area.text as NSString).range(of: "Send").location
+    area.selectedRange = NSRange(location: position, length: 0)
+    area.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0))
+    let source = area.text!
+    wait({
+      self.boxes().first?.accessibilityLabel
+        == "字Send the notes to everyone who came to the meeting"
+    }) {
+      self.check(area.markedTextRange != nil, "composition ended before the press")
+      let selection = area.selectedRange
+      self.boxes().last?.sendActions(for: .touchUpInside)
+      let expected = source.replacingOccurrences(of: "[ ] Book", with: "[x] Book")
+      self.check(
+        area.text == expected && area.markedTextRange.flatMap { area.text(in: $0) } == "字",
+        "press on \(source.debugDescription) made \(area.text.debugDescription), mark \(String(describing: area.markedTextRange))"
+      )
+      self.check(area.selectedRange == selection, "press moved the caret in the marked word")
+      self.wait({ self.boxes().last?.isSelected == true }) {
+        area.insertText("文字")
+        self.check(
+          area.text == expected.replacingOccurrences(of: "字", with: "文字"), "lost candidate")
+        self.wait({ area.markedTextRange == nil }) {
+          self.undoAfterCommit(area, position)
+        }
+      }
+    }
+  }
+
+  private func undoAfterCommit(_ area: UITextView, _ position: Int) {
+    let committed = area.text!
+    let original = committed.replacingOccurrences(of: "文字", with: "")
+    let history = area.undoManager
+    history?.undo()
+    check(area.text == original, "Undo should remove the committed word")
+    history?.undo()
+    check(
+      area.text == original.replacingOccurrences(of: "[x] Book", with: "[ ] Book"),
+      "Undo missed the task after composition: \(area.text!)")
+    history?.redo()
+    history?.redo()
+    check(area.text == committed, "Redo lost the word or the task")
+    area.selectedRange = NSRange(location: position, length: 2)
+    area.setMarkedText("文字", selectedRange: NSRange(location: 2, length: 0))
+    wait({ self.boxes().last?.isSelected == true }) {
+      // UIKit can keep the marked word while the selection moves outside it.
+      let before = NSRange(location: 0, length: 0)
+      area.selectedRange = before
+      self.check(area.markedTextRange != nil, "moving the caret ended composition")
+      self.check(self.boxes().last?.accessibilityActivate() == true, "press before commit")
+      self.check(
+        area.selectedRange == before
+          && area.markedTextRange.flatMap { area.text(in: $0) } == "文字",
+        "press moved the caret or lost the marked word")
+      area.unmarkText()
+      area.resignFirstResponder()
+      self.recycle(area)
+    }
+  }
+
+  private func recycle(_ area: UITextView) {
+    let content = area.textLayoutManager?.textContentManager as? NSTextContentStorage
+    let controls = boxes()
+    check(!controls.isEmpty && content?.delegate === area, "missing tasks before recycling")
+    host?.resetRecycledInput(UInt32(area.tag), area)
+    check(controls.allSatisfy { $0.superview == nil }, "recycled editor kept a task button")
+    check(content?.delegate !== area, "recycled editor kept the task delegate")
+    finish()
   }
 }

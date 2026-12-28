@@ -25,6 +25,39 @@ struct ReaderPolicy {
       let twice = await gate.decision(document, .other, mainFrame: true)
       precondition(once == .allow && twice == .cancel)
     }
+    // A link inside the document scrolls to its place.
+    for gate in [
+      ExactWebViewNavigationGate(localPolicy: { true }, height: { _ in }),
+      ReaderLinkGate(localPolicy: { true }, height: { _ in }),
+    ] {
+      func follow(
+        _ link: String, _ type: WKNavigationType = .linkActivated, fromMain: Bool = true,
+        toMain: Bool? = true, current: String = "about:blank"
+      ) async -> Bool {
+        await gate.decision(
+          URL(string: link), type, fromMain: fromMain, toMain: toMain,
+          current: URL(string: current)) == .allow
+      }
+      for (link, current) in [
+        ("#note", ""), ("#sentence", "#note"), ("#note", "#note"), ("#", "#note"),
+      ] {
+        let scrolls = await follow("about:blank" + link, current: "about:blank" + current)
+        precondition(scrolls, "\(link) from \(current)")
+      }
+      let note = "about:blank#note"
+      let elsewhere = [
+        await follow("about:blank", current: note), await follow("about:blankets#note"),
+        await follow("file:///tmp/body#note"), await follow("javascript:void(0)#note"),
+        await follow(note, .other), await follow(note, .formSubmitted),
+        await follow(note, fromMain: false), await follow(note, toMain: false),
+        await follow(note, toMain: nil), await follow("exact:document#note"),
+        await follow("exact:document#note", current: "exact:document"),
+      ]
+      precondition(!elsewhere.contains(true), "\(elsewhere)")
+      gate.detach()
+      let gone = await follow(note)
+      precondition(!gone)
+    }
     let stale = ExactWebViewNavigationGate(localPolicy: { false }, height: { _ in })
     let denied = await stale.decision(blank, .other, mainFrame: true)
     precondition(denied == .cancel)
@@ -89,8 +122,11 @@ struct ReaderPolicy {
     await check(link, toMain: false)
     await check(link, current: link)
     precondition(gate.waiting.isEmpty && attempts == 0)
+    await check(link, current: "about:blankets")
+    precondition(gate.waiting.isEmpty)
     let links = ["http://example.invalid/"] + (1..<64).map { link + String($0) }
-    for href in links { await check(href) }
+    // A link counts after the person has gone to a note.
+    for href in links { await check(href, current: "about:blank#note") }
     await check(link + "overflow")
     precondition(gate.waiting == links)
     busy = false

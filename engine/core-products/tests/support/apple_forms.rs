@@ -138,7 +138,8 @@ fn grouped_button_uses_both_colours_of_a_computed_disabled_or_destructive() {
     assert_eq!(shared, release);
 }
 
-/// The generated links read both margins that a windowed section's footer chooses between.
+/// Generated links read the opening gap of an optional header and the closing
+/// gap of a windowed section with an optional footer.
 #[test]
 fn products_space_a_windowed_section_with_an_optional_footer() {
     macro_rules! check {
@@ -184,6 +185,11 @@ fn products_space_a_windowed_section_with_an_optional_footer() {
                     top + extent.height - frames[2][1],
                 ];
                 assert_eq!(read, [35., 35., below], "{} {step}", $links);
+                let details = find(&mut engine, "details");
+                let summary = find(&mut engine, "summary");
+                let gap =
+                    scene.window_frame(summary).unwrap().1 - scene.window_frame(details).unwrap().1;
+                assert_eq!(gap, [35.328125, 0.][step], "{} {step}", $links);
             }
         }};
     }

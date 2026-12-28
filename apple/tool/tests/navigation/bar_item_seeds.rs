@@ -96,6 +96,11 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "an opaque bar must not cover a large title",
         ),
         (
+            "projectWordmark(self, controller, chrome)",
+            "",
+            "missing inline wordmark",
+        ),
+        (
             "prepareLeadingTitle(c, arranged ? nil : row)",
             "",
             "missing leading heading",
@@ -169,6 +174,16 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "if !applyBarConfirmation(self, scene, id)",
             "if true",
             "missing confirmation prominence",
+        ),
+        (
+            "applyBarAxis(barButton, item.flags)",
+            "",
+            "stale bar axis",
+        ),
+        (
+            "a.flags, a.search)\n      == (b.group, b.id, b.generation, b.flags, b.search)",
+            "a.flags & ~(3 << 18), a.search)\n      == (b.group, b.id, b.generation, b.flags & ~(3 << 18), b.search)",
+            "stale bar axis",
         ),
         (
             "applyBarProminence(self, scene, id)",
@@ -314,6 +329,11 @@ pub(super) const SEEDS: &[(&str, &str, &str)] = &[
             "item.image = face.render()",
             "item.image = nil",
             "a loading badge became a text button",
+        ),
+        (
+            "parts.isEmpty && radius > 0",
+            "false",
+            "an empty badge must keep its fill and spoken name",
         ),
         (
             "scene.node(id)?.generation == generation",

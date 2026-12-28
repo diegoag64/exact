@@ -31,6 +31,28 @@ fn hello() -> (exact_windows_api::App, Plan) {
 }
 
 #[test]
+fn a_grading_button_keeps_its_two_captions() {
+    let p = plan(
+        r#"component App:
+  state next = "4 days"
+  action grade:
+    next = "9 days"
+  view:
+    button press=grade buttonStyle="bordered-prominent" flex-direction="column":
+      text "Good"
+      text next
+"#,
+    );
+    assert_eq!(refused(&p), "");
+}
+
+#[test]
+fn seeded_a_named_radio_needs_the_standard_program() {
+    let radio = view(r#"input type="radio" name="size" aria-label="Small""#);
+    assert_eq!(admit(&radio, &App::default()).unwrap(), Runner::Standard);
+}
+
+#[test]
 fn seeded_a_textarea_accepts_rows() {
     let plan = view(r#"textarea rows=4 aria-label="Note""#);
     assert_eq!(admit(&plan, &App::default()).unwrap(), Runner::Standard);
@@ -119,6 +141,16 @@ fn the_page_scroller_of_the_web_is_an_ordinary_scroller() {
 }
 
 #[test]
+fn a_container_sets_the_text_wrap_of_its_paragraphs() {
+    for style in ["auto", "balance", "pretty"] {
+        let page = view(&format!(
+            "column text-wrap=\"{style}\":\n        text \"A short heading\""
+        ));
+        assert_eq!(refused(&page), "", "{style}");
+    }
+}
+
+#[test]
 fn a_list_of_each_style_is_accepted() {
     for style in ["plain", "grouped", "inset-grouped"] {
         let list = view(&format!(
@@ -146,6 +178,76 @@ fn only_a_slider_takes_suggestions() {
 fn a_page_with_a_source_is_an_ordinary_page() {
     let page = view(r#"column navigationKey="1" navigationSource="photo""#);
     assert_eq!(refused(&page), "");
+}
+
+/// Pages change at once here, so a route may say how it moves elsewhere. The rest of a dataset is
+/// refused.
+#[test]
+fn a_route_may_say_how_it_enters_and_leaves() {
+    let page = |class: &str, more: &str| {
+        plan(&format!(
+            r#"routes nav:
+  home "/":
+    more "/more"
+keyframes appear:
+  from opacity=0
+style Fades:
+  ::view-transition-new:
+    animation="appear 180ms both"
+  ::view-transition-old:
+    animation="none"
+component App:
+  view:
+    column navigationKey=`${{top(nav).id}}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}` class={class}{more}:
+          text e.name
+"#
+        ))
+    };
+    let chosen = r#"(e.name == "more" ? Fades : none)"#;
+    for class in ["Fades", chosen] {
+        assert_eq!(refused(&page(class, "")), "");
+        let more = refused(&page(class, r#" data-kind="page""#));
+        assert!(more.contains("Dataset"), "{more}");
+    }
+}
+
+#[test]
+fn a_dialog_backdrop_does_not_admit_other_data() {
+    use exact_core_plan::BindingKey;
+    use exact_schema::PropId;
+
+    let dialog = |more: &str| {
+        plan(&format!(
+            r##"component App:
+  view:
+    dialog aria-label="Edit"{more}:
+      ::backdrop:
+        background-color="#00000066"
+        backdrop-filter="blur(4px)"
+      text "Edit"
+"##
+        ))
+    };
+    assert_eq!(refused(&dialog("")), "");
+    assert!(refused(&dialog(r#" data-kind="edit""#)).contains("Dataset"));
+
+    // A saved plan may supply a second dataset after a literal backdrop.
+    let mixed = dialog(r#" id="edit" data-kind="edit""#);
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(mixed);
+    let veil = builder.constant(&exact_plan::Value::str(r#"{"exact-backdrop-color":"red"}"#));
+    let mut saved = builder.finish().unwrap();
+    let first = saved
+        .bindings
+        .to_mut()
+        .iter_mut()
+        .find(|b| b.is_prop(PropId::Id))
+        .unwrap();
+    first.id = PropId::Dataset as u16;
+    first.expr = veil;
+    let saved = Plan::decode(&saved.encode()).unwrap();
+    assert!(refused(&saved).contains("Dataset"));
 }
 
 /// An app for a Mac too asks for its sidebar only there. Windows draws the row.
@@ -182,7 +284,15 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
             "`border-style-top` only as a literal `solid`, `none`",
         ),
         ("text \"a\" box-shadow=\"0 1px 2px #000\"", "`box-shadow`"),
+        (
+            r#"image "symbol:play-fill" -exact-symbol-effect="replace""#,
+            "Remove `-exact-symbol-effect`",
+        ),
         ("text \"Photo\" rotate=5", "Remove `rotate`"),
+        (
+            "row -exact-max-text-size=\"xxx-large\"",
+            "Omit `-exact-max-text-size`",
+        ),
         ("text \"a\" text-fit=\"shrink 90%\"", "Put `text-fit`"),
         (
             "button \"a\" white-space=\"nowrap\" text-fit=\"shrink 90%\"",
@@ -195,7 +305,6 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
             "Omit `-exact-smart-insert-delete`",
         ),
         ("input type=\"date\" aria-label=\"Day\"", "`date`"),
-        ("input type=\"radio\" aria-label=\"Yes\"", "`radio`"),
         ("column transition=\"opacity 1s\"", "`transition"),
     ] {
         let found = refused(&view(body));
@@ -360,6 +469,26 @@ fn a_pinch_is_refused_with_what_windows_has() {
 }
 
 #[test]
+fn local_size_classes_are_refused_with_window_breakpoints() {
+    let why = refused(&plan(
+        r#"type Box = { horizontalSizeClass: string?, verticalSizeClass: string? }
+component App
+  resource box = exactGeometry("review") as shape Box
+  view
+    column id="review"
+      text (box.horizontalSizeClass ?? "compact")
+"#,
+    ));
+    for name in [
+        "horizontalSizeClass",
+        "verticalSizeClass",
+        "exactViewport()",
+    ] {
+        assert!(why.contains(name), "{why}");
+    }
+}
+
+#[test]
 fn the_rows_that_show_are_refused_with_what_windows_has() {
     let why = refused(&plan(
         "type Port = { visibleKeys: string[] }\ntype Seen = { scroll: Port? }\ncomponent App:\n  state words = [\"A\", \"B\"]\n  resource seen = exactGeometry(\"words\") as shape Seen\n  view:\n    list id=\"words\" virtualized=true height=80 estimated-item-height=40:\n      for word in words key=word:\n        text word\n",
@@ -386,6 +515,10 @@ fn seeded_an_iframe_shows_a_passive_document_of_the_app() {
     };
     let documents = packed(r#""terms.html" sandbox="" border-width=1"#).unwrap();
     assert_eq!(documents, [b"<p>Terms"]);
+    let fits = packed(r#""terms.html" sandbox="" frame-sizing="content-height" max-height=90"#);
+    assert_eq!(fits.unwrap(), [b"<p>Terms"]);
+    let more = frame(r#""terms.html" sandbox="" frame-sizing="content-height" data-kind="mail""#);
+    assert!(refused(&more).contains("the property Dataset"));
     // A `data:` source is in the plan.
     let data = packed(r#""data:text/html,<p>A" sandbox="" width=90 height=90"#);
     assert!(data.unwrap().is_empty());
@@ -452,6 +585,10 @@ fn seeded_an_iframe_shows_a_web_page_that_the_app_names() {
     encode(&app, &shows, &Art::default()).unwrap();
     for (frame, reason) in [
         (r#""https://example.com""#, "with a web page needs sandbox"),
+        (
+            r#""https://example.com" sandbox="" frame-sizing="content-height""#,
+            "only from a document of the app",
+        ),
         (
             r#""https://example.com" sandbox="allow-scripts" message=hear"#,
             "Only a document of the app exchanges messages",
@@ -688,6 +825,17 @@ fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
         app,
         "Windows does not run `reload` with these arguments yet."
     );
+    let picker = refused(&plan(
+        r#"component App:
+  action choose:
+    showPicker("docs")
+  view:
+    column:
+      button "Import" press=choose
+      input id="docs" type="file" aria-label="Documents"
+"#,
+    ));
+    assert!(picker.contains("command.showPicker"), "{picker}");
     let zoom = using("setPageZoom(1.5)");
     assert_eq!(zoom, "Windows does not run the command `setPageZoom` yet.");
 }
@@ -812,21 +960,13 @@ fn seeded_only_json_writes_to_a_safe_address_are_accepted() {
 }
 
 #[test]
-fn changing_options_name_the_select_once_and_offer_fixed_options() {
+fn a_select_accepts_conditional_and_repeated_options() {
     let menu = |options| view(&format!("select aria-label=\"Plan\":\n        {options}"));
     assert_eq!(refused(&menu("option \"Team\"")), "");
     let changing = menu(
         "if true:\n          option \"Team\"\n        for id in [\"pro\"] key=id:\n          option id",
     );
-    let refusals = admit(&changing, &App::default()).unwrap_err();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    assert!(refusals[0].message.contains("select.options"));
-    assert!(refusals[0].message.contains("Use fixed options"));
-    let parent = changing.regions[0].parent.unwrap();
-    assert_eq!(
-        refusals[0].sites,
-        [exact_core_plan::AdmissionSite::Node(parent)]
-    );
+    assert_eq!(refused(&changing), "");
 }
 
 #[test]
@@ -1202,4 +1342,81 @@ fn only_an_app_with_a_stream_needs_the_streams_program() {
         refusals.contains("Sample rows cannot answer a stream"),
         "{refusals}"
     );
+}
+
+#[test]
+fn field_range_in_an_action() {
+    for tag in ["textarea", "input"] {
+        let source = format!(
+            r#"component App:
+  state draft = "😀猫B"
+  action choose:
+    focus("draft")
+    setSelectionRange("draft", 2, 3)
+  view:
+    column:
+      {tag} id="draft" bind=draft aria-label="Draft"
+      button "Select word" press=choose
+"#
+        );
+        assert_eq!(
+            admit(&plan(&source), &App::default()).unwrap(),
+            Runner::Standard
+        );
+        let answer = source.replace("2, 3)", "2, 3, then=selected)\n  action selected(outcome: string, start: number, end: number):\n    draft = outcome");
+        let refusal = refused(&plan(&answer));
+        assert!(
+            refusal.contains("setSelectionRange") && refusal.contains("then="),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_password_cannot_start_a_composition() {
+    let field = plan(
+        r#"component App:
+  state count = 0
+  action begin(value: string):
+    count = count + 1
+  view:
+    input type="password" compositionstart=begin aria-label="Secret"
+"#,
+    );
+    let message = refused(&field);
+    assert!(
+        message.contains("compositionstart") && message.contains("password"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_range_needs_a_field() {
+    let page = plan(
+        r#"component App:
+  action choose:
+    setSelectionRange("draft", 2, 3)
+  view:
+    button "Select word" press=choose
+"#,
+    );
+    let message = refused(&page);
+    assert!(
+        message.contains("setSelectionRange") && message.contains("input"),
+        "{message}"
+    );
+}
+
+#[test]
+fn windows_shapes_each_run_in_its_language() {
+    let plan = view("text lang=\"en\":\n        text \"Read \"\n        text \"骨\" lang=\"ja\"");
+    assert_eq!(refused(&plan), "");
+}
+
+#[test]
+fn windows_accepts_room_between_lines() {
+    for height in ["calc(1lh + 4px)", "-exact-gap(4px)"] {
+        let p = view(&format!("text \"one\" line-height=\"{height}\""));
+        assert_eq!(refused(&p), "");
+    }
 }

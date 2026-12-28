@@ -109,6 +109,22 @@ impl super::Manifest {
         })
     }
 
+    fn declared_android_minimum(config: &Value) -> Result<u32, String> {
+        let surfaces = config["surfaces"].as_object();
+        let world = config.pointer("/worlds/world").is_some()
+            || surfaces.is_some_and(|rows| !rows.is_empty());
+        Self::android_minimum(config, world, None)
+    }
+
+    /// The manifest check and the generated permission dialog must agree on
+    /// which permissions the package can ask for on a supported phone.
+    pub fn requires_android_permission(config: &Value, package: &str, permission: &str) -> bool {
+        use exact_module_schema::local::bluetooth;
+        package != bluetooth::PACKAGE_ID
+            || !bluetooth::LEGACY.contains(&permission)
+            || !Self::declared_android_minimum(config).is_ok_and(|sdk| sdk >= 31)
+    }
+
     /// Locate the authored JSON token even if the same text occurs elsewhere in the manifest.
     pub fn android_minimum_span(bytes: &[u8]) -> Option<contract_syntax::Span> {
         use serde_json::value::RawValue;
@@ -187,10 +203,7 @@ pub(super) fn check(value: &Value, issues: &mut Issues<'_>) {
         }
     }
     if value.pointer(super::Manifest::ANDROID_MINIMUM).is_some() {
-        let surfaces = value["surfaces"].as_object();
-        let world = value.pointer("/worlds/world").is_some()
-            || surfaces.is_some_and(|rows| !rows.is_empty());
-        if let Err(why) = super::Manifest::android_minimum(value, world, None) {
+        if let Err(why) = super::Manifest::declared_android_minimum(value) {
             issues.add("manifest-value", super::Manifest::ANDROID_MINIMUM, why);
         }
     }
@@ -279,11 +292,9 @@ fn validate(value: &Value, node: &Value, at: &str, issues: &mut Issues<'_>) {
             .as_array()
             .is_some_and(|choices| choices.contains(value))
         {
-            issues.add(
-                "manifest-value",
-                at,
-                format!("Choose one of {allowed} instead of {value}."),
-            );
+            let hint = node["x-hint"].as_str().unwrap_or("");
+            let message = format!("Choose one of {allowed} instead of {value}. {hint}");
+            issues.add("manifest-value", at, message.trim_end());
         }
     }
     if let Some(required) = node.get("const") {

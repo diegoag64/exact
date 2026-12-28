@@ -176,9 +176,9 @@ function accountFence(error=''){
   if(typeof persistOpen==='function')persistOpen(null);/*}else{*//*}settings*/
   accountOpening=Promise.resolve(null);
   accountHold=true;
-  accountLogin=null;/*source-host{*/
+  accountLogin=null;/*module-login{*/
   accountSources?.abort();
-  accountSources=accountPartition=null;/*}else{*//*}source-host*/
+  accountSources=/*source-host{*/accountPartition=/*}else{*//*}source-host*/null;/*}else{*//*}module-login*/
   accountReaders({state:error?'error':'signed-out',subject:'',error});
   for(const i of accountScoped){
     const row=resources[i],blank={value:accountBlank[i],pending:false,failed:false,failure:null,active:null/*current{*/,asked:null,answered:null/*}else{*//*}current*/};/*esm{*/
@@ -376,18 +376,19 @@ async function accountFile(name){
   accountStill(gen);
   return {gen,part};
 }
-/*source-host{*/let accountSources,accountPartition;
+/*module-login{*/let accountSources;/*source-host{*/
+let accountPartition;/*}else{*//*}source-host*/
 function accountSource(){
   if(accountHold)throw Error('login changed');
-  const {signal}=accountSources??=new AbortController();
+  const {signal}=accountSources??=new AbortController();/*source-host{*/
   const partition=accountPartition;
   return {signal,files:()=>{
     signal.throwIfAborted();
     if(!partition)throw Error('signed out');
     return partition;
-  }};
+  }};/*}else{*/return {signal};/*}source-host*/
 }
-/*}else{*//*}source-host*/r.exactAccount=Object.freeze({
+/*}else{*//*}module-login*/r.exactAccount=Object.freeze({
   partition:()=>accountPart&&accountPart.gen===accountGen?accountPart.name:null,
   async list(){
     const {gen,part}=await accountFile(),names=[];

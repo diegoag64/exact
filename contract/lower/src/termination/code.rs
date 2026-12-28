@@ -1,3 +1,4 @@
+use super::origin::{repeats, Origin, Term};
 use super::values::{prefer, Form, Literal, Op, Quantity, Remedy, Value, ONE, ZERO};
 use super::{Input, Pass};
 use crate::sharing::FnvBuildHasher;
@@ -93,43 +94,14 @@ impl State {
     }
 }
 
-/// How much of `offset, offset + width` the last instructions pushed. They read
-/// one slot twice in a row with no jump between, so both offsets are equal.
-#[derive(Clone, Copy)]
-enum Page {
-    None,
-    Start(u32),
-    Repeated(u32),
-    Width(u64),
-    End(u64),
-}
-
-impl Page {
-    fn advance(self, ins: &Instruction) -> Self {
-        match (self, ins.op) {
-            (Self::Start(id) | Self::Repeated(id), Opcode::LoadSlot) if id == ins.args[0] => {
-                Self::Repeated(id)
-            }
-            (_, Opcode::LoadSlot) => Self::Start(ins.args[0]),
-            (Self::Repeated(_), Opcode::Number)
-                if (0.0..=u32::MAX as f64).contains(&ins.number) =>
-            {
-                Self::Width(ins.number.ceil() as u64)
-            }
-            (Self::Width(n), Opcode::Add) => Self::End(n),
-            _ => Self::None,
-        }
-    }
-}
-
-struct Instruction {
-    op: Opcode,
-    args: [u32; 3],
+pub(super) struct Instruction {
+    pub(super) op: Opcode,
+    pub(super) args: [u32; 3],
     number: f64,
 }
 
 impl Instruction {
-    fn read(r: &mut Reader<'_>) -> Option<Self> {
+    pub(super) fn read(r: &mut Reader<'_>) -> Option<Self> {
         let op = Opcode::from_wire(r.u8().ok()?)?;
         let mut args = [0; 3];
         let mut number = 0.0;
@@ -224,6 +196,7 @@ impl Pass<'_> {
                     ..scope
                 };
                 self.analysis_limit = None;
+                self.origins.write();
                 let answer = self
                     .block(
                         &mut reader,
@@ -282,9 +255,22 @@ impl Pass<'_> {
             .chain(&mut a.locals)
             .zip(b.stack.into_iter().chain(b.locals))
         {
-            *a = self.join(*a, b);
+            *a = self.either(*a, b);
         }
         Some(a)
+    }
+
+    /// The join of two branches' values. It keeps an origin that both have.
+    fn either(&mut self, a: Value, b: Value) -> Value {
+        let origin = if a.origin == b.origin {
+            a.origin
+        } else {
+            Origin::UNKNOWN
+        };
+        Value {
+            origin,
+            ..self.join(a, b)
+        }
     }
 
     fn arrival(
@@ -334,12 +320,8 @@ impl Pass<'_> {
         let mut targets: Vec<(usize, State)> = Vec::new();
         let mut returned: Option<Value> = None;
         let mut returned_steps = ZERO;
-        let mut page = Page::None;
         while reader.position() < end {
             let pc = reader.position();
-            if targets.last().is_some_and(|(target, _)| *target == pc) {
-                page = Page::None;
-            }
             self.join_at(&mut targets, pc, &mut state)?;
             self.graph.count(1);
             #[cfg(test)]
@@ -351,10 +333,11 @@ impl Pass<'_> {
                 }
             }
             let ins = Instruction::read(reader)?;
-            let previous = page;
-            page = page.advance(&ins);
             let Some(work) = state.as_mut() else { continue };
             let [a, b, c] = ins.args;
+            // The origins of the two values on top, the last one first.
+            let mut operands = work.stack.iter().rev().map(|v| v.origin);
+            let operands = [(); 2].map(|()| operands.next().unwrap_or_default());
             let value = match ins.op {
                 Opcode::Jump => {
                     self.arrival(&mut targets, a as usize, state.take()?)?;
@@ -380,7 +363,7 @@ impl Pass<'_> {
                     }
                     let v = work.stack.pop().unwrap_or_else(|| self.other());
                     returned = Some(match returned {
-                        Some(old) => self.join(old, v),
+                        Some(old) => self.either(old, v),
                         None => v,
                     });
                     state = None;
@@ -409,7 +392,7 @@ impl Pass<'_> {
                     }
                     self.graph.count(work.locals.len());
                     let mut locals = work.locals.clone();
-                    locals.extend([item, index]);
+                    locals.extend([item, index].map(|v| self.origins.once(v)));
                     let inner = self.block(
                         reader,
                         callback_end,
@@ -545,16 +528,17 @@ impl Pass<'_> {
                 Opcode::Call => {
                     let f = Stdlib::from_wire(a as u8)?;
                     let args = work.take(f.arity())?;
-                    let (result, iterates) = self.call(f, &args, previous);
+                    let (result, steps, iterates) = self.call(f, &args);
                     if iterates {
                         self.note_iteration(scope, pc);
                     }
-                    work.steps = self.graph.pair(Op::Sum, work.steps, result.steps);
-                    result.value
+                    work.steps = self.graph.pair(Op::Sum, work.steps, steps);
+                    result
                 }
                 Opcode::StoreSlot => {
                     let v = work.stack.pop()?;
                     self.record_write(SlotsId(a), v);
+                    self.origins.write();
                     continue;
                 }
                 // The pass visits a bound action at its declaration.
@@ -564,6 +548,7 @@ impl Pass<'_> {
                     } else {
                         b as usize
                     })?;
+                    self.origins.write();
                     continue;
                 }
                 Opcode::PendingKey => {
@@ -575,7 +560,8 @@ impl Pass<'_> {
                     continue;
                 }
                 Opcode::BindLocal => {
-                    work.locals.push(work.stack.pop()?);
+                    let v = work.stack.pop()?;
+                    work.locals.push(self.origins.bound(v));
                     continue;
                 }
                 Opcode::LoadLocal => *work.locals.get(a as usize)?,
@@ -583,7 +569,10 @@ impl Pass<'_> {
                     work.locals.pop()?;
                     continue;
                 }
-                Opcode::Refresh | Opcode::MoreResource | Opcode::RetryResource => continue,
+                Opcode::Refresh | Opcode::MoreResource | Opcode::RetryResource => {
+                    self.origins.write();
+                    continue;
+                }
                 Opcode::PendingResource
                 | Opcode::PendingMutation
                 | Opcode::FailedResource
@@ -602,7 +591,10 @@ impl Pass<'_> {
                 Opcode::CallFn => {
                     let row = self.plan.functions.get(a as usize)?;
                     self.visit_expression(super::Kind::Function, u64::from(a));
-                    let locals = work.take(usize::from(row.arity))?;
+                    let mut locals = work.take(usize::from(row.arity))?;
+                    for v in &mut locals {
+                        *v = self.origins.bound(*v);
+                    }
                     let mut body = Reader::new(self.plan.code(row.body));
                     let called = State {
                         locals,
@@ -614,7 +606,8 @@ impl Pass<'_> {
                     at.value
                 }
             };
-            work.stack.push(value);
+            let origin = self.origin(&ins, value, operands);
+            work.stack.push(Value { origin, ..value });
         }
         if reader.position() != end {
             return None;
@@ -628,6 +621,37 @@ impl Pass<'_> {
             (None, None) => self.other(),
         };
         Some(Evaluation { value, steps })
+    }
+
+    /// The origin of the value that `ins` pushed. `last` and `before` are the origins of the
+    /// two values that were on top of the stack.
+    fn origin(&mut self, ins: &Instruction, value: Value, [last, before]: [Origin; 2]) -> Origin {
+        if let Some(n) = value.number() {
+            return self.origins.of(Term::Number(n.to_bits()));
+        }
+        let a = ins.args[0];
+        match ins.op {
+            Opcode::LoadLocal | Opcode::CallFn => value.origin,
+            Opcode::LoadDerive if !self.steady[a as usize] => Origin::UNKNOWN,
+            Opcode::LoadSlot
+            | Opcode::LoadDerive
+            | Opcode::LoadParam
+            | Opcode::LoadItem
+            | Opcode::LoadIndex
+            | Opcode::LoadBound => self.origins.read(ins.op, a),
+            Opcode::Field | Opcode::Unwrap | Opcode::Neg => {
+                self.origins.worked_out((ins.op, a), [last, last])
+            }
+            Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Rem => {
+                self.origins.worked_out((ins.op, 0), [before, last])
+            }
+            Opcode::Call => match Stdlib::from_wire(a as u8).filter(|f| repeats(*f)) {
+                Some(f) if f.arity() == 1 => self.origins.worked_out((ins.op, a), [last, last]),
+                Some(f) if f.arity() == 2 => self.origins.worked_out((ins.op, a), [before, last]),
+                _ => Origin::UNKNOWN,
+            },
+            _ => Origin::UNKNOWN,
+        }
     }
 
     fn binary(&mut self, op: Opcode, a: Value, b: Value) -> Value {
@@ -677,7 +701,7 @@ impl Pass<'_> {
         Value::measured(size, form, fallback)
     }
 
-    fn call(&mut self, f: Stdlib, args: &[Value], page: Page) -> (Evaluation, bool) {
+    fn call(&mut self, f: Stdlib, args: &[Value]) -> (Value, Quantity, bool) {
         use Stdlib::*;
         let first = args.first().copied().unwrap_or_else(|| self.other());
         let second = args.get(1).copied().unwrap_or_else(|| self.other());
@@ -750,7 +774,10 @@ impl Pass<'_> {
                     .filter(|n| n.is_finite())
                     .map(f64::trunc);
                 let mut size = first.size;
-                if let Page::End(width) = page {
+                let width = args
+                    .get(2)
+                    .and_then(|end| self.origins.width(second.origin, end.origin));
+                if let Some(width) = width {
                     // One more than the width: adding it to a fractional offset
                     // can round up to the next integer. An offset below zero
                     // counts from the tail, so an end at or above zero only
@@ -836,13 +863,7 @@ impl Pass<'_> {
                     } else {
                         b
                     };
-                    return (
-                        Evaluation {
-                            value: self.number(result),
-                            steps: ZERO,
-                        },
-                        false,
-                    );
+                    return (self.number(result), ZERO, false);
                 }
                 let op = if f == Min { Op::Minimum } else { Op::Maximum };
                 let size = self.graph.pair(op, first.size, second.size);
@@ -970,12 +991,7 @@ impl Pass<'_> {
             Flat => Remedy::Flat,
             _ => Remedy::List,
         };
-        (
-            Evaluation {
-                value,
-                steps: self.graph.charge(steps.unwrap_or(ZERO), remedy),
-            },
-            steps.is_some(),
-        )
+        let charge = self.graph.charge(steps.unwrap_or(ZERO), remedy);
+        (value, charge, steps.is_some())
     }
 }

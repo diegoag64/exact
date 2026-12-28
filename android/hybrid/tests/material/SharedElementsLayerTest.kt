@@ -1,6 +1,7 @@
 package exact.android
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.HardwareRenderer
 import android.graphics.PixelFormat
@@ -19,7 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** An element that flies to another place passes over a field, which is a view above the canvas. */
+/** What the screen shows of an element that flies to another place. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], manifest = Config.NONE, qualifiers = "mdpi")
@@ -55,11 +56,13 @@ class SharedElementsLayerTest {
     }
 
     /** A box with the shared name `label`. */
-    private fun label(id: Int, left: Float) = node(id, left, 40f, Color.GREEN).also {
-        val name = "label".toByteArray()
+    private fun label(id: Int, left: Float) = node(id, left, 40f, Color.GREEN).also { share(it, "label") }
+
+    private fun share(node: SceneNode, shared: String) {
+        val name = shared.toByteArray()
         val record = ByteBuffer.allocate(5 + name.size).order(ByteOrder.LITTLE_ENDIAN)
         record.put(0x26).putInt(name.size).put(name).rewind()
-        scene.shared.read(scene, it, record)
+        scene.shared.read(scene, node, record)
     }
 
     /** The colours at these places, 20 from the top. */
@@ -80,16 +83,105 @@ class SharedElementsLayerTest {
         }
     }
 
-    @Test fun aFlyingElementPassesOverAField() {
-        val root = node(1, 0f, 400f, Color.WHITE)
-        label(2, 180f)
-        root.children = intArrayOf(2)
-        scene.roots = intArrayOf(1)
+    private fun show() {
         page.addView(canvas)
         activity.setContentView(page)
         controller.windowFocusChanged(true)
         scene.shared.view = canvas
         scene.shared.commit(scene, false)
+        val across = View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY)
+        page.measure(across, View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
+        page.layout(0, 0, 400, 100)
+    }
+
+    private fun close() {
+        renderer.destroy()
+        reader.close()
+        images.shutdown()
+        controller.pause().stop().destroy()
+    }
+
+    /** A picture of 200 by 100 with a magenta square in its middle, between two green strips. */
+    private fun photo(id: Int, left: Float, across: Float, down: Float, fit: Int, parent: Int = 1) = node(id, left, across, 0).apply {
+        parentId = parent
+        kind = KIND_IMAGE
+        imageUrl = "https://example.com/photo-$id.png"
+        height = down
+        objectFit = fit
+        share(this, "photo")
+    }
+
+    private val pixels = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888).also {
+        for (y in 0 until 100) for (x in 0 until 200) it.setPixel(x, y, if (x in 50 until 150) Color.MAGENTA else Color.GREEN)
+    }
+
+    /** Fly the photo from a square of 40 to a box of 160 by 80, and stop half way: at 100, in a box of 100 by 60. */
+    private fun halfWay(from: Int, to: Int, opacity: Float = 1f) {
+        val root = node(1, 0f, 400f, Color.WHITE).also { it.height = 100f }
+        val small = photo(2, 0f, 40f, 40f, from)
+        root.children = intArrayOf(2)
+        scene.roots = intArrayOf(1)
+        show()
+        // The large photo has another source, which is never decoded here.
+        scene.shared.picture(small, pixels)
+        scene.shared.leave(scene, intArrayOf(2))
+        scene.nodes.remove(2)
+        val large = photo(3, 200f, 160f, 80f, to)
+        large.opacity = opacity
+        root.children = intArrayOf(3)
+        scene.shared.commit(scene, false)
+        large.layoutSample = doubleArrayOf(100.0, 0.0, 100.0, 60.0)
+        scene.markEnclosingRowDirty(large.id)
+        canvas.layoutFrame()
+    }
+
+    @Test fun aFlyingPhotoIsCroppedAndNeverStretched() {
+        halfWay(FIT_COVER, FIT_COVER)
+        // The picture is 120 by 60 there, so its green strips are 20 wide. Stretched to the box they would be 25
+        // wide, and the stretched thumbnail would have none.
+        val shown = listOf(Color.GREEN, Color.GREEN, Color.MAGENTA, Color.MAGENTA, Color.GREEN, Color.WHITE)
+        assertEquals(shown, colours(102, 117, 123, 177, 183, 205))
+        assertEquals("one photo", listOf(Color.WHITE, Color.WHITE), colours(20, 300))
+        close()
+    }
+
+    @Test fun aFlyingPhotoGoesFromOneFitToTheOther() {
+        halfWay(FIT_COVER, FIT_CONTAIN)
+        // The picture is 120 by 60 at one end of the way and 100 by 50 at the other: 110 by 55 here.
+        val shown = listOf(Color.GREEN, Color.GREEN, Color.MAGENTA, Color.MAGENTA, Color.GREEN)
+        assertEquals(shown, colours(102, 120, 125, 175, 180))
+        close()
+    }
+
+    @Test fun aFlyingPhotoGoesFromOneOpacityToTheOther() {
+        halfWay(FIT_COVER, FIT_COVER, opacity = 0.5f)
+        val seen = colours(150).single()
+        assertEquals(255, Color.red(seen))
+        assertTrue("0.75 over white is 64, not ${Color.green(seen)}", Color.green(seen) in 58..70)
+        close()
+    }
+
+    @Test fun aPhotoFadesInWhereItIs() {
+        val root = node(1, 0f, 400f, Color.WHITE).also { it.height = 100f }
+        val photo = photo(2, 0f, 160f, 80f, FIT_COVER)
+        root.children = intArrayOf(2)
+        scene.roots = intArrayOf(1)
+        show()
+        scene.shared.picture(photo, pixels)
+        assertEquals(listOf(Color.MAGENTA), colours(80))
+        scene.shared.fading[photo.id] = 0f
+        scene.markEnclosingRowDirty(photo.id)
+        canvas.layoutFrame()
+        assertEquals("before the first frame of the fade", listOf(Color.WHITE), colours(80))
+        close()
+    }
+
+    @Test fun aFlyingElementPassesOverAField() {
+        val root = node(1, 0f, 400f, Color.WHITE)
+        label(2, 180f)
+        root.children = intArrayOf(2)
+        scene.roots = intArrayOf(1)
+        show()
 
         // The label moves to the left end, and a field takes the rest of the row.
         val field = node(4, 60f, 300f, Color.MAGENTA).apply { kind = KIND_FIELD }
@@ -116,9 +208,6 @@ class SharedElementsLayerTest {
         move(null)
         assertEquals("in its place", listOf(Color.GREEN, Color.MAGENTA, Color.MAGENTA), colours(20, 110, 200))
 
-        renderer.destroy()
-        reader.close()
-        images.shutdown()
-        controller.pause().stop().destroy()
+        close()
     }
 }

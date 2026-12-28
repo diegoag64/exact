@@ -29,6 +29,26 @@ fn open_display(plan: exact_plan::Plan, links: Links, width: f32, height: f32) -
 }
 
 #[test]
+fn desktop_text_wrap_balances_only_headings_that_request_it() {
+    for (style, balance) in [("pretty", false), ("auto", false), ("balance", true)] {
+        let source = format!(
+            r#"component App:
+  view:
+    text "Heading" text-wrap="{style}"
+"#
+        );
+        let mut engine = open_display(contract::compile(&source).unwrap(), desktop(), 360., 200.);
+        let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+        let paragraph = display
+            .nodes
+            .values()
+            .find_map(|node| node.paragraph.as_ref())
+            .unwrap();
+        assert_eq!(paragraph.balance, balance, "{style}");
+    }
+}
+
+#[test]
 fn only_an_app_that_declares_motion_has_its_nodes_read_for_it() {
     for (style, reads) in [
         ("opacity=0.5", false),

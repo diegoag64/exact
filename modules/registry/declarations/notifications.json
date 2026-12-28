@@ -412,9 +412,8 @@
       ],
       "linkUnit": "exact_pkg_notifications_settings",
       "targetRefusals": {
-        "android": "Remove notificationSettings() or use iOS or macOS.",
-        "linux": "Remove notificationSettings() or use iOS or macOS.",
-        "web": "Remove notificationSettings() or use iOS or macOS."
+        "linux": "Remove notificationSettings() or use iOS, macOS or Android.",
+        "web": "Remove notificationSettings() or use iOS, macOS or Android."
       }
     }
   },

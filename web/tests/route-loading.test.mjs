@@ -123,6 +123,62 @@ test('the door without press listeners also falls back without either capability
   await nativeDoor(site, 'navigation', false);
 }, 10000);
 
+for (const cold of [true, false]) {
+  test(`the browser posts a form ${cold ? 'before' : 'after'} the first link`, async () => {
+    await drive('chromium', release, async ({page, open, arrived}) => {
+      if (!cold) {
+        await open.click();
+        await arrived();
+      }
+      const posted = page.waitForRequest(request => request.method() === 'POST', {timeout: 4000});
+      await page.evaluate(cold => {
+        const form = document.createElement('form');
+        if (cold) form.method = 'post';
+        form.action = cold ? '/items/one' : '/submit';
+        form.innerHTML = '<input name="note" value="first draft"><button formmethod="post">Save</button>';
+        document.body.append(form);
+        if (cold) form.submit();
+        else form.querySelector('button').click();
+      }, cold);
+      assert.equal((await posted).postData(), 'note=first+draft');
+    });
+  }, 10000);
+}
+
+test('the browser posts a form through the door without press listeners', async () => {
+  const site = variant('no-press-post', source.replace('path("item", "one")', '"#current"'));
+  assert.ok(html(site, '/').includes('const regionDoor='));
+  await drive('chromium', site, async ({page}) => {
+    const posted = page.waitForRequest(request => request.method() === 'POST', {timeout: 4000});
+    await page.evaluate(() => {
+      const form = document.createElement('form');
+      form.action = '/items/one';
+      form.innerHTML = '<button formmethod="post" name="note" value="kept">Save</button>';
+      document.body.append(form);
+      form.firstChild.click();
+    });
+    assert.equal((await posted).postData(), 'note=kept');
+  });
+}, 10000);
+
+test('a link opens in place inside a form that has a target', async () => {
+  await drive('chromium', release, async ({page, open, arrived}) => {
+    await open.click();
+    await arrived();
+    await page.evaluate(() => {
+      globalThis.kept = true;
+      const form = document.createElement('form'), link = document.createElement('a');
+      form.target = '_blank';
+      link.href = '/';
+      form.append(link);
+      document.body.append(form);
+      link.click();
+    });
+    await page.waitForURL(url => url.pathname === '/');
+    assert.equal(await page.evaluate(() => globalThis.kept), true);
+  });
+}, 10000);
+
 test('the native fallback check refuses an unguarded press door', () =>
   assert.rejects(() => nativeDoor(literal, 'navigation', true,
     html => replaceOnce(html, literalDoorGuard, '')),

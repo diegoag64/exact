@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
+import android.widget.TextView
 import android.widget.TimePicker
 import android.window.OnBackInvokedCallback
 import java.nio.ByteBuffer
@@ -144,6 +145,24 @@ class TimePickerTest {
         shown<TimePickerDialog>().onBackPressed()
         nothingShown()
         assertEquals(listOf("17:45"), sent)
+    }
+
+    @Test
+    @Config(sdk = [36])
+    fun both_dialogs_follow_the_field_language_on_an_english_phone() {
+        mount("2026-12-24T13:30", true).language = "ar"
+        press()
+        val calendar = shown<DatePickerDialog>()
+        assertEquals("ar", calendar.context.resources.configuration.locales[0].language)
+        val header = activity.resources.getIdentifier("date_picker_header_date", "id", "android")
+        val date = calendar.findViewById<TextView>(header)!!.text.toString()
+        assertTrue(date, date.contains("ديسمبر"))
+        calendar.ok()
+        val clock = shown<TimePickerDialog>()
+        assertEquals("ar", clock.context.resources.configuration.locales[0].language)
+        assertEquals("en", activity.resources.configuration.locales[0].language)
+        clock.ok()
+        assertEquals(listOf("2026-12-24T13:30"), sent)
     }
 
     @Test

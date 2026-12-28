@@ -12,6 +12,10 @@ pub(super) use crate::worker::Worker;
 use crate::worker::QUEUE_CAPACITY;
 #[cfg(feature = "origin")]
 use crate::Answer;
+#[cfg(all(feature = "origin", feature = "providers"))]
+use exact_engine_api::{CallFailure, CallFailureKind};
+#[cfg(feature = "origin")]
+use exact_engine_api::{Reply, Verdict};
 #[cfg(any(feature = "script", feature = "origin"))]
 use exact_plan::Plan;
 #[cfg(feature = "script")]
@@ -26,7 +30,7 @@ pub fn run<const MOTION: bool, const TRANSFER: bool, S: Requests + Default>() ->
 {
     let provider = match S::HTTP {
         true => api::DataWindow::ScriptHttp.presenter(MOTION, TRANSFER),
-        false => api::MotionWindow::Script.presenter(MOTION),
+        false => api::DataWindow::Script.presenter(MOTION, TRANSFER),
     };
     let Some((bundle, dev, entry)) = entry::package_for::<MOTION>(provider)? else {
         return Ok(());
@@ -114,8 +118,29 @@ impl<S: Requests> Script for Worker<false, S> {
 enum Destination {
     #[cfg(feature = "script")]
     Script(Box<dyn Script>),
-    #[cfg(feature = "notifications")]
+    #[cfg(feature = "providers")]
     Linked(Box<crate::providers::Services>),
+}
+
+#[cfg(feature = "origin")]
+impl Destination {
+    fn cancel(&mut self, key: u64) {
+        match self {
+            #[cfg(feature = "script")]
+            Self::Script(worker) => worker.cancel(key),
+            #[cfg(feature = "providers")]
+            Self::Linked(services) => crate::Calls::cancel(&mut **services, key),
+        }
+    }
+}
+
+/// What a call receives.
+#[cfg(feature = "origin")]
+pub(super) enum Arrived {
+    Reply(Reply),
+    /// The value of a stream, with its number.
+    #[cfg(feature = "providers")]
+    Value(u64, exact_plan::Value),
 }
 
 #[cfg(feature = "origin")]
@@ -127,8 +152,8 @@ pub(super) struct CollectionCalls<C> {
 }
 
 #[cfg(feature = "origin")]
-impl<C> CollectionCalls<C> {
-    #[cfg(feature = "notifications")]
+impl<C: Clone> CollectionCalls<C> {
+    #[cfg(feature = "providers")]
     pub(super) fn linked(services: crate::providers::Services, input: Sender<Action>) -> Self {
         Self::new(Destination::Linked(Box::new(services)), move || {
             let _ = input.send(Action::Wake);
@@ -156,27 +181,23 @@ impl<C> CollectionCalls<C> {
         }
     }
 
-    /// End the app.ts calls that the engine cancelled, and with them their requests.
-    #[cfg(feature = "script")]
+    /// End the calls that the engine cancelled, and with them what they started.
     pub(super) fn retire(&mut self, cancelled: impl Fn(&C) -> bool) {
-        #[cfg_attr(not(feature = "notifications"), allow(irrefutable_let_patterns))]
-        let Destination::Script(worker) = &mut self.worker
-        else {
-            return;
-        };
         self.pending.retain(|&id, capability| {
             let live = !cancelled(capability);
             if !live {
-                worker.cancel(id);
+                self.worker.cancel(id);
             }
             live
         });
     }
 
-    /// Only a call that `kind` says is a mutation's can send requests.
+    /// Only a call that `kind` says is a mutation's can send requests, and only one that a press
+    /// has `activated` can read the clipboard.
     pub(super) fn dispatch(
         &mut self,
         calls: Vec<exact_engine_api::Call<C>>,
+        activated: bool,
         kind: impl Fn(&C) -> Option<exact_engine_api::Kind>,
     ) {
         for call in calls {
@@ -192,6 +213,14 @@ impl<C> CollectionCalls<C> {
             };
             #[cfg(not(feature = "script-worker"))]
             let _ = kind;
+            #[cfg(feature = "providers")]
+            let answer = {
+                let mut answer = answer;
+                answer.activated = activated;
+                answer
+            };
+            #[cfg(not(feature = "providers"))]
+            let _ = activated;
             match &mut self.worker {
                 #[cfg(feature = "script")]
                 Destination::Script(worker) => worker.enqueue(Request {
@@ -199,7 +228,7 @@ impl<C> CollectionCalls<C> {
                     args: call.args,
                     answer,
                 }),
-                #[cfg(feature = "notifications")]
+                #[cfg(feature = "providers")]
                 Destination::Linked(services) => {
                     use crate::Calls;
                     use exact_plan::Value;
@@ -219,13 +248,59 @@ impl<C> CollectionCalls<C> {
         }
     }
 
+    #[cfg(feature = "clipboard")]
+    pub(super) fn write_text(&self, text: &str) {
+        match &self.worker {
+            Destination::Linked(services) => crate::Calls::write_text(&**services, text),
+            #[cfg(feature = "script")]
+            Destination::Script(_) => {}
+        }
+    }
+
+    #[cfg(all(feature = "script", any(test, feature = "account")))]
     pub(super) fn drain(&mut self, mut deliver: impl FnMut(C, exact_engine_api::Reply)) {
+        self.receive(|capability, arrived| {
+            #[cfg_attr(not(feature = "providers"), allow(irrefutable_let_patterns))]
+            if let Arrived::Reply(reply) = arrived {
+                deliver(capability.clone(), reply);
+            }
+            Verdict::Accepted
+        });
+    }
+
+    /// Give each reply and each value of a stream to `deliver`, in order. The page ends a stream
+    /// whose value it cannot take.
+    pub(super) fn receive(&mut self, mut deliver: impl FnMut(&C, Arrived) -> Verdict) {
+        use crate::answer::Mail;
         for message in self.replies.take(true) {
-            let crate::answer::Mail::Called(id, result) = message else {
-                unreachable!("only application calls use this mailbox")
-            };
-            if let Some(capability) = self.pending.remove(&id) {
-                deliver(capability, exact_engine_api::Reply::Called(result));
+            match message {
+                Mail::Called(id, result) => {
+                    if let Some(capability) = self.pending.remove(&id) {
+                        deliver(&capability, Arrived::Reply(Reply::Called(result)));
+                    }
+                }
+                #[cfg(feature = "providers")]
+                Mail::Sent(id, line) => {
+                    let (first, values) = line.take();
+                    for (sequence, value) in (first..).zip(values) {
+                        let Some(capability) = self.pending.get(&id) else {
+                            break;
+                        };
+                        let shown = value.and_then(|value| {
+                            match deliver(capability, Arrived::Value(sequence, value)) {
+                                Verdict::Accepted => Ok(()),
+                                verdict => Err(format!("the page refused a value: {verdict:?}")),
+                            }
+                        });
+                        let Err(message) = shown else { continue };
+                        self.worker.cancel(id);
+                        let failure = CallFailure::new(CallFailureKind::Unavailable, message);
+                        if let Some(capability) = self.pending.remove(&id) {
+                            deliver(&capability, Arrived::Reply(Reply::Called(Err(failure))));
+                        }
+                    }
+                }
+                _ => unreachable!("only application calls use this mailbox"),
             }
         }
     }

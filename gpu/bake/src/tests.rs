@@ -254,6 +254,29 @@ fn cs(@builtin(global_invocation_id) id: vec3u) {
     }
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+fn a_later_validator_is_taken_and_an_older_one_refused() {
+    use crate::vulkan::{OLDEST, version};
+    let taken = |line: &str| version(line.as_bytes()) >= Some(OLDEST);
+    for line in [
+        "SPIRV-Tools v2025.1 v2025.1.rc1-0-gabc\n",
+        "SPIRV-Tools v2025.10 x",
+        "SPIRV-Tools v2026.5 unknown hash",
+        "SPIRV-Tools v2026.6-dev x",
+    ] {
+        assert!(taken(line), "{line}");
+    }
+    for line in [
+        "SPIRV-Tools v2022.4 ndk-r24",
+        "SPIRV-Tools v2024.9 x",
+        "v2026.5",
+        "",
+    ] {
+        assert!(!taken(line), "{line}");
+    }
+}
+
 #[test]
 fn filtering_is_specific_to_each_entry_and_helper_argument() {
     let shader = Shader::parse(
@@ -283,4 +306,97 @@ fn gather(t: texture_2d<f32>, samp: sampler) -> vec4f {
     };
     assert_eq!(kinds(0), [Texture, TextureUnfilterable]);
     assert_eq!(kinds(1), [TextureUnfilterable, Texture]);
+}
+
+#[test]
+fn workgroup_arrays_are_static_kernel_storage() {
+    let translation = crate::translate_metal(
+        "var<workgroup> tile: array<u32, 64>;
+         @compute @workgroup_size(64) fn reduce(@builtin(local_invocation_index) i: u32) {
+             tile[i] = i;
+             workgroupBarrier();
+         }",
+        &[],
+    )
+    .unwrap();
+    let source = &translation.sources[0];
+    let (signature, body) = source
+        .split_once("kernel void ")
+        .unwrap()
+        .1
+        .split_once(") {")
+        .unwrap();
+    assert!(!signature.contains("threadgroup "), "{source}");
+    assert!(body.contains("threadgroup ") && body.contains("threadgroup_barrier"));
+}
+
+#[test]
+fn atomic_scratch_used_by_a_helper_is_local_to_its_entry() {
+    let translation = crate::translate_metal(
+        "var<workgroup> keys: array<atomic<u32>, 128>;
+         fn claim(i:u32) { atomicExchange(&keys[i], 1u); }
+         @compute @workgroup_size(8,8) fn mark(@builtin(local_invocation_index) i:u32) { claim(i); }
+         @compute @workgroup_size(1) fn other() {}",
+        &[],
+    )
+    .unwrap();
+    let kernel = translation.sources[0].split_once("kernel void ").unwrap().1;
+    let (args, body) = kernel.split_once(") {").unwrap();
+    assert!(!args.contains("threadgroup "), "{kernel}");
+    assert!(
+        body.contains("threadgroup ") && body.contains("threadgroup_barrier"),
+        "{kernel}"
+    );
+    assert!(
+        !translation.sources[1]
+            .split_once("kernel void ")
+            .unwrap()
+            .1
+            .contains("threadgroup ")
+    );
+}
+
+#[test]
+fn volume_and_array_bakes_preserve_dimensions() {
+    let wgsl = "
+@group(0) @binding(0) var src: texture_3d<f32>;
+@group(0) @binding(1) var s: sampler;
+@group(0) @binding(2) var volume: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(3) var layers: texture_storage_2d_array<rgba8unorm, write>;
+@compute @workgroup_size(1)
+fn copy_texel(@builtin(global_invocation_id) p: vec3u) {
+    let c = textureSampleLevel(src, s, vec3f(0.5), 0.0);
+    textureStore(volume, p, c);
+    textureStore(layers, p.xy, p.z, c);
+}";
+    let translated = super::translate_metal(wgsl, &[]).unwrap();
+    assert!(translated.sources[0].contains("texture3d<"));
+    assert!(translated.sources[0].contains("texture2d_array<"));
+    #[cfg(target_os = "macos")]
+    {
+        let shader = super::bake_metal(
+            wgsl,
+            &[],
+            exact_gpu_manifest::MetalTarget::MacOs,
+            exact_gpu_manifest::MetalMathMode::DefaultFast,
+        )
+        .unwrap();
+        let bytes =
+            exact_gpu_manifest::encode_metal_manifest(std::slice::from_ref(&shader)).unwrap();
+        assert_eq!(
+            exact_gpu_manifest::decode_metal_manifest(&bytes).unwrap(),
+            [shader]
+        );
+    }
+    #[cfg(feature = "vulkan")]
+    if let Some(path) = std::env::var_os("EXACT_SPIRV_VAL") {
+        let shader =
+            super::bake_vulkan(wgsl, &[], &super::SpirvValidator::open(path).unwrap()).unwrap();
+        let bytes =
+            exact_gpu_manifest::encode_vulkan_manifest(std::slice::from_ref(&shader)).unwrap();
+        assert_eq!(
+            exact_gpu_manifest::decode_vulkan_manifest(&bytes).unwrap(),
+            [shader]
+        );
+    }
 }

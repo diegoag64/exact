@@ -106,7 +106,9 @@ impl Face {
 pub(crate) enum Event {
     Edit(Edit),
     #[cfg(feature = "forms")]
-    Draft(exact_windows_editor::draft::Sent),
+    Draft(exact_windows_editor::draft::Sent, bool),
+    #[cfg(feature = "forms")]
+    CompositionStart(Field, u64),
     /// Where a multiline editor is scrolled to, in the text of this app write.
     #[cfg(feature = "forms")]
     Scroll(Field, u64, exact_windows_editor::Top, Option<[f32; 3]>),
@@ -123,7 +125,7 @@ impl Event {
         match self {
             Self::Edit(edit) => !edit.composing && edit.inserted.len() <= 4,
             #[cfg(feature = "forms")]
-            Self::Draft(sent) => sent.text.len() <= 4096,
+            Self::Draft(sent, _) => sent.text.len() <= 4096,
             #[cfg(feature = "forms")]
             Self::Scroll(..) => true,
             _ => false,
@@ -301,7 +303,7 @@ impl Entry {
         let edit = match event {
             Event::Edit(edit) => edit,
             #[cfg(feature = "forms")]
-            Event::Draft(_) | Event::Scroll(..) => return Ok(()),
+            Event::Draft(..) | Event::CompositionStart(..) | Event::Scroll(..) => return Ok(()),
             Event::Route(_, input) => return self.route(host, input),
             Event::Find(_, _, revision, shift) => {
                 if C::FIND_KEYS && self.focused(host) && revision == self.accepted {
@@ -435,9 +437,9 @@ impl<C: Sources> Display<C> {
             }
             Event::Route(field, _) => (*field, shown),
             #[cfg(feature = "forms")]
-            Event::Draft(sent) => (sent.field, shown),
+            Event::Draft(sent, _) => (sent.field, shown),
             #[cfg(feature = "forms")]
-            Event::Scroll(field, ..) => (*field, shown),
+            Event::CompositionStart(field, _) | Event::Scroll(field, ..) => (*field, shown),
         };
         if displayed > 0 && displayed <= shown {
             if let Some(entry) = self.view.entries.iter_mut().flatten().find(|e| {

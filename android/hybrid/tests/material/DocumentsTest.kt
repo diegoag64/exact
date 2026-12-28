@@ -273,6 +273,27 @@ class DocumentsTest {
     }
 
     @Test
+    fun `a choice with an item that is no document registers none of it`() {
+        file("a.md", "a"); file("b.md", "b")
+        val document = ClipData.Item(single("a.md"))
+        val text = ClipData.Item("a.md")
+        for (items in listOf(listOf(document, text), listOf(text, document))) {
+            answer = Intent().apply {
+                clipData = ClipData("", arrayOf("*/*"), items[0]).apply { addItem(items[1]) }
+            }
+            val error = refused { openDocuments(it, emptyList(), true) }
+            assertEquals("The picker returned an item that is not a document", error.message)
+            assertTrue(refused { readText(it, single("a.md").toString()) } is SecurityException)
+        }
+
+        answer = Intent().apply {
+            clipData = ClipData.newRawUri(null, single("a.md")).apply { addItem(ClipData.Item(single("b.md"))) }
+        }
+        val chosen = call { openDocuments(it, emptyList(), true) }
+        assertEquals(listOf("a", "b"), chosen.map { document -> call { readText(it, document.id) } })
+    }
+
+    @Test
     fun `a picker opens in a folder that the app can still reach`() {
         file("notes/deep/a.md"); file("notes/online.sheet"); file("secret/b.md"); file("near.md")
         val folder = pickFolder("notes")

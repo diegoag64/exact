@@ -2,7 +2,9 @@
 //! Opening an extra route at startup must fail the same journey on the first screen.
 
 mod device;
-use device::{adb, pick_available_device, repo_root, InstalledApk, TempStage};
+#[path = "device/seeded.rs"]
+mod seeded;
+use device::{adb, pick_available_device, InstalledApk, TempStage};
 use exact_android::entries_delta::{
     decode_entries_tail, encode_entries_tail, extract_entries_with, predictive_back_enabled,
 };
@@ -11,7 +13,6 @@ use exact_engine_api::{SafeAreaInsets, Viewport};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -395,7 +396,6 @@ fn verify_hostless_history_entries() {
 #[test]
 #[ignore = "builds and drives unseeded and seeded Android hybrid APKs on an attached Android emulator to verify exact history depth and refuse spurious native history entries"]
 fn android_spurious_history_entries_and_seeded_regression() {
-    let root = repo_root();
     verify_hostless_history_entries();
 
     let serial = pick_available_device();
@@ -411,8 +411,17 @@ fn android_spurious_history_entries_and_seeded_regression() {
     .expect("write app.json");
     fs::write(app_dir.join("app.contract"), HISTORY_PROBE_APP).expect("write app.contract");
 
-    let unseeded_apk = stage.path().join("history-probe-unseeded.apk");
-    build(&root, &app_dir, &unseeded_apk, None);
+    let [unseeded_apk, seeded_apk] = seeded::build_apks(
+        &app_dir,
+        "ExactActivity.kt",
+        &[(
+            "sessionHandle = h",
+            "sessionHandle = h\n                Native.open(h, \"/step1\", nowMs())",
+        )],
+        &["--core"],
+    )
+    .try_into()
+    .unwrap();
 
     let _installed = InstalledApk {
         serial: &serial,
@@ -424,22 +433,6 @@ fn android_spurious_history_entries_and_seeded_regression() {
         "unseeded Android APK must preserve exact history depth on open, replace, and Back",
     );
 
-    let activity = root.join("android/hybrid/app/src/main/java/exact/android/ExactActivity.kt");
-    let original = fs::read_to_string(&activity).unwrap();
-    let anchor = "sessionHandle = h";
-    assert_eq!(original.matches(anchor).count(), 1);
-    let seeded = stage.path().join("ExactActivity.kt");
-    fs::write(
-        &seeded,
-        original.replace(
-            anchor,
-            "sessionHandle = h\n                Native.open(h, \"/step1\", nowMs())",
-        ),
-    )
-    .unwrap();
-    let seeded_apk = stage.path().join("history-probe-seeded.apk");
-    build(&root, &app_dir, &seeded_apk, Some((&activity, &seeded)));
-
     let seed_err = drive_history_journey(&serial, &seeded_apk)
         .expect_err("seeded APK adding an extra native history entry on load must be refused");
     assert_eq!(
@@ -449,48 +442,4 @@ fn android_spurious_history_entries_and_seeded_regression() {
     eprintln!();
     eprintln!("seed refused: android-spurious-history-entries :: {seed_err}");
     assert_eq!(SEED_NAME, "android-spurious-history-entries");
-}
-
-fn build(root: &Path, app: &Path, out: &Path, replacement: Option<(&Path, &Path)>) {
-    let script = root.join("android/hybrid/build.sh");
-    let mut cmd = if let Some((original, seeded)) = replacement {
-        // Substitute one selected input before the builder records sources for the host cache.
-        let recipe = fs::read_to_string(&script).unwrap();
-        let handoff = r#"printf '%s\0' "$@" > "$stage/kt-sources.list""#;
-        assert_eq!(recipe.matches(handoff).count(), 1);
-        let overlay = r#"
-probe_count=0
-for probe_source do
-    shift
-    if [ "$probe_source" = "$probe_original" ]; then
-        probe_source=$probe_seeded
-        probe_count=$((probe_count + 1))
-    fi
-    set -- "$@" "$probe_source"
-done
-[ "$probe_count" = 1 ] || { echo "Expected one $probe_original in the Kotlin inputs" >&2; exit 1; }
-"#;
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(recipe.replace(handoff, &format!("{overlay}{handoff}")))
-            .arg(&script)
-            .env("probe_original", original)
-            .env("probe_seeded", seeded);
-        cmd
-    } else {
-        Command::new(&script)
-    };
-    let status = cmd
-        .current_dir(root)
-        .arg(app)
-        .arg("--out")
-        .arg(out)
-        .args(["--profile", "release", "--core"])
-        .status()
-        .expect("run android/hybrid/build.sh");
-    assert!(
-        status.success() && out.is_file(),
-        "build {}: {status}",
-        out.display()
-    );
 }

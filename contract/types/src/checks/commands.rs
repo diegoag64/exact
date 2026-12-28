@@ -107,10 +107,44 @@ pub(super) fn save_file_args(
     Ok(())
 }
 
-/// `share(title=, text=, html=, url=, files=)` (LLP 1069.003 D1; LLP 1125 D12):
+/// `showFile(path, title=)` (LLP 1069.012): the `app:/` file, then the name that the viewer
+/// shows. Whether a grant covers the path is the host's to refuse.
+pub(super) fn show_file_args(
+    args: &[Expr],
+    scope: &Scope,
+    shapes: &Shapes,
+    span: Span,
+) -> Result<(), TypeError> {
+    let wrong = |at, why: &str| {
+        err(
+            "type-show-file-argument",
+            format!("`showFile` takes an `app:/` path and an optional name, `showFile(\"app:/data/plan.pdf\", title=\"Plan.pdf\")`{why}"),
+            at,
+        )
+    };
+    let (path, title) = match args {
+        [Expr::NamedArg(..), ..] => return wrong(span, ""),
+        [path] => (path, None),
+        [path, Expr::NamedArg(name, title, _)] if name == "title" => (path, Some(title.as_ref())),
+        _ => return wrong(span, ""),
+    };
+    for arg in [Some(path), title].into_iter().flatten() {
+        let t = infer(arg, scope, shapes)?;
+        if Ty::String.unify(&t).is_none() {
+            return wrong(arg.span(), &format!(", both strings, not `{t}`"));
+        }
+    }
+    match path {
+        Expr::Str(s, at) if !s.starts_with("app:/") => wrong(*at, &format!(", not \"{s}\"")),
+        _ => Ok(()),
+    }
+}
+
+/// `share(title=, text=, html=, url=, files=, preview=)` (LLP 1069.003 D1; LLP 1125 D12):
 /// the Web Share API's member names, named only, at least one of `text`,
 /// `url` and `files`; each a string but `files`, a list of strings. `html` is
-/// a second version of `text`, which a receiver of plain text gets. A
+/// a second version of `text`, which a receiver of plain text gets. `preview`
+/// is the element that the sheet shows in place of what it sends. A
 /// literal file is an `app:/` path or an element's `"#id"`. Whether `url`
 /// is absolute and whether the grants cover a path are the host's to
 /// refuse: a value is not known here.
@@ -120,7 +154,7 @@ pub(super) fn share_args(
     shapes: &Shapes,
     span: Span,
 ) -> Result<(), TypeError> {
-    const NAMES: [&str; 5] = ["title", "text", "html", "url", "files"];
+    const NAMES: [&str; 6] = ["title", "text", "html", "url", "files", "preview"];
     let mut seen = BTreeSet::new();
     for arg in args {
         let Expr::NamedArg(name, value, at) = arg else {
@@ -134,7 +168,7 @@ pub(super) fn share_args(
             return err(
                 "type-share-argument",
                 format!(
-                    "`share` has no argument `{name}`; it takes title=, text=, html=, url= and files="
+                    "`share` has no argument `{name}`; it takes title=, text=, html=, url=, files= and preview="
                 ),
                 *at,
             );
@@ -157,6 +191,15 @@ pub(super) fn share_args(
                 format!("`{name}=` is a string, not `{t}`"),
                 value.span(),
             );
+        }
+        if let ("preview", Expr::Str(s, at)) = (name.as_str(), value.as_ref()) {
+            if s.strip_prefix('#').is_none_or(str::is_empty) {
+                return err(
+                    "type-share-argument",
+                    format!("`preview=` takes an element's `\"#id\"`, not \"{s}\""),
+                    *at,
+                );
+            }
         }
     }
     if seen.contains("html") && !seen.contains("text") {
@@ -186,6 +229,17 @@ pub(crate) fn share_send(
     span: Span,
 ) -> Result<Vec<Ty>, TypeError> {
     share_args(args, scope, shapes, span)?;
+    for arg in args {
+        if let Expr::NamedArg(name, _, at) = arg {
+            if name == "preview" {
+                return err(
+                    "type-share-argument",
+                    "a `share` sent to a mutation takes no `preview=`. Call `share(…)` without `send`, or leave `preview=` out",
+                    *at,
+                );
+            }
+        }
+    }
     if *result != Ty::String {
         return err(
             "type-share-outcome",

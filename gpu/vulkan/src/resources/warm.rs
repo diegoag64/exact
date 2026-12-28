@@ -211,6 +211,8 @@ impl Kit {
             (stage, module.raw, CString::new("main").unwrap())
         };
         Prepared {
+            coarse: false,
+            constants: None,
             desc: self.desc.clone(),
             stages: vec![
                 stage(vk::ShaderStageFlags::VERTEX, &self.modules[0]),

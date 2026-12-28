@@ -95,7 +95,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             };
             let swipes = self.session.as_mut().and_then(Session::open_swipes_mut);
             let swipe = swipes.expect("the open swipe's state").swap_remove(at);
-            let now = self.prepare_input();
+            let now = self.prepare_input(Some(swipe.row));
             let session = self.session.as_mut().expect("committed session");
             let (action, result) = session.run_held(swipe.closed, now);
             verdict = self.finish_input(swipe.row, Toggle, Some(action), result, writes);

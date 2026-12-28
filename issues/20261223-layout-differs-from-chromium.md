@@ -151,10 +151,13 @@ does not align blocks with `justify-self`, and where it differs from both the li
   again larger: in a 320px column, a 1:2 item around `height: 50%` at 3:2 is 480 by 960px there and
   320 by 640px here. Where the item is a grid or lanes, all three can differ: each width follows a height
   that follows a width, and the specification does not say where to stop.
-- A percentage height in a box with a ratio resolves against the height that the box has in the end.
-  Its content can raise that above the ratio's height, which Chromium uses: a box 120px wide at 2:1
-  around 67.5px of content and a box with `min-height: 100%` is 127.5px high, and the inner box as high here
-  and in Firefox, and 60px high in Chromium.
+- A percentage height in a box with a ratio can refer to the height from the ratio or to the one that the
+  box has in the end. The two differ only if its content is higher than the ratio allows, as a longer
+  caption over an image can be. A box 120px wide at 2:1 around 67.5px of content and a box of
+  `height: 100%` is 127.5px high.
+  - In a row directly in a block, the inner box is 60px high, as in Chromium. In Firefox it is 127.5px high.
+  - In a row that is an item of a column, a row or a grid, it is 127.5px high, as in Firefox. In Chromium
+    it is 60px high.
 - A box with a ratio, a width of its own and a flex basis widens its row by its automatic minimum, which
   follows the height of the row (CSS Flexbox 1 §4.5). In Chromium the row can be 0px wide around it: in a
   column that does not stretch, a row 87px high around `width: 20px; flex-basis: 0` at 3:1 is 20px wide
@@ -167,6 +170,12 @@ does not align blocks with `justify-self`, and where it differs from both the li
 - A percentage height without a basis gives a flex container or a grid with a ratio no minimum height
   from its content. This follows Chromium, as blocks do. CSS Sizing 4 §4.3 gives the minimum, and so
   does Firefox for blocks and grids.
+- In a block in a grid's row, a grid with `min-height: 100%` gives a box with a ratio in it its width
+  from the row's height. In a 320px grid of two `auto` columns, 40px by 60px beside such a block around
+  a square, the second column is 210px wide here and 140px in both browsers. CSS Grid 2 §12.1 step 3
+  sizes the columns again, once, if the rows change what an item contributes, and its note names an item
+  whose child has an `aspect-ratio`. Chromium does so with `height: 100%` in place of the minimum, and
+  gives the 210px then. Firefox gives no grid a width from its height.
 - Without a width, a grid takes the percentages of repeated tracks from its minimum width, as
   Chromium does. CSS Grid 2 §7.2.3.2 names no basis, and Firefox takes none.
 - `align-content` in a flex container can differ by up to 0.25px, from another order of rounding.

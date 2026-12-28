@@ -441,3 +441,22 @@ fn a_label_selects_the_presenter_that_forwards_clicks_to_the_field() {
         assert_eq!(app.provider(&plan), Provider::Commands, "{field}");
     }
 }
+
+#[test]
+fn replacing_a_dropdown_model_blocks_selection_until_the_bound_position_is_set() {
+    let source = include_str!("../../src/desktop/forms.rs");
+    let (_, update) = source.split_once("pub fn update(&self, choices:").unwrap();
+    let (mut update, _) = update.split_once("\n    }").unwrap();
+    for step in [
+        ".selected",
+        ".map_or(gtk4::INVALID_LIST_POSITION, |i| i as u32)",
+        "block_signal(&self.selection)",
+        "set_model(Some(&model))",
+        "set_selected(index)",
+        "unblock_signal(&self.selection)",
+    ] {
+        (_, update) = update
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing {step}"));
+    }
+}

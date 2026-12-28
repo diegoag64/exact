@@ -2,13 +2,24 @@
 use super::*;
 
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
-    plan.handlers.iter().map(|handler| handler.event).collect()
+    let mut kinds: Vec<_> = plan.handlers.iter().map(|handler| handler.event).collect();
+    // The `error` of a folder input is a plain listener. The event runtime knows only a player's.
+    if kinds.contains(&EventKind::Error)
+        && !(plan.nodes.iter()).any(|node| {
+            handles(plan, &node, EventKind::Error) && !exact_core_plan::file_input(plan, &node)
+        })
+    {
+        kinds.retain(|kind| *kind != EventKind::Error);
+    }
+    kinds
 }
 /// The names of the media events that the document sends to `node`. The events of a native view
-/// and of a canvas come from their modules.
+/// and of a canvas come from their modules, and `error` of a file input from the picker's script.
 pub(crate) fn media(plan: &Plan, node: &NodesRow) -> Vec<&'static str> {
     use exact_kernel_style::NodeType::{Canvas, NativeView};
-    if [NativeView as u8, Canvas as u8].contains(&node.node_type) {
+    if [NativeView as u8, Canvas as u8].contains(&node.node_type)
+        || exact_core_plan::file_input(plan, node)
+    {
         return vec![];
     }
     node.handlers
@@ -142,6 +153,13 @@ pub(crate) fn optional_fields(plan: &Plan, record: &str) -> String {
         Some(match field {
             // The templates of the pointer payload write these.
             "isPrimary" | "characterRange" => return None,
+            "samples" => concat!(
+                ",cancelled||e.type==='contextmenu'?[]:",
+                "(s=> (s?.length?s:[e]).map(p=>[p.clientX-box.left-node.clientLeft,",
+                "p.clientY-box.top-node.clientTop,p.timeStamp]))",
+                "(e.type==='pointermove'&&e.getCoalescedEvents?.())"
+            )
+            .into(),
             "target" if record == "KeyboardEvent" => ",e.target.id??''".into(),
             // A label is an element of its own, which the author cannot name.
             "target" => format!(",{source}.target.closest?.('[id]')?.id??''"),

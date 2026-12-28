@@ -10,6 +10,8 @@ import android.text.Spannable
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.LineHeightSpan
+import android.text.style.UpdateLayout
+import android.widget.EditText
 import android.widget.TextView
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -86,24 +88,94 @@ internal class LineBoxes(
 internal fun Layout.placedLines(): LineBoxes? =
     (text as? Spanned)?.getSpans(0, text.length, LineBoxes::class.java)?.firstOrNull()
 
-/** Gives the lines of a text the height of their fonts, if one of these has a line gap. */
-internal inline fun placeLines(text: Spannable, paint: TextPaint, density: Float, end: () -> Int) {
-    if (!paint.hasLineGap && !text.hasInlineGap()) return
+/** Gives the lines of a text the height of their fonts, if one of these has a line gap. Returns whether it has. */
+internal inline fun placeLines(text: Spannable, paint: TextPaint, density: Float, end: () -> Int): Boolean {
+    if (!paint.hasLineGap && !text.hasInlineGap()) return false
     text.setSpan(LineBoxes(paint, density, end()), 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+    return true
 }
 
 /** The px between the baselines of an editor's lines, without the gap that `lineHeight` counts. */
 internal val TextView.linePitchPx: Int get() = lineHeight - paint.fontMetricsInt.leading
 
 /**
+ * Makes an editor's line higher for a glyph of a taller font. The other lines keep the platform's
+ * own height, and with it the caret. [box] is the line of the editor's font, [above] the px that
+ * the editor has over its first line, and [room] the px between the box and the platform's line.
+ */
+internal class TallLines(
+    val paint: TextPaint, val box: LineBox, val density: Float, val above: Int, val room: Int,
+) : LineHeightSpan, UpdateLayout {
+    private var raisedEnd = -1
+    private var ascent = 0
+    private var descent = 0
+
+    override fun chooseHeight(
+        text: CharSequence, start: Int, end: Int, spanstartv: Int, lineHeight: Int, fm: Paint.FontMetricsInt,
+    ) {
+        // Android hands the metrics of a line on to the next one in the paragraph.
+        if (start == raisedEnd && text[start - 1] != '\n') set(fm, ascent, descent)
+        raisedEnd = -1
+        val glyphs = paint.tallGlyphs(text, start, end) ?: return
+        fun px(own: Int, glyph: Int) = (maxOf(own, (glyph / density).roundToInt()) * density).roundToInt()
+        raisedEnd = end
+        ascent = fm.ascent
+        descent = fm.descent
+        // Android adds the room after every line but the last.
+        val after = if (end == text.length && text[end - 1] != '\n') 0 else room - above
+        set(fm, minOf(ascent, above - px(box.above, -glyphs.ascent)), maxOf(descent, px(box.below, glyphs.descent) - after))
+    }
+
+    private fun set(fm: Paint.FontMetricsInt, ascent: Int, descent: Int) {
+        fm.ascent = ascent
+        fm.descent = descent
+        fm.top = ascent
+        fm.bottom = descent
+    }
+}
+
+/**
+ * The px that a taller glyph adds to the last line of [layout] for the room that Android leaves out there. The lines
+ * round one by one and their measured height once, so these can be more than the frame has.
+ */
+internal fun TextView.lastLineRoom(layout: Layout): Int {
+    val text = text as? Spanned ?: return 0
+    val lines = text.getSpans(0, text.length, TallLines::class.java).firstOrNull() ?: return 0
+    val raised = layout.getLineDescent(layout.lineCount - 1) - paint.fontMetricsInt.descent
+    return raised.coerceIn(0, lines.room - lines.above)
+}
+
+internal inline fun EditText.keepTallLines(change: () -> Unit) {
+    val lines = text?.getSpans(0, length(), TallLines::class.java)?.firstOrNull()
+    change()
+    if (lines == null) return
+    syncTallLines(lines)
+    // A content-sized editor decides in its layout whether the higher lines scroll.
+    requestLayout()
+}
+
+internal fun TextView.syncTallLines(next: TallLines?) {
+    val text = text as? Spannable ?: return
+    val old = text.getSpans(0, text.length, TallLines::class.java).firstOrNull()
+    if (next != null && old != null && old.paint === next.paint && old.density == next.density &&
+        old.above == next.above && old.room == next.room && old.box.above == next.box.above &&
+        old.box.below == next.box.below && text.getSpanStart(old) == 0 && text.getSpanEnd(old) == text.length
+    ) return
+    if (old != null) text.removeSpan(old)
+    if (next != null) text.setSpan(next, 0, text.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+}
+
+/**
  * Gives the lines of a multiline editor the normal height of its font, and returns the px to add
- * above them. Room between the lines leaves the caret and the selection the editor's own. A glyph
- * from another font leaves its line as high as the others.
+ * above them. Room between the lines leaves the caret and the selection the editor's own.
  */
 internal fun syncFontLines(node: SceneNode, edit: TextView, density: Float, room: Int): Int {
     val grows = node.growsWithContent
     val line = lineOf(node.lineHeight)
-    if (if (grows) line > 0f else !node.isFieldMultiline) return 0
+    if (if (grows) line > 0f else !node.isFieldMultiline) {
+        edit.syncTallLines(null)
+        return 0
+    }
     val paint = edit.paint
     val natural = paint.fontMetricsInt
     val box = if (line == 0f && paint.hasLineGap) paint.lineBox(density) else null
@@ -111,7 +183,9 @@ internal fun syncFontLines(node: SceneNode, edit: TextView, density: Float, room
     val add = (pitch - (natural.descent - natural.ascent)).coerceAtLeast(0).toFloat()
     if (edit.lineSpacingExtra != add + room) edit.setLineSpacing(add + room, 1f)
     if (!grows && edit.isFallbackLineSpacing != (box == null)) edit.isFallbackLineSpacing = box == null
-    return if (box == null) 0 else ((box.above * density).roundToInt() + natural.ascent).coerceIn(0, add.toInt())
+    val above = if (box == null) 0 else ((box.above * density).roundToInt() + natural.ascent).coerceIn(0, add.toInt())
+    edit.syncTallLines(box?.let { TallLines(paint, it, density, above, add.toInt()) })
+    return above
 }
 
 /**

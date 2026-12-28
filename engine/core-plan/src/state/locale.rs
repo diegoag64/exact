@@ -150,6 +150,99 @@ pub(super) fn project(
     data.replace_resolved_locale(tag.to_owned())
 }
 
+/// The table supplies the defaults at each launch root. The cascade carries them to children
+/// and keeps an explicit language or direction independent of the other.
+pub(super) fn root_style(
+    turn: &mut Turn<'_>,
+    plan: &Plan,
+    site: SlotId,
+    node: &exact_plan::NodesRow,
+    tag: &str,
+) -> Result<(), CoreFault> {
+    use crate::sites::{node_bindings, BindingKey};
+    use crate::vocab::PropId;
+    use exact_core::style_ir::{Language, StyleOperand, StylePropId, StyleValue};
+
+    root_direction(turn, plan, site, tag)?;
+    if exact_core::style_ir::TEXT_LANGUAGE
+        && !node_bindings(plan, node).any(|b| b.is_prop(PropId::Lang))
+    {
+        let language = Language::new(exact_schema::Language::parse(tag).bytes());
+        turn.set_style_value(
+            site,
+            StylePropId::LANGUAGE,
+            Some(StyleOperand::Value(StyleValue::Language(language))),
+        )?;
+    }
+    Ok(())
+}
+
+/// A computed direction can clear its declaration in the same turn that changes the table.
+pub(super) fn restore_direction(
+    turn: &mut Turn<'_>,
+    site: SlotId,
+    staging: &data::Staging<'_>,
+) -> Result<(), CoreFault> {
+    if let Some(id) = staging.plan.locale {
+        if turn.layout_parent(site).is_none() {
+            let index = id.0 as usize;
+            let tag = staging
+                .candidate
+                .changes
+                .get(&index)
+                .unwrap_or(&staging.state.graph.slots[index].value)
+                .as_str()
+                .ok_or(CoreFault::TypeMismatch)?;
+            root_direction(turn, staging.plan, site, tag)?;
+        }
+    }
+    Ok(())
+}
+
+fn root_direction(
+    turn: &mut Turn<'_>,
+    plan: &Plan,
+    site: SlotId,
+    tag: &str,
+) -> Result<(), CoreFault> {
+    use exact_core::style_ir::{Direction, StyleOperand, StylePropId, StyleValue};
+
+    if matches!(
+        turn.inline_style_value(site, StylePropId::DIRECTION),
+        None | Some(StyleOperand::Implied(_))
+    ) {
+        let direction = if plan.direction_in(tag) == "rtl" {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        };
+        turn.set_style_value(
+            site,
+            StylePropId::DIRECTION,
+            Some(StyleOperand::Implied(StyleValue::Direction(direction))),
+        )?;
+    }
+    Ok(())
+}
+
+/// Static sites are consecutive in launch order. Region members inherit from those sites.
+pub(super) fn restyle(
+    turn: &mut Turn<'_>,
+    plan: &Plan,
+    sites: &Sites,
+    tag: &str,
+) -> Result<(), CoreFault> {
+    for index in 0..plan.nodes.len() {
+        let site = SlotId::initial(index as u32);
+        let Some(id) = sites.node(site) else { break };
+        let node = plan.node(id);
+        if node.parent.is_none() {
+            root_style(turn, plan, site, &node, tag)?;
+        }
+    }
+    Ok(())
+}
+
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// The resolved table and its baked script direction.
     pub fn locale(&self) -> Option<(&str, crate::Direction)> {

@@ -159,6 +159,7 @@ fn a_color_well_publishes_its_value_and_delivers_each_event() {
   view:
     column align-items="flex-start":
       input type="color" value=tint input=preview change=save readonly=true aria-label="Tint" testId="tint"
+      input type="color" alpha=true value="#ffff004d" input=preview change=save aria-label="Highlight" testId="highlight"
       text log testId="log"
 "##,
     )
@@ -185,6 +186,16 @@ fn a_color_well_publishes_its_value_and_delivers_each_event() {
         id
     };
     let (tint, log) = (find("tint"), find("log"));
+    let highlight = find("highlight");
+    assert!(scene.row::<exact_scene::FormControl>(tint).is_none());
+    assert_eq!(
+        scene
+            .row::<exact_scene::FormControl>(highlight)
+            .unwrap()
+            .0
+            .flags,
+        exact_scene::FormControl::COLOR_ALPHA
+    );
     let text = |scene: &Snapshot, id| scene.row::<exact_scene::Text>(id).unwrap().1.clone();
     let node = scene.item(tint).unwrap().node;
     assert_eq!(node.kind, Kind::Color as u32);
@@ -222,12 +233,32 @@ fn a_color_well_publishes_its_value_and_delivers_each_event() {
         engine.run()
     };
     assert_eq!(typed("red"), Verdict::CommitRefused);
+    assert_eq!(typed("#ffff0099"), Verdict::CommitRefused);
     assert_eq!(typed("#00ff00"), Verdict::Accepted);
     apply_next(&mut engine, &mut scene);
     assert_eq!(
         text(&scene, log),
         format!("{drag}input #00ff00;change #00ff00;")
     );
+    for (value, verdict) in [
+        ("#FFFF0099", Verdict::CommitRefused),
+        ("#ffff0", Verdict::CommitRefused),
+        ("#ffff0000", Verdict::Accepted),
+        ("#ffff00", Verdict::Accepted),
+    ] {
+        assert_eq!(
+            engine.post(Event::Text {
+                node: highlight,
+                text: value.into()
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), verdict);
+    }
+    apply_next(&mut engine, &mut scene);
+    // Six digits are an opaque colour, and the well answers with eight.
+    let faded = "input #ffff0000;change #ffff0000;input #ffff00ff;change #ffff00ff;";
+    assert!(text(&scene, log).ends_with(faded));
 }
 
 #[test]
@@ -530,43 +561,225 @@ fn date_suggestions_follow_the_list_without_changing_the_day() {
 
 #[cfg(any(exact_show_picker, not(exact_core_product)))]
 #[test]
-fn only_a_press_can_open_one_picker() {
+fn a_press_or_key_opens_one_picker_and_only_its_mount_gets_the_result() {
     use exact_core_engine::HostCommand::{Blur, ShowPicker};
     let plan = contract::compile(
         r#"component App:
+  state shown = true
+  action remove:
+    shown = false
+  action key(k: string):
+    showPicker("time")
+    showPicker("file")
+  action files(items: Picked[]):
+    blur()
   action choose:
     showPicker("file")
     showPicker("time")
     blur()
   view:
     column:
-      button "Choose" press=choose testId="choose"
-      input type="file" id="file" cancel=choose aria-label="Attachment" testId="attachment"
+      button "Choose" press=choose keydown=key testId="choose"
+      button "Remove" press=remove testId="remove"
+      button "Menu" popovertarget="choices"
+      column id="choices" popover="auto" role="menu":
+        button "Import" press=choose testId="item" popovertarget="choices" popovertargetaction="hide"
+      if shown:
+        input type="file" id="file" display="none" change=files cancel=choose aria-label="Attachment" testId="attachment"
       input type="time" id="time" aria-label="Time"
 "#,
     )
     .unwrap();
-    let (mut engine, mut scene, nodes) = mount(plan, &["choose", "attachment"]);
+    let (mut engine, mut scene, nodes) = mount(plan, &["choose", "attachment", "remove", "item"]);
+    engine.install_key_receiver();
     let file = nodes[1];
-    let cancel = Event::Native {
+    let native = |node, kind, value: &str| Event::Native {
         target: Target::new(
             scene.header.revision,
-            file,
-            scene.item(file).unwrap().node.generation,
+            node,
+            scene.item(node).unwrap().node.generation,
         ),
-        kind: NativeEvent::FileCancel,
+        kind,
         request: 0,
-        value: String::new(),
+        value: value.into(),
     };
-    let press = Event::Press { node: nodes[0] };
+    let key = |node| native(node, NativeEvent::Key, "Enter\nEnter\nfalse\nfalse");
+    let picker = |node, file_only| ShowPicker {
+        id: file,
+        opener: [node, scene.item(node).unwrap().node.generation],
+        file_only,
+    };
     for (event, expected) in [
-        (press.clone(), vec![ShowPicker(file), Blur]),
-        (cancel, vec![Blur]),
-        (press, vec![ShowPicker(file), Blur]),
+        (key(nodes[0]), vec![picker(nodes[0], true)]),
+        (native(file, NativeEvent::FileCancel, ""), vec![Blur]),
+        (
+            native(nodes[3], NativeEvent::Activate, ""),
+            vec![picker(nodes[3], false), Blur],
+        ),
+        (
+            Event::Press { node: nodes[0] },
+            vec![picker(nodes[0], false), Blur],
+        ),
     ] {
         assert_eq!(engine.post(event), Verdict::Queued);
         assert_eq!(engine.run(), Verdict::Accepted);
         apply_next(&mut engine, &mut scene);
         assert_eq!(engine.take_host_commands(), expected);
     }
+    let generation = scene.item(file).unwrap().node.generation;
+    for remove in [false, true] {
+        if remove {
+            assert_eq!(
+                engine.post(Event::Press { node: nodes[2] }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            apply_next(&mut engine, &mut scene);
+            assert!(scene.item(file).is_none());
+        }
+        // First try the right number with the wrong generation, then the original after removal.
+        let target = Target::new(
+            scene.header.revision,
+            file,
+            if remove { generation } else { generation + 1 },
+        );
+        let answer = Event::Native {
+            target,
+            kind: NativeEvent::ControlChange,
+            request: 0,
+            value: ["app:/tmp/picked/a/0", "one.txt", "text/plain", "1"].join("\0"),
+        };
+        assert_eq!(engine.post(answer), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Dropped);
+        assert!(engine.take_host_commands().is_empty());
+    }
+}
+
+#[cfg(any(exact_show_picker, not(exact_core_product)))]
+#[test]
+fn a_command_waits_for_the_projection_of_its_action() {
+    use exact_core_engine::HostCommand::ShowPicker;
+    for (commands, opens) in [
+        (["late", "gone"], "late"),
+        (["late", "file"], "late"),
+        (["once", "file"], "file"),
+    ] {
+        let [first, second] = commands;
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state shown = false
+  action choose(prefix: string):
+    shown = true
+    showPicker(prefix + "{first}")
+    showPicker(prefix + "{second}")
+  view:
+    column:
+      button "Choose" press=choose("") testId="choose"
+      input type="file" id="file" display="none" aria-label="File" testId="file"
+      input type="file" id="once" disabled=shown display="none" aria-label="Once" testId="once"
+      if shown:
+        input type="file" id="late" display="none" aria-label="Late" testId="late"
+"#
+        ))
+        .unwrap();
+        let (mut engine, mut scene, nodes) = mount(plan, &["choose"]);
+        assert_eq!(
+            engine.post(Event::Press { node: nodes[0] }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.take_host_commands(), [], "{commands:?}");
+        let revision = engine.take_revision().unwrap().unwrap();
+        scene.apply(&revision).unwrap();
+        let shown = Acknowledgement {
+            session: revision.header.session,
+            generation: revision.header.generation,
+            revision: revision.header.revision,
+        };
+        assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+        let test_id = opens.into();
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id }) else {
+            panic!("missing {opens}")
+        };
+        let opened = engine.take_acknowledged_host_commands(shown);
+        assert!(
+            matches!(opened[..], [ShowPicker { id, .. }] if id == node),
+            "{commands:?}: {opened:?}"
+        );
+    }
+}
+
+#[test]
+fn multiple_dates_round_trip_local_days_in_range() {
+    let plan = contract::compile(r#"component App:
+  state days: string[] = []
+  view:
+    column:
+      input type="date" multiple=true min="2026-03-08" max="2026-04-02" bind=days aria-label="Days off" testId="days"
+      text days.join("/") testId="chosen"
+"#).unwrap();
+    let (mut engine, mut scene, ids) = mount(plan, &["days", "chosen"]);
+    let [field, chosen] = ids[..] else {
+        unreachable!()
+    };
+    assert_eq!(scene.item(field).unwrap().node.height, 360.);
+    assert_eq!(
+        scene
+            .row::<exact_scene::FormControl>(field)
+            .unwrap()
+            .0
+            .flags,
+        64 | 24
+    );
+    for (text, expected) in [
+        ("2026-03-07", Verdict::Dropped),
+        ("2026-03-08,2026-04-03", Verdict::Dropped),
+        ("2026-03-08,2026-03-08", Verdict::Dropped),
+        ("2026-03-08,2026-04-02", Verdict::Accepted),
+        ("2026-04-02", Verdict::Accepted),
+        ("", Verdict::Accepted),
+    ] {
+        let target = Target::new(
+            scene.header.revision,
+            field,
+            scene.item(field).unwrap().node.generation,
+        );
+        assert_eq!(
+            engine.post(Event::Native {
+                target,
+                kind: NativeEvent::ControlChange,
+                value: text.into(),
+                request: 0,
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), expected, "{text}");
+        if expected == Verdict::Accepted {
+            apply_next(&mut engine, &mut scene);
+            assert_eq!(
+                scene
+                    .row::<exact_scene::Text>(chosen)
+                    .map_or("", |r| r.1.as_str()),
+                text.replace(',', "/")
+            );
+        }
+    }
+}
+
+#[test]
+fn multiple_dates_use_the_authored_height() {
+    let plan = contract::compile(
+        r#"style Tall:
+  height=420
+component App:
+  view:
+    column:
+      input type="date" multiple=true class=Tall aria-label="Days off" testId="class"
+      input type="date" multiple=true class=Tall height=400 aria-label="Work days" testId="inline"
+"#,
+    )
+    .unwrap();
+    let (_, scene, ids) = mount(plan, &["class", "inline"]);
+    assert_eq!(scene.item(ids[0]).unwrap().node.height, 420.);
+    assert_eq!(scene.item(ids[1]).unwrap().node.height, 400.);
 }

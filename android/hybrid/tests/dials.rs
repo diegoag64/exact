@@ -30,6 +30,7 @@ dials
 theme
   surface.page = light-dark(oklch(0.985 0.005 hue), oklch(0.17 0.015 hue))
   brand.fill = light-dark(oklch(0.54 calc(0.11 + 0.1 * pow(max(0, cos((hue - 295) * 1deg)), 3)) hue), oklch(0.8 0.15 hue))
+  AccentColor = light-dark(oklch(0.565 0.15 hue), oklch(0.8 0.15 hue))
 "
     )
 }
@@ -75,6 +76,33 @@ const PLACES: &str = r##"component App:
         input type="range" min=0 max=360 step=1 value=dial("hue") input=pick aria-label="Hue here" testId="hue-here"
 "##;
 
+/// What takes the accent: the controls that Android draws, and each paint in a role of it.
+const ACCENTS: &str = r##"component App:
+  state on = true
+  action pick(value: number):
+    setDial("hue", value)
+  action flip(value: bool):
+    on = value
+  view:
+    column testId="page":
+      input type="range" min=0 max=360 step=1 value=dial("hue") input=pick aria-label="Hue" testId="hue"
+      input type="checkbox" switch checked=on change=flip aria-label="Switch" testId="switch"
+      button "Go" buttonStyle="bordered-prominent" press=pick(100) testId="go"
+      input value="Entry" aria-label="Entry" caret-color="AccentColor" testId="field"
+      text "Words" color="AccentColor" testId="words"
+      text "Linked" color="LinkText" testId="linked"
+      link "Link" href="https://example.com" testId="link"
+      column background-color="AccentColor" testId="fill":
+        text "On" color="AccentColorText" testId="on"
+      column border="1px solid AccentColor" height=9 testId="edge"
+      column accent-color="#cc4411":
+        input type="checkbox" switch checked=on change=flip aria-label="Own" testId="own"
+        column background-color="AccentColor" height=9 testId="own-fill"
+        column accent-color="auto":
+          input type="checkbox" switch checked=on change=flip aria-label="Auto" testId="auto"
+          column background-color="AccentColor" height=9 testId="auto-fill"
+"##;
+
 fn compile(design: &str, source: &str) -> Plan {
     let app = tempfile::tempdir().unwrap();
     std::fs::write(app.path().join("app.forma"), design).unwrap();
@@ -96,7 +124,11 @@ struct Page {
 
 impl Page {
     fn open(hue: u32, dark: bool) -> Self {
-        let plan = compile(&design(hue), PLACES).encode();
+        Self::of(PLACES, hue, dark)
+    }
+
+    fn of(source: &str, hue: u32, dark: bool) -> Self {
+        let plan = compile(&design(hue), source).encode();
         let insets = SafeAreaInsets {
             top: 48.,
             bottom: 24.,
@@ -241,6 +273,45 @@ fn every_place_has_the_colours_of_an_app_that_starts_at_the_value() {
             assert_eq!(node("label").text_color, surface, "{at}");
         }
         same(&page, &twin);
+    }
+}
+
+/// The accent in light and in dark, at 295 and at 120.
+const ACCENT: [[u32; 2]; 2] = [[0xff7e60c3, 0xffc5a9ff], [0xff6c8100, 0xffb2cb52]];
+
+#[test]
+fn every_control_and_paint_in_the_accent_follows_the_dial() {
+    for dark in [false, true] {
+        let mut page = Page::of(ACCENTS, 295, dark);
+        let twin = Page::of(ACCENTS, 120, dark);
+        for (hue, accents) in [(295, ACCENT[0]), (120, ACCENT[1])] {
+            page.slide("hue", hue);
+            let accent = accents[usize::from(dark)];
+            let at = format!("{hue}, dark {dark}");
+            for name in ["hue", "switch", "auto"] {
+                assert_eq!(page.node(name).text_color, accent, "{name} {at}");
+            }
+            assert_eq!(page.node("own").text_color, 0xffcc4411, "{at}");
+            assert_eq!(page.node("go").background, accent, "{at}");
+            assert_eq!(page.node("field").caret_color, Some(accent), "{at}");
+            for name in ["words", "linked"] {
+                assert_eq!(page.node(name).text_color, accent, "{name} {at}");
+            }
+            let label = page.node("link").children[0];
+            assert_eq!(page.mirror.nodes[&label].text_color, accent, "{at}");
+            for name in ["fill", "auto-fill"] {
+                assert_eq!(page.node(name).background, accent, "{name} {at}");
+            }
+            assert_eq!(page.node("own-fill").background, 0xffcc4411, "{at}");
+            assert_eq!(page.node("edge").border_colors, [accent; 4], "{at}");
+        }
+        same(&page, &twin);
+        // The two inks change places between these hues in light. The dark accent is light.
+        for (hue, light) in [(100, 0xff000000), (270, 0xffffffff)] {
+            page.slide("hue", hue);
+            let ink = if dark { 0xff000000 } else { light };
+            assert_eq!(page.node("on").text_color, ink, "{hue}, dark {dark}");
+        }
     }
 }
 

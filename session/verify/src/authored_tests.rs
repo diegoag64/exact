@@ -33,7 +33,7 @@ fn a_timer_requesting_a_native_edit_cannot_earn_a_held_claim() {
         contract::tests("test \"replace\"\n  clock +20\n  expect tree has \"draft\"\n").unwrap();
     let carrier = exact_session::built_carrier();
     let app = super::TestApp::new(&dir.0, &carrier);
-    let claim = super::check(&tests[0], app, false, &super::Journal::default());
+    let claim = super::check(&tests[0], app, false, &super::Journal::default()).0;
     let super::Outcome::Unknown { obligation } = claim.outcome() else {
         panic!("{claim}");
     };
@@ -187,7 +187,7 @@ test "missing":
     let carrier = exact_session::built_carrier();
     let app = super::TestApp::new(&dir.0, &carrier);
     for test in tests {
-        let claim = super::check(&test, app, false, &super::Journal::default());
+        let claim = super::check(&test, app, false, &super::Journal::default()).0;
         assert!(matches!(claim.outcome(), super::Outcome::False { .. }), "{claim}");
     }
 }
@@ -212,7 +212,7 @@ fn burst_replays_a_stale_focus_copy_before_the_typescript_answer() {
     .unwrap();
     let carrier = exact_session::built_carrier();
     let app = super::TestApp::new(&dir.0, &carrier);
-    let claim = super::check(&tests[0], app, false, &super::Journal::default());
+    let claim = super::check(&tests[0], app, false, &super::Journal::default()).0;
     let super::Outcome::False { counterexample, .. } = claim.outcome() else {
         panic!("{claim}");
     };
@@ -272,7 +272,7 @@ test "focus only":
     .unwrap();
     let carrier = exact_session::built_carrier();
     let app = super::TestApp::new(&dir.0, &carrier);
-    let check = |test| super::check(test, app, false, &super::Journal::default());
+    let check = |test| super::check(test, app, false, &super::Journal::default()).0;
     let repeated = check(&tests[0]);
     let unwired = check(&tests[1]);
     let focus = check(&tests[2]);
@@ -304,7 +304,7 @@ fn a_touch_reaches_an_action_that_reads_the_character_under_it() {
             .unwrap();
     let carrier = exact_session::built_carrier();
     let app = super::TestApp::new(&dir.0, &carrier);
-    let claim = super::check(&tests[0], app, false, &super::Journal::default());
+    let claim = super::check(&tests[0], app, false, &super::Journal::default()).0;
     assert!(matches!(claim.outcome(), super::Outcome::Held { .. }), "{claim}");
 }
 
@@ -315,7 +315,7 @@ fn a_mapped_tap_records_its_handler_for_request_assertions() {
     let app = super::TestApp::new(&root, &carrier);
     let tests = read(&root);
     assert!(exact_session::test_driver::checks_requests(&tests[0].steps));
-    let claim = super::check(&tests[0], app, false, &super::Journal::default());
+    let claim = super::check(&tests[0], app, false, &super::Journal::default()).0;
     assert!(matches!(claim.outcome(), super::Outcome::Held { .. }), "{claim}");
 }
 
@@ -332,7 +332,7 @@ fn an_event_from_a_view_that_does_not_listen_is_false() {
     let tests = contract::tests("test \"count\"\n  emit \"count\" strokes with 3\n").unwrap();
     let carrier = exact_session::built_carrier();
     let app = super::TestApp::new(&dir.0, &carrier);
-    let claim = super::check(&tests[0], app, false, &super::Journal::default());
+    let claim = super::check(&tests[0], app, false, &super::Journal::default()).0;
     assert!(matches!(claim.outcome(), super::Outcome::False { .. }), "{claim}");
 }
 
@@ -344,7 +344,7 @@ fn a_failed_expectation_after_deferred_replies_is_false_and_a_failed_step_unknow
         let root = fixtures.join(fixture);
         let app = super::TestApp::new(&root, &carrier);
         for test in read(&root) {
-            let claim = super::check(&test, app, false, &super::Journal::default());
+            let claim = super::check(&test, app, false, &super::Journal::default()).0;
             let outcome = claim.outcome();
             let expected = if test.name.starts_with(untrue) {
                 matches!(outcome, super::Outcome::False { .. })
@@ -381,7 +381,7 @@ fn a_later_unmodeled_input_keeps_an_earlier_replayed_failure() {
 "#
         );
         let tests = contract::tests(&test).unwrap();
-        let claim = super::check(&tests[0], app, false, &super::Journal::default());
+        let claim = super::check(&tests[0], app, false, &super::Journal::default()).0;
         match claim.outcome() {
             super::Outcome::False { .. } if expected == "Closed" => {
                 let report = claim.to_string();

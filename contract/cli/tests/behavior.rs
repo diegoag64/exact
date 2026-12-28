@@ -258,6 +258,7 @@ component App:
             ("android", "scheduleLocal"),
             ("linux", "scheduleLocal"),
             ("macos", "NotificationSettings, notificationSettings"),
+            ("android", "NotificationSettings, notificationSettings"),
             ("web", "PushSubscription, subscribePush"),
             ("android", "PushSubscription, subscribePush"),
             ("web", "unsubscribePush"),
@@ -313,10 +314,10 @@ component App:
     button "Remind" press=remind("/notes/1")
 "#;
     let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
-    for host in ["ios", "android", "linux"] {
+    for host in ["ios", "macos", "android", "linux"] {
         contract::check_plan_target(&plan, host, Some(&map), path).unwrap();
     }
-    for host in ["macos", "web"] {
+    for host in ["windows", "web"] {
         let errors = contract::check_plan_target(&plan, host, Some(&map), path).unwrap_err();
         assert!(errors[0].message.contains("tapUrl"), "{errors:?}");
     }
@@ -381,6 +382,63 @@ fn the_scene_runner_needs_a_presenter_for_computed_outlines() {
 }
 
 #[test]
+fn apple_share_checks_each_literal_against_the_manifest_read_grants() {
+    let dir = std::env::temp_dir().join(format!("contract-share-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let entry = dir.join("app.contract");
+    let source = r##"type Page = { canShareFiles: bool }
+component App:
+  resource page = exactPage() as shape Page
+  state path = "app:/data/words.csv"
+  action send:
+    if page.canShareFiles:
+      share(files=["app:/data/words.csv"])
+      share(text="Words", files=["#card", path, `app:/data/export/words.csv`])
+  view:
+    button "Share" id="card" press=send
+"##;
+    let direct = source
+        .replace("    if page.canShareFiles:\n", "")
+        .replace("      share(", "    share(");
+    let check = |source: &str, grant: &str, host| {
+        let json = serde_json::json!({
+            "app": {"id": "org.example.words", "name": "Words"},
+            "grants": ["storage.files", "media.microphone", grant]
+        });
+        std::fs::write(dir.join("app.json"), json.to_string()).unwrap();
+        let (plan, map) = contract::compile_path_source_mapped(&entry, source).unwrap();
+        contract::check_plan_target(&plan, host, Some(&map), &entry)
+    };
+    let read = "fs.read app:/data";
+    for host in ["ios", "macos"] {
+        check(source, read, host).unwrap();
+        assert_eq!(check(&direct, read, host).unwrap_err().len(), 2);
+        for other in [
+            "fs.write app:/data",
+            "fs.read app:/tmp",
+            "fs.read app:/database",
+        ] {
+            let errors = check(&direct, other, host).unwrap_err();
+            assert_eq!(errors.len(), 2, "{errors:?}");
+        }
+        assert_eq!(
+            check(source, "fs.read app:/tmp", host).unwrap_err().len(),
+            2
+        );
+        for forbidden in ["database", "cache", "data/../cache", "data/%2e%2e"] {
+            let mixed = source.replace("data/export", forbidden);
+            let errors = check(&mixed, read, host).unwrap_err();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].id, "share-file-target");
+            assert_eq!(errors[0].span.line, 8);
+            assert!(errors[0].message.contains("fs.read"));
+        }
+    }
+    assert_eq!(check(&direct, read, "android").unwrap_err().len(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn native_hosts_refuse_the_files_they_cannot_share_where_they_are_written() {
     let path = std::path::Path::new("app.contract");
     let source = r##"component App:
@@ -398,26 +456,16 @@ fn native_hosts_refuse_the_files_they_cannot_share_where_they_are_written() {
     let mut session = contract::CompileSession::new();
     session.set_contract_overlay(path, source);
     let paths = ["\"app:/data/", "\"app:/cache/", "`app:/data/"];
-    let apple = ["cannot share files yet", "canShareFiles", "`text=`"];
-    let android = [
-        "cannot share pictures or files yet",
-        "canShareFiles",
-        "`url=`",
-    ];
-    for (host, words, starts) in [
-        ("ios", apple, &paths[..]),
-        ("macos", apple, &paths),
-        // A list's span is its opening bracket.
-        ("android", android, &["[", "[", "[", "cards"]),
-    ] {
+    let words = ["cannot share files yet", "canShareFiles", "`text=`"];
+    for host in ["ios", "macos", "android"] {
         let errors = session
             .check_target(path, Some(host), &mut Default::default())
             .err()
             .expect("a share with files that the host cannot read");
         let build = contract::check_plan_target(&plan, host, Some(&map), path).unwrap_err();
         assert_eq!(errors, build);
-        assert_eq!(errors.len(), starts.len(), "{errors:?}");
-        for ((error, start), line) in errors.iter().zip(starts).zip(5..) {
+        assert_eq!(errors.len(), paths.len(), "{errors:?}");
+        for ((error, start), line) in errors.iter().zip(paths).zip(5..) {
             assert_eq!(error.span.line, line);
             let text = source.lines().nth(line as usize - 1).unwrap();
             let entry = &text[error.span.col as usize - 1..error.span.end_col as usize - 1];
@@ -432,13 +480,20 @@ fn native_hosts_refuse_the_files_they_cannot_share_where_they_are_written() {
         .replace(r#", "app:/cache/export.txt""#, "")
         .replace("`app:/data/notes.txt`", "`${file}`");
     session.set_contract_overlay(path, fixed);
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "android"] {
         session
             .check_target(path, Some(host), &mut Default::default())
             .unwrap();
     }
-    let mut android = |test: &str| {
-        let source = r##"type Page = { canSharePictures: bool, platform: string }
+    // Only the web shares a file by its path, so a guarded call is for the web alone.
+    for host in ["ios", "macos", "android"] {
+        for (test, admitted) in [
+            ("page.canShareFiles", true),
+            (r#"page.platform == "web""#, true),
+            ("!page.canShareFiles", false),
+            ("page.canSharePictures", false),
+        ] {
+            let source = r##"type Page = { canShareFiles: bool, canSharePictures: bool, platform: string }
 component App:
   view:
     column:
@@ -453,39 +508,11 @@ component Card:
   resource page = exactPage() as shape Page
   action send:
     if TEST:
-      share(files=["#card"])
-    else:
-      share(title="Notes", text="Hello", url="https://example.com/")
-  view:
-    button "Share" id="card" press=send
-"##;
-        session.set_contract_overlay(path, source.replace("TEST", test));
-        session.check_target(path, Some("android"), &mut Default::default())
-    };
-    for test in ["page.canSharePictures", r#"page.platform == "ios""#] {
-        android(test).unwrap();
-    }
-    for test in ["!page.canSharePictures", r#"page.platform == "android""#] {
-        let errors = android(test).err().expect("a picture that Android shares");
-        assert_eq!((errors.len(), errors[0].span.line), (1, 16), "{errors:?}");
-    }
-    // Only the web shares a file by its path, so a guarded call is for the web alone.
-    for host in ["ios", "macos", "android"] {
-        for (test, admitted) in [
-            ("page.canShareFiles", true),
-            (r#"page.platform == "web""#, true),
-            ("!page.canShareFiles", false),
-        ] {
-            let source = r##"type Page = { canShareFiles: bool, platform: string }
-component App:
-  resource page = exactPage() as shape Page
-  action send:
-    if TEST:
       share(files=["app:/data/notes.txt"])
     else:
-      share(text="Notes")
+      share(files=["#card"])
   view:
-    button "Share" press=send
+    button "Share" id="card" press=send
 "##;
             session.set_contract_overlay(path, source.replace("TEST", test));
             let checked = session.check_target(path, Some(host), &mut Default::default());
@@ -511,7 +538,7 @@ component App:
     for &host in contract::MODULE_TARGETS {
         let built = contract::check_plan_target(&plan, host, Some(&map), path);
         let checked = session.check_target(path, Some(host), &mut Default::default());
-        if matches!(host, "web" | "ios" | "macos" | "android" | "linux") {
+        if host != "tvos" {
             built.unwrap();
             checked.unwrap();
             continue;
@@ -523,7 +550,7 @@ component App:
             "`{host}` cannot paint a dialog's `::backdrop` yet"
         )));
         assert!(
-            message.contains("target web, iOS, macOS, Android or Linux"),
+            message.contains("target web, iOS, macOS, Android, Linux or Windows"),
             "{message}"
         );
         let checked = checked
@@ -570,7 +597,7 @@ fn a_native_backdrop_takes_the_colours_that_the_host_reads() {
         }
         contract::check_plan_target(&plan, host, Some(&map), path).err()
     };
-    for host in ["ios", "macos", "android", "linux"] {
+    for host in ["ios", "macos", "android", "linux", "windows"] {
         for color in ["veil", "#0006", "rgb(0 0 0 / 40%)", "light-dark(red, blue)"] {
             assert_eq!(refused(color, host), None, "{host} {color}");
         }
@@ -687,13 +714,13 @@ component Panel(shown: bool)
 
     let dialog = source.replace(
         r#"input type="range" aria-label="Volume""#,
-        "dialog:\n        ::backdrop:\n          background-color=\"red\"\n        text \"Edit\"",
+        "dialog aria-label=\"Edit\":\n        ::backdrop:\n          background-color=\"Canvas\"\n        text \"Edit\"",
     );
     session.set_contract_overlay(path, dialog);
     let errors = session
         .check_target(path, Some("windows"), &mut Default::default())
         .err()
-        .expect("Windows cannot paint a dialog backdrop");
+        .expect("Windows cannot read Canvas as a backdrop colour");
     assert_eq!(errors[0].span.line, 10);
     assert!(errors[0].message.contains("::backdrop"));
 }
@@ -892,7 +919,7 @@ component App:
 }
 
 #[test]
-fn only_web_and_apple_hosts_stack_the_two_texts_of_a_native_button() {
+fn supported_hosts_stack_the_two_texts_of_a_native_button() {
     let path = std::path::Path::new("grade.contract");
     let check = |button: &str| {
         let source = format!(
@@ -910,7 +937,7 @@ fn only_web_and_apple_hosts_stack_the_two_texts_of_a_native_button() {
         });
         (exact_core_plan::button_subtitles(&plan), refusals)
     };
-    let stacks = (true, [0, 0, 0, 1, 1, 1]);
+    let stacks = (true, [0, 0, 0, 1, 1, 0]);
     for button in [
         "    button press=grade flex-direction=\"column\":\n      text \"Good\"\n      text next\n",
         "    button press=grade flex-direction=(next == \"\" ? \"row\" : \"column\"):\n      text \"Good\"\n      if next != \"\":\n        text next\n",

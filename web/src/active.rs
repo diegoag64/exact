@@ -7,7 +7,7 @@ mod reach;
 use crate::control_emission::choose;
 use crate::diagnostic::reject_if;
 use crate::events::Template;
-use crate::lowering::{live, lower, Expr, Stage};
+use crate::lowering::{live, lower, Expr, Stage, REPEATS};
 use crate::plan::Plan;
 use crate::projection::props::{disposition, Disposition, Printer};
 use exact_kernel_style::{NodeType, PropId, PropList};
@@ -368,14 +368,18 @@ impl Active {
             return Err("an event handler needs state assignments".into());
         }
         checks.extend(body.checks);
-        let guards = self.derive_guards.get_or_insert_with(|| {
-            let guards: Vec<_> = plan
+        if self.derive_guards.is_none() {
+            let guards = plan
                 .derives
                 .iter()
                 .enumerate()
                 .filter(|(id, _)| crate::derive::may_need_root_guard(plan, *id))
                 .filter_map(|(id, d)| {
-                    let body = live(plan, d.body, Some(&[])).ok()?;
+                    let body = match live(plan, d.body, Some(&[])) {
+                        Ok(body) => body,
+                        // The script with turns checks this derive.
+                        Err(why) => return (why == REPEATS).then_some(Err(why)),
+                    };
                     let numeric = numeric(plan, d.ty) && body.value.arithmetic();
                     if !numeric && !body.temporaries {
                         return None;
@@ -385,22 +389,23 @@ impl Active {
                     for stage in &body.staging {
                         stage.dependencies(&mut reads);
                     }
-                    Some(DeriveGuard {
+                    Some(Ok(DeriveGuard {
                         id,
                         value: body.value,
                         staging: body.staging,
                         reads,
                         numeric,
-                    })
+                    }))
                 })
-                .collect();
+                .collect::<Result<Vec<_>, String>>()?;
             for (id, guard) in guards.iter().enumerate() {
                 for slot in &guard.reads {
                     self.guards_by_slot.entry(*slot).or_default().push(id);
                 }
             }
-            guards
-        });
+            self.derive_guards = Some(guards);
+        }
+        let guards = self.derive_guards.as_deref().unwrap_or_default();
         let derives: BTreeSet<_> = body
             .writes
             .iter()
@@ -540,6 +545,7 @@ impl Active {
                 cold.sent() + crate::preview::attached(plan),
                 crate::press_keys::selected(plan),
                 !plan.disabled_fieldsets().is_empty(),
+                plan.popover_toggles(),
                 cold.inert,
             ));
         }

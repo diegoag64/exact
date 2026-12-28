@@ -136,13 +136,16 @@ pub fn runtime_module() -> PathBuf {
                 }
                 swiftc(&args).unwrap_or_else(|e| panic!("building {module} failed:\n{e}"));
             };
-            build("ExactModules", &["ExactModules"]);
+            build("ExactModules", &["ExactModules", "ExactAudioHold"]);
             build(
                 "ExactAppModules",
                 &[
                     "ExactAppModules",
                     "ExactSDK",
                     "ExactTemporaryFiles",
+                    "ExactFileSnapshot",
+                    "ExactPickedFiles",
+                    "../../apple/image-pipeline/ExactAppFiles",
                     "ExactCapturePermission",
                 ],
             );
@@ -232,6 +235,18 @@ impl Device {
         device
     }
 
+    /// Answers the system's question about the photo library for the probes: `grant` or `revoke`.
+    pub fn photo_access(&self, answer: &str) {
+        simctl(&[
+            "privacy",
+            &self.id,
+            answer,
+            "photos",
+            "dev.exact.betapkg.probe",
+        ])
+        .unwrap();
+    }
+
     /// Runs `exe` on the device, killed at the probe deadline.
     pub fn spawn(&self, exe: &Path) -> Result<Output, String> {
         let mut child = Command::new("xcrun")
@@ -287,6 +302,9 @@ pub fn run_probe(
         .slices
         .iter()
         .map(|name| {
+            if probe.name == "media-audio" {
+                return &crate::CONTROL;
+            }
             crate::SLICES
                 .iter()
                 .find(|s| s.dir == probe.dir && s.slice == *name)
@@ -295,22 +313,43 @@ pub fn run_probe(
         .collect();
     let mut files = crate::module_sources(&slices, &out.join("src"), &|rel, s| {
         let source = edit(probe.dir, rel, s);
-        if probe.name == "media-video" && rel == "swift/VideoProvider.swift" {
+        if rel == "swift/ControlProvider.swift" {
+            mutated(
+                source,
+                &[(
+                    "private final class ControlAudio",
+                    "final class ControlAudio",
+                )],
+            )
+        } else if probe.name == "media-video" && rel == "swift/VideoProvider.swift" {
             // Substitute the device and permission replies only in the executable probe.
             // The typecheck above compiles the unmodified adapter.
             mutated(source, &[
                 ("try await context.request(.camera, for: call)", "try await context.cameraPermission(call)"),
-                ("try await context.request(.microphone, for: call)", "call.requestId != 3"),
-                ("try configure(session, orientation: orientation)", "movie = try MovieWriter(url: url)"),
+                ("try await context.request(.microphone, for: call)", "try await microphonePermission(call)"),
                 ("movie = take", "movie = take\n    take.scenario = call.requestId"),
                 ("private var now: CMTime { capture?.synchronizationClock?.time ?? .invalid }",
                  "var scenario: UInt64 = 0\n  private var now: CMTime { scenario == 4 ? .invalid : CMClockGetTime(CMClockGetHostTimeClock()) }"),
-                ("deadline: .now() +", "deadline: scenario == 5 ? .now() : .now() +"),
+                ("max(1000, Int(limit))", "scenario == 5 ? 0 : max(1000, Int(limit))"),
             ]) + "\n" + include_str!("VideoCapture.swift")
         } else {
             source
         }
     });
+    if probe.name == "media-audio" {
+        // Compile the hold beside the probe so seeds can edit it without changing the
+        // runtime shared by the other probes. Refuse just one platform activation.
+        let file = "ExactAudioHold.swift";
+        let source =
+            std::fs::read_to_string(modules_root().join("apple-runtime").join(file)).unwrap();
+        let hold = mutated(edit("apple-runtime", file, source), &[(
+            "try audio.setActive(true)",
+            "if saved.category == .soloAmbient { throw CocoaError(.featureUnsupported) }\n          try audio.setActive(true)",
+        )]);
+        let path = out.join(file);
+        std::fs::write(&path, format!("import ExactModules\n{hold}")).unwrap();
+        files.push(path);
+    }
     if probe.name == "clipboard" {
         // UIKit exposes no getter for localOnly. Record the options at setItems instead.
         let swift = modules_root().join("packages/clipboard/swift");
@@ -322,7 +361,7 @@ pub fn run_probe(
                 source,
                 &[
                     ("UIApplication.shared.applicationState == .active", "false"),
-                    ("UIPasteboard.general.setItems", "self.setItems"),
+                    ("board.setItems", "self.setItems"),
                 ],
             ),
         )
@@ -354,7 +393,15 @@ pub fn run_probe(
         path_str(&runtime),
     ]);
     args.push("-lExactModules".into());
-    if matches!(probe.name, "media-video" | "notifications") {
+    if matches!(
+        probe.name,
+        "media-audio"
+            | "media-video"
+            | "notifications"
+            | "photos"
+            | "photo-library"
+            | "photo-provider"
+    ) {
         args.push("-lExactAppModules".into());
     }
     args.extend(include_args(probe.dir));
@@ -396,6 +443,7 @@ const PROBE_INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleExecutable</key><string>Probe</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
+<key>NSPhotoLibraryUsageDescription</key><string>Reads test photos.</string>
 </dict></plist>
 "#;
 

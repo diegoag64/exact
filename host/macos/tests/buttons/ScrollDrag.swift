@@ -63,7 +63,7 @@ extension ExactMacAppDelegate {
     expect("NMM")
     scroller.part = .knob
     begin(page, down)
-    expect("NMMP")
+    expect("NMM")
     page.contentView.scrollToPosition(.zero)
     center.post(name: NSScrollView.didEndLiveScrollNotification, object: page)
     expect("NMMPM")

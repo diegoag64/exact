@@ -33,9 +33,9 @@ pub(super) const ENTRIES: [(Measured, &str, &str, &str); 24] = [
     (Window, "resize_placed", "int32_t", "void *, const ExactViewportSample *, float"),
     (Window, "resize_native", "int32_t", "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t, const ExactReservedRegions *"),
     (Window, "resize_placed_chain", "int32_t", "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t"),
-    (View, "update_view_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *, const ExactSafeAreaInsets *, uint8_t"),
+    (View, "update_view_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *, const ExactSafeAreaInsets *, uint16_t"),
     (View, "update_scroll_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *"),
-    (View, "next_view_geometry", "uint8_t", "void *, size_t *, ExactContentOwnerId *"),
+    (View, "next_view_geometry", "uint16_t", "void *, size_t *, ExactContentOwnerId *"),
     (View, "next_scroll_sample", "int32_t", "void *, size_t *, ExactContentOwnerId *, uint8_t *, ExactScrollMeasurement *"),
     (View, "column_rects", "size_t", "void *, ExactColumnRect *, size_t"),
     (View, "scroll_terms", "bool", "void *, uint64_t, uint32_t, ExactScrollTerms *"),
@@ -68,4 +68,26 @@ pub fn bind_scroll(prefix: &str, header: &mut String, swift: &mut String) {
             .contains(&name)
             .then_some(prefix)
     });
+}
+
+#[test]
+fn measured_entries_match_the_session_header() {
+    // Session.h names a few parameters that the prefixed declarations leave unnamed.
+    let header = include_str!("../../../include/Session.h")
+        .replace("*cursor", "*")
+        .replace("*fields", "*")
+        .replace("*prior", "*")
+        .replace("bool routed", "bool");
+    let mut declarations = String::new();
+    bind(&mut declarations, &mut String::new(), |_, _| {
+        Some("exact_session_")
+    });
+    let missing: Vec<_> = declarations
+        .lines()
+        .filter(|line| !header.contains(line))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "mismatched session declarations: {missing:#?}"
+    );
 }

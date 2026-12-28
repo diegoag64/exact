@@ -188,11 +188,62 @@ fn file_inputs_and_drops_report_no_failed_import() {
             "view dropAccept=\".csv\" drop=received",
         )
         .replace("  view:", "  action received:\n    problem = \"\"\n  view:");
-    for app in [source, &drop] {
+    let files = source.replace("error=", "webkitdirectory=false error=");
+    for app in [source, &drop, &files] {
         let (_dir, result) = crate::tests::build_app(manifest, app, false);
         let findings = format!("{:?}", result.findings);
         assert!(findings.contains("it reports no `error`"), "{findings}");
     }
+}
+
+#[test]
+fn a_folder_input_reports_a_folder_with_too_many_files() {
+    let source = r#"component App:
+  state problem = ""
+  action received(files: Picked[]):
+    problem = ""
+  action failed(message: string):
+    problem = message
+  view:
+    column:
+      input type="file" webkitdirectory=true change=received error=failed aria-label="Import"
+      text problem
+"#;
+    let page = |source: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path();
+        std::fs::create_dir_all(app.join("modules/web")).unwrap();
+        for (file, text) in [
+            (
+                "modules/web/index.mjs",
+                "export const implementation = () => ({pickFiles: () => []});",
+            ),
+            (
+                "app.json",
+                r#"{"app":{"id":"dev.exact.import","name":"Import"},"modules":["app-sources"]}"#,
+            ),
+            ("app.contract", source),
+        ] {
+            std::fs::write(app.join(file), text).unwrap();
+        }
+        crate::tests::publish(app, &app.join("out"))
+    };
+    // No script records the `error` of a player for it. The page is that of any other listener.
+    let html = page(source);
+    assert!(html.contains("p0=e.message;"), "{html}");
+    assert!(
+        !html.contains("mediaError") && !html.contains("_media"),
+        "{html}"
+    );
+    let source = source.replace("= message", "= \"no\"");
+    let cancel = source
+        .replace("(message: string)", "")
+        .replace("error=", "cancel=");
+    let (error, cancel) = (page(&source), page(&cancel));
+    let error = error
+        .replace("const p0=e.message;", "")
+        .replace("\"error\"", "\"cancel\"");
+    assert_eq!(error, cancel);
 }
 
 #[test]

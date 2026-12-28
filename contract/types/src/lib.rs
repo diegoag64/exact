@@ -26,7 +26,7 @@ mod bounds;
 mod calls;
 pub use calls::{resolve_stdlib, BUILTIN_FLAT, BUILTIN_MAP, BUILTIN_SOME};
 mod checks;
-pub use checks::{can_unify, offset_param, style_value};
+pub use checks::{can_unify, offset_param, style_value, surface_color};
 mod closed;
 pub use closed::page_roots;
 mod collections;
@@ -89,7 +89,9 @@ pub use payload::{
     handler_accepts, handler_arity, handler_arity_message, handler_parameters, handler_payload,
     handler_signature, is_handler, HANDLERS,
 };
-pub use selection::{event_hands, event_record, optional_field, OPTIONAL_EVENT_FIELDS};
+pub use selection::{
+    defaults_to_empty, event_hands, event_record, optional_field, OPTIONAL_EVENT_FIELDS,
+};
 pub use url::normalize_http_origin;
 /// The strings call and the tables it is checked against (LLP 1060).
 pub mod strings;
@@ -97,7 +99,7 @@ pub mod strings;
 pub mod url;
 mod uses;
 mod vnext;
-pub use vnext::visit_scoped;
+pub use vnext::{visit_commands, visit_scoped};
 
 use checks::check_shape_cycles;
 use contract_syntax::{
@@ -273,6 +275,9 @@ pub struct Shapes {
     pub(crate) id_prints: Arc<std::sync::Mutex<std::collections::BTreeSet<Span>>>,
     /// Set by a read of each of `selection::OPTIONAL_EVENT_FIELDS` (`selection::drop_unread_fields`).
     pub(crate) reads_optional: Arc<[AtomicBool; selection::OPTIONAL_EVENT_FIELDS.len()]>,
+    /// Set where the app names `Picked.relativePath` or takes a folder
+    /// (`selection::drop_unread_fields`).
+    pub(crate) keeps_paths: Arc<AtomicBool>,
     /// Set by reads of the built-in `ExactTime`'s optional fields; `None` when the app
     /// declares the record itself.
     pub(crate) reads_clock: Option<Arc<selection::ClockReads>>,
@@ -322,6 +327,7 @@ impl Shapes {
             self.reads_optional[field].store(true, Ordering::Relaxed);
         }
         selection::read_clock(self, shape, name);
+        selection::name_path(self, shape, name);
         records::field(self, shape, name)
     }
 }

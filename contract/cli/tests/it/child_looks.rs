@@ -65,11 +65,11 @@ fn a_state_gives_each_child_of_the_name_its_rows() {
     );
     let bytes = plan.encode();
     assert_eq!(looks(&Plan::decode(&bytes).unwrap()), looks(&plan));
-    // The state of an element that is not there, an element's own press, and no state.
+    // An owner past the root, then no state at two different depths.
     let mut plan = plan;
     plan.looks.last_mut().unwrap().state += 4;
     assert_eq!(plan.look_owners().last(), Some(&None));
-    for state in [3, 4] {
+    for state in [0, 4] {
         plan.looks.last_mut().unwrap().state = state;
         assert!(Plan::decode(&plan.encode()).is_err(), "{state}");
     }
@@ -280,6 +280,12 @@ fn a_named_child_takes_what_its_parents_state_can_apply() {
             "choose the value on the child",
         ),
         (
+            ":destructive:\n  #dot:\n    opacity=0.5\n",
+            "view#dot\n",
+            "syntax-state",
+            "choose the value on the child",
+        ),
+        (
             ":hover:\n  #dot:\n    :active:\n      opacity=0.5\n",
             "view#dot\n",
             "syntax-state",
@@ -449,4 +455,66 @@ fn a_named_child_formats_and_parses_the_same() {
         compile(&once).unwrap().encode(),
         compile(&source).unwrap().encode()
     );
+}
+
+#[test]
+fn a_shared_background_tracks_descendant_presses_only_on_hosts_that_paint_it() {
+    let files = crate::diagnostics::App::new("shared-background");
+    let source = r##"style Row:
+  :has(:active):
+    background-color="#b9ddff"
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    row class=Row:
+      button "One" press=flip
+      button "Two" press=flip
+"##;
+    let path = files.write("app.contract", source);
+    let plan = compile(source).unwrap();
+    let copy = Plan::decode(&plan.encode()).unwrap();
+    assert_eq!(looks(&copy), [(3, 0, 0, vec![StyleId::BackgroundColor])]);
+    let formatted = contract_syntax::fmt::format(source).unwrap();
+    assert!(formatted.contains(":has(:active):"), "{formatted}");
+    assert_eq!(compile(&formatted).unwrap().encode(), plan.encode());
+    for target in ["ios", "web", "android", "macos", "windows", "linux"] {
+        let result = compile_path_ported_for_target(&path, target);
+        if matches!(target, "ios" | "web") {
+            assert!(result.is_ok(), "{target}: {:?}", result.err());
+        } else {
+            let errors = result.err().expect(target);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            let error = &errors[0];
+            assert_eq!(error.span.line, 3);
+            assert!(
+                error.message.contains(":has(:active)") && error.message.contains("button"),
+                "{error}"
+            );
+            assert!(contract::check_plan_target(&copy, target, None, &path).is_err());
+        }
+    }
+    let both = source.replace(
+        ":has(:active):",
+        ":active:\n    opacity=0.5\n  :has(:active):",
+    );
+    let path = files.write("both.contract", &both);
+    let errors = compile_path_ported_for_target(&path, "ios").err().unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].message.contains("Keep `:has(:active)`"));
+    assert!(compile_path_ported_for_target(&path, "web").is_ok());
+    for (rows, id) in [
+        ("opacity=0.5", "lower-state-row"),
+        (
+            "background-color=(on ? \"red\" : \"blue\")",
+            "lower-state-literal",
+        ),
+        ("#dot:\n    opacity=0.5", "syntax-state"),
+    ] {
+        assert_eq!(
+            refused(&format!(":has(:active):\n  {rows}"), "view#dot").0,
+            id
+        );
+    }
 }

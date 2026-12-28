@@ -17,6 +17,12 @@ struct Row {
 }
 include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
 
+/// The body size of the text size category at `index`.
+#[cfg(exact_text_limit)]
+pub(super) fn body_at(index: u16) -> Option<f32> {
+    BODIES.get(usize::from(index)).copied()
+}
+
 /// A row of sizes, one at each of `BODIES`, read where the body is `body` points, as the
 /// kernel reads its ramp (`exact_kernel::style::relative::text_style_size`): at a body
 /// the row gives, that size; between two, the line between them; below the first or above

@@ -1,6 +1,21 @@
 //! What the view of an app's `Surface` and its frame thread pass each other (LLP 1009).
 use exact_gpu_surface::Link;
+#[cfg(any(test, target_os = "android"))]
+use exact_gpu_surface::Phase;
 use std::sync::{Arc, OnceLock};
+
+#[cfg(any(test, target_os = "android"))]
+// MotionEvent actions, normalized to the one contact that changed.
+pub(crate) fn phase(action: i32) -> Phase {
+    match action {
+        0 => Phase::Down,
+        1 => Phase::Up,
+        2 => Phase::Move,
+        7 | 9 => Phase::Hover,
+        10 => Phase::Leave,
+        _ => Phase::Cancel,
+    }
+}
 
 type Ask = Box<dyn Fn() + Send + Sync>;
 
@@ -31,7 +46,27 @@ impl Drawn {
     /// Passes the arguments that the canvas has now. The surface hears them once, before its next
     /// draw, if one differs. The first draw takes the ones from before the mount opened.
     pub fn set_args(&self, args: &[u8]) {
-        if self.link.set_args(args) {
+        self.request_if(self.link.set_args(args));
+    }
+
+    pub fn step(&self, input: exact_gpu_surface::Input<'_>) {
+        self.link.step(input);
+        self.request_if(true);
+    }
+
+    #[cfg(feature = "surface-ime")]
+    pub fn edit(&self, edit: exact_gpu_surface::Edit) -> bool {
+        let accepted = self.link.edit(edit);
+        self.request_if(accepted);
+        accepted
+    }
+
+    pub fn set_reading(&self, reading: bool) {
+        self.request_if(self.link.read(reading));
+    }
+
+    fn request_if(&self, changed: bool) {
+        if changed {
             if let Some(ask) = self.draw.get() {
                 ask();
             }
@@ -102,6 +137,25 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
+    fn mouse_hover_coalesces_separately_from_contacts() {
+        use exact_gpu_surface::{Input, Pointer};
+        let drawn = Drawn::new(Arc::new(|| {}), Arc::new(|_, _| None));
+        for action in [9, 7] {
+            drawn.step(Input::Pointer(Pointer::new(
+                phase(action),
+                [action as f32, 0.],
+            )));
+        }
+        assert_eq!(
+            drawn.link.take_steps(),
+            [Input::Pointer(Pointer::new(Phase::Hover, [7., 0.]))]
+        );
+        assert_eq!(phase(9), Phase::Hover);
+        assert_eq!(phase(10), Phase::Leave);
+        assert_eq!(phase(3), Phase::Cancel);
+    }
+
+    #[test]
     fn a_changed_argument_asks_for_one_frame_and_an_equal_one_for_none() {
         let drawn = Drawn::new(Arc::new(|| {}), Arc::new(|_, _| None));
         // Before the mount opens there is no frame to ask for, and the first one takes these.
@@ -118,6 +172,10 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(drawn.link.take_args().as_deref(), Some(&b"0.75"[..]));
         assert_eq!(drawn.link.take_args(), None);
+        for reading in [false, true, true, false] {
+            drawn.set_reading(reading);
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
     }
     #[test]
     fn android_glyphs_preserve_the_pen_and_premultiplied_colour() {

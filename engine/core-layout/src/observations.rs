@@ -76,10 +76,9 @@ impl Observations {
 }
 
 impl CoreLayoutDriver {
-    /// The list whose readable width `slot` keeps to. The scroll of a row's swipe moves sideways
+    /// The list whose readable width this node keeps to. The scroll of a row's swipe moves sideways
     /// alone, so the row looks past it.
-    fn readable_list(&self, slot: SlotId) -> Option<SlotId> {
-        let mut node = self.nodes.find(&slot_key(slot))?;
+    fn readable_list<'a>(&'a self, mut node: &'a NodeMeta) -> Option<SlotId> {
         if !node.style.reads_list_margins() {
             return None;
         }
@@ -146,6 +145,13 @@ impl CoreLayoutDriver {
                 .is_some_and(|first| self.covered.contains(first)),
             _ => false,
         }
+    }
+
+    fn compact_padding(node: &NodeMeta) -> bool {
+        matches!(
+            node.style.padding[0],
+            exact_core::style_ir::StyleValue::ControllerMargin(_)
+        )
     }
 
     // Pane constraints are fixed before layout. A fitted axis reads the
@@ -228,13 +234,15 @@ impl CoreLayoutDriver {
                             if top != OwnerBlock::GROUPED_GAP {
                                 let tree = self.job.tree();
                                 let key = node.key.ok_or(CoreFault::StaleSlot)?;
+                                let mut section = None;
                                 for &child in tree.children(key) {
                                     if tree.style(child).display != Display::None {
-                                        opening = self.key_to_slot.find(&child).map(|&s| (s, top));
+                                        section = self.key_to_slot.find(&child).copied();
                                         break;
                                     }
                                     slices.charge().await;
                                 }
+                                opening = Some((id, section, top));
                             }
                             first = false;
                             port = owner.grouped_card_floor.map(|_| id);
@@ -245,30 +253,54 @@ impl CoreLayoutDriver {
                     }
                 }
             }
-            if let (Some((section, top)), Some(margins)) = (opening, &mut query.minimum_margins) {
+            let node = self.nodes.find(&slot_key(slot));
+            if let (Some((list, section, top)), Some(margins)) =
+                (opening, &mut query.minimum_margins)
+            {
                 // A window wraps each section in one row. A leading spacer
                 // consumes the opening position when the first row is absent.
-                if section == slot
-                    || self
-                        .nodes
-                        .find(&slot_key(slot))
-                        .is_some_and(|node| node.parent == Some(section))
-                {
+                let parent = node.and_then(|n| n.parent);
+                if list == slot || section.is_some_and(|s| s == slot || parent == Some(s)) {
                     margins[2] = top;
                 }
             }
+            // The list contributes to the opening only when the first card
+            // takes compact padding. An authored margin replaces both parts.
+            if let Some(list) =
+                node.filter(|n| n.kind == LayoutKind::Scroll && Self::compact_padding(n))
+            {
+                let tree = self.job.tree();
+                let key = list.key.ok_or(CoreFault::StaleSlot)?;
+                for &child in tree.children(key) {
+                    slices.charge().await;
+                    if tree.style(child).display == Display::None {
+                        continue;
+                    }
+                    // Skip empty spacers. Windowed sections have the same
+                    // fixed margin, so any mounted slot gives the answer.
+                    let Some(inner) = tree.children(child).first() else {
+                        continue;
+                    };
+                    let compact = [child, *inner].into_iter().any(|key| {
+                        self.key_to_slot
+                            .find(&key)
+                            .and_then(|s| self.nodes.find(&slot_key(*s)))
+                            .is_some_and(|n| Self::compact_padding(n))
+                    });
+                    if !compact {
+                        query.minimum_margins.get_or_insert([0; 3])[2] = 0;
+                    }
+                    break;
+                }
+            }
             if let (Some(list), Some([left, right, top])) = (port, query.minimum_margins) {
-                if self
-                    .nodes
-                    .find(&slot_key(slot))
-                    .is_some_and(|m| m.style.reads_controller_margins())
-                {
+                if node.is_some_and(|m| m.style.reads_controller_margins()) {
                     let [l, r] = state.card_ports.get(&list).copied().unwrap_or_default();
                     ports.insert(list, [l, r]);
                     query.minimum_margins = Some([(left - l).max(0), (right - r).max(0), top]);
                 }
             }
-            if let Some(list) = self.readable_list(slot) {
+            if let Some(list) = node.and_then(|n| self.readable_list(n)) {
                 let taken = state.readable_lists.get(&list).copied().unwrap_or_default();
                 lists.insert(list, taken);
                 query.readable = taken;

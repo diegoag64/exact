@@ -124,6 +124,18 @@ fn regular_native_button_size_uses_the_existing_medium_operand() {
     let size = |name| style_of(&boot(&app(name)), "face").control_size;
     assert_eq!(size("regular"), size("medium"));
     assert_ne!(size("regular"), size("small"));
+    assert_ne!(size("extra-large"), size("large"));
+    let lint = |size| contract_lower::lint(&contract_syntax::parse(&app(size)).unwrap());
+    assert!(lint("regular").is_empty(), "{:?}", lint("regular"));
+    assert_eq!(lint("oversized").len(), 1);
+    let error = contract::compile(&app("extraLarge")).err().unwrap();
+    assert!(error.to_string().contains("extra-large"), "{error}");
+    let color = r#"component App:
+  view:
+    input type="color" aria-label="Ink" -exact-control-size="small"
+"#;
+    let error = contract::compile(color).err().unwrap();
+    assert!(error.to_string().contains("-exact-control-size"), "{error}");
     let sheet = "style Face\n  -exact-control-size=\"regular\"\n\ncomponent App\n  view\n    button appearance=\"auto\" class=Face testId=\"face\"\n      text \"Done\"\n";
     assert_eq!(style_of(&boot(sheet), "face").control_size, size("medium"));
     assert!(contract::compile(&app("oversized")).is_err());

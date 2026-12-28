@@ -780,6 +780,31 @@ fn lower_with_options(
 }
 
 #[test]
+fn containers_extend_only_on_apple_hosts() {
+    for tag in ["column", "row", "view"] {
+        let source = format!("component App:\n  view:\n    {tag} -exact-safe-area-extend=\"start end\":\n      text \"12 days\"\n");
+        for host in ["ios", "macos", "web", "android", "windows", "linux"] {
+            let options = contract_lower::LowerOptions {
+                shortcut_platform: Some(host),
+                ..Default::default()
+            };
+            let result = lower_with_options(&source, options);
+            if matches!(host, "ios" | "macos") {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().remove(0);
+                assert_eq!(error.id, "lower-attr-tag");
+                assert!(
+                    error.message.contains("-exact-safe-area-extend")
+                        && error.message.contains(host),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn typed_view_events_check_the_payload_after_child_captures() {
     let source = r#"type Sample = { x: number }
 component App:

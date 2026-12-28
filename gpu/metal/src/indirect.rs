@@ -10,8 +10,9 @@ const CLAMP_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clamp_in
 const CLAMP_FUNCTION: &str = "exact_clamp_indexed_indirect";
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct ClampParams {
+    src_offset: u64,
     dst_index: u32,
     max_indices: u32,
 }
@@ -23,12 +24,14 @@ pub(super) struct PassIndirect<'a> {
     pub count: usize,
 }
 
-/// Lazy clamp pipeline + 3-slot scratch buffer pool on `MetalDevice`.
-/// Frames with zero `DrawIndexedIndirect` commands touch none of this (P9).
+/// Lazy indirect pipelines and scratch retired by submission.
 #[derive(Default)]
 pub(super) struct IndirectClamp {
+    mask: Option<Obj<dyn MTLComputePipelineState>>,
+    encode: Option<Obj<dyn MTLComputePipelineState>>,
     pipeline: Option<Obj<dyn MTLComputePipelineState>>,
     free: Vec<Obj<dyn MTLBuffer>>,
+    lists: Vec<(bool, Obj<dyn MTLIndirectCommandBuffer>)>,
 }
 
 impl IndirectClamp {
@@ -63,6 +66,63 @@ impl IndirectClamp {
         Ok(buf)
     }
 
+    fn reserve(
+        &mut self,
+        raw: &ProtocolObject<dyn MTLDevice>,
+        transfers: &mut Transfers,
+        bytes: usize,
+        count: &mut MetalCounters,
+    ) -> Result<(usize, usize), String> {
+        // Acquire or reuse a scratch buffer in this submission.
+        if let Some(last) = transfers.indirect_scratch.last()
+            && let Some(end) = transfers.indirect_cursor.checked_add(bytes)
+            && end <= last.length()
+        {
+            let base = transfers.indirect_cursor;
+            transfers.indirect_cursor = end;
+            return Ok((transfers.indirect_scratch.len() - 1, base));
+        }
+        let buf = self.acquire(raw, bytes, count)?;
+        let idx = transfers.indirect_scratch.len();
+        transfers.indirect_scratch.push(buf);
+        transfers.indirect_cursor = bytes;
+        Ok((idx, 0))
+    }
+
+    fn commands(
+        &mut self,
+        raw: &ProtocolObject<dyn MTLDevice>,
+        max: u32,
+        indexed: bool,
+        count: &mut MetalCounters,
+    ) -> Result<Obj<dyn MTLIndirectCommandBuffer>, String> {
+        if let Some(i) = self
+            .lists
+            .iter()
+            .position(|(kind, list)| *kind == indexed && list.size() >= max as usize)
+        {
+            return Ok(self.lists.swap_remove(i).1);
+        }
+        let list = ffi::counted_commands(raw, max, indexed)?;
+        count.allocations(1);
+        Ok(list)
+    }
+
+    pub fn retire_lists(&mut self, lists: &mut Vec<Counted>) {
+        for list in lists.drain(..) {
+            // Keep a bounded working set. A one-off large draw must not pin
+            // a large command buffer for the lifetime of the device.
+            if let Counted::Commands(raw, indexed) = list
+                && MTLResource::allocatedSize(&*raw) <= 16 << 20
+            {
+                if self.lists.len() == POOL_SLOTS {
+                    self.lists.remove(0);
+                }
+                self.lists.push((indexed, raw));
+            }
+        }
+    }
+
     pub fn recycle(&mut self, buffers: &mut Vec<Obj<dyn MTLBuffer>>) {
         for buf in buffers.drain(..) {
             if self.free.len() < POOL_SLOTS {
@@ -78,11 +138,20 @@ impl IndirectClamp {
 
     pub fn clear(&mut self) {
         self.free.clear();
+        self.lists.clear();
     }
 
     #[cfg(debug_assertions)]
     pub fn idle_bytes(&self) -> u64 {
-        self.free.iter().map(|b| crate::memory::size(&**b)).sum()
+        self.free
+            .iter()
+            .map(|b| crate::memory::size(&**b))
+            .sum::<u64>()
+            + self
+                .lists
+                .iter()
+                .map(|(_, b)| crate::memory::size(&**b))
+                .sum::<u64>()
     }
 }
 
@@ -127,26 +196,14 @@ pub(super) fn prepare_pass(
     if device.seed_bypass_indirect_clamp {
         return Ok(None);
     }
+    transfers.indexed_indirect_draws += draw_count as u32;
     let bytes = draw_count
         .checked_mul(INDIRECT_ARGS_BYTES)
         .ok_or("Metal indirect scratch size overflow")?;
-    // Acquire or reuse a scratch buffer in this submission.
-    let (buf_index, base_offset) = if let Some(last) = transfers.indirect_scratch.last()
-        && let Some(end) = transfers.indirect_cursor.checked_add(bytes)
-        && end <= last.length()
-    {
-        let base = transfers.indirect_cursor;
-        transfers.indirect_cursor = end;
-        (transfers.indirect_scratch.len() - 1, base)
-    } else {
-        let buf = device
+    let (buf_index, base_offset) =
+        device
             .indirect
-            .acquire(&device.raw, bytes, &mut device.count)?;
-        let idx = transfers.indirect_scratch.len();
-        transfers.indirect_scratch.push(buf);
-        transfers.indirect_cursor = bytes;
-        (idx, 0)
-    };
+            .reserve(&device.raw, transfers, bytes, &mut device.count)?;
     let pipeline = device
         .indirect
         .pipeline(&device.raw, &mut device.count)?
@@ -165,28 +222,201 @@ pub(super) fn prepare_pass(
     enc.setComputePipelineState(&pipeline);
     ffi::compute_set_buffer(&enc, 1, dst, base_offset);
 
-    let mut max_indices: u32 = 0;
-    let mut k: u32 = 0;
-    for c in commands {
-        match c {
+    // One thread per record. Keep each run within Metal's inline byte limit.
+    const LIMIT: usize = 4096 / size_of::<ClampParams>();
+    let mut batch = [ClampParams::default(); LIMIT];
+    let capacity = LIMIT.min(pipeline.maxTotalThreadsPerThreadgroup());
+    let mut max_indices = 0;
+    let mut draws = commands
+        .iter()
+        .filter_map(|c| match c {
             Command::SetIndexBuffer(_, format, _, size) => {
                 max_indices = (*size / index_bytes(*format)).min(u32::MAX as u64) as u32;
+                None
             }
-            Command::DrawIndexedIndirect(h, o) => {
-                let src = r.buffer(h.index);
-                ffi::compute_set_buffer(&enc, 0, src, *o as usize);
-                let params = ClampParams {
-                    dst_index: k,
-                    max_indices,
+            Command::DrawIndexedIndirect(h, offset) => Some((h.index, *offset, max_indices)),
+            _ => None,
+        })
+        .enumerate()
+        .peekable();
+    while let Some(&(_, (source, ..))) = draws.peek() {
+        let mut len = 0;
+        while len < capacity
+            && let Some((index, (_, src_offset, max_indices))) =
+                draws.next_if(|(_, (buffer, ..))| *buffer == source)
+        {
+            batch[len] = ClampParams {
+                src_offset,
+                dst_index: index
+                    .try_into()
+                    .map_err(|_| "Metal indirect draw count overflow")?,
+                max_indices,
+            };
+            len += 1;
+        }
+        ffi::compute_set_buffer(&enc, 0, r.buffer(source), 0);
+        ffi::compute_set_bytes(&enc, 2, &batch[..len]);
+        transfers.clamp_dispatches += 1;
+        ffi::dispatch(&enc, [1, 1, 1], [len as u32, 1, 1]);
+    }
+    enc.end();
+    Ok(Some((buf_index, base_offset, draw_count)))
+}
+
+/// Encoding cost of a counted draw on a live Metal pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CountedDrawPath {
+    /// One execution of a GPU-generated command list.
+    CommandBuffer,
+    /// Direct texture or sampler bindings require one indirect draw per slot
+    /// up to the declared maximum, even when the GPU count is smaller.
+    MaskedArguments,
+}
+
+impl MetalDevice {
+    /// Returns None for an unavailable capability, stale handle or mesh pipeline.
+    pub fn counted_draw_path(&self, handle: Handle<RenderPipeline>) -> Option<CountedDrawPath> {
+        if self.lost
+            || handle.generation != self.generation()
+            || !self
+                .capabilities()
+                .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
+        {
+            return None;
+        }
+        let Object::Pipeline(p) = self
+            .resources
+            .get(&(Kind::RenderPipeline as u32, handle.index))?
+        else {
+            return None;
+        };
+        #[cfg(target_os = "macos")]
+        if p.mesh.is_some() {
+            return None;
+        }
+        Some(if p.counted.is_some() {
+            CountedDrawPath::CommandBuffer
+        } else {
+            CountedDrawPath::MaskedArguments
+        })
+    }
+}
+
+pub(super) enum Counted {
+    Commands(Obj<dyn MTLIndirectCommandBuffer>, bool),
+    Arguments(Obj<dyn MTLBuffer>, usize, usize),
+}
+
+pub(super) fn prepare_counted(
+    device: &mut MetalDevice,
+    transfers: &mut Transfers,
+    scope: &ffi::EncoderScope<'_>,
+    commands: &[Command],
+    staged: &Map,
+) -> Result<(), String> {
+    use Command::*;
+    if !device
+        .table
+        .capabilities
+        .contains(Capabilities::MULTI_DRAW_INDIRECT_COUNT)
+        || !commands.iter().any(|c| {
+            matches!(
+                c,
+                MultiDrawIndexedIndirectCount(..) | MultiDrawIndirectCount(..)
+            )
+        })
+    {
+        return Ok(());
+    }
+    let r = Resources {
+        live: &device.resources,
+        staged,
+    };
+    let enc = scope.open(
+        scope
+            .cmd
+            .computeCommandEncoder()
+            .ok_or("Metal counted draw encoder allocation failed")?,
+    );
+    device.count.encoders_opened(1);
+    let mut index = None;
+    let mut pipeline = None;
+    for cmd in commands {
+        match cmd {
+            SetPipeline(h) => pipeline = Some(r.pipeline(h.index)),
+            SetIndexBuffer(h, f, o, size) => index = Some((h, *f, *o, *size)),
+            MultiDrawIndirectCount(args, o, count, co, max)
+            | MultiDrawIndexedIndirectCount(args, o, count, co, max) => {
+                let p = pipeline.expect("validated pipeline");
+                if let Some(desc) = &p.counted
+                    && p.counted_state.get().is_none()
+                {
+                    use objc2_foundation::NSCopying;
+                    let variant = desc.copy();
+                    variant.setSupportIndirectCommandBuffers(true);
+                    let state = archive::pipeline(device.archive.as_ref(), &device.raw, &variant)
+                        .map_err(|e| ffi::error_text(Some(&e)))?;
+                    p.counted_state.set(state).expect("fresh ICB pipeline");
+                    device.count.pipelines_created(1);
+                }
+                let indexed = matches!(cmd, MultiDrawIndexedIndirectCount(..));
+                let icb = p.counted.is_some();
+                let (kernel, name) = if icb {
+                    (&mut device.indirect.encode, "exact_encode_draws")
+                } else {
+                    (&mut device.indirect.mask, "exact_mask_draws")
                 };
-                ffi::compute_set_bytes(&enc, 2, &params);
-                ffi::dispatch(&enc, [1, 1, 1], [1, 1, 1]);
-                k += 1;
+                if kernel.is_none() {
+                    *kernel = Some(ffi::load_clamp_pipeline(&device.raw, CLAMP_METALLIB, name)?);
+                    device.count.libraries_loaded(1);
+                    device.count.pipelines_created(1);
+                }
+                enc.setComputePipelineState(kernel.as_ref().unwrap());
+                let list = if icb {
+                    let list =
+                        device
+                            .indirect
+                            .commands(&device.raw, *max, indexed, &mut device.count)?;
+                    ffi::bind_counted(&enc, &list);
+                    Counted::Commands(list, indexed)
+                } else {
+                    let stride = if indexed { INDIRECT_ARGS_BYTES } else { 16 };
+                    let (slot, base) = device.indirect.reserve(
+                        &device.raw,
+                        transfers,
+                        *max as usize * stride,
+                        &mut device.count,
+                    )?;
+                    let args = &transfers.indirect_scratch[slot];
+                    ffi::compute_set_buffer(&enc, 3, args, base);
+                    Counted::Arguments(args.clone(), base, stride)
+                };
+                ffi::compute_set_buffer(&enc, 0, r.buffer(args.index), *o as usize);
+                ffi::compute_set_buffer(&enc, 1, r.buffer(count.index), *co as usize);
+                let (max_indices, width) = if indexed {
+                    let (h, f, offset, size) = index.expect("validated index slice");
+                    let width = index_bytes(f);
+                    ffi::compute_set_buffer(&enc, 2, r.buffer(h.index), offset as usize);
+                    ((size / width).min(u32::MAX as u64) as u32, width as u32)
+                } else {
+                    // The common encoder requires slot 2 even when the kernel
+                    // skips index fetches. Alias the already retained arguments.
+                    ffi::compute_set_buffer(&enc, 2, r.buffer(args.index), *o as usize);
+                    (0, 0)
+                };
+                let limits = [
+                    *max,
+                    max_indices,
+                    primitive(p.desc.topology).0 as u32,
+                    width,
+                ];
+                ffi::compute_set_bytes(&enc, 4, &limits);
+                ffi::dispatch(&enc, [max.div_ceil(64), 1, 1], [64, 1, 1]);
+                transfers.counted.push(list);
             }
             _ => {}
         }
     }
-    debug_assert_eq!(k as usize, draw_count);
     enc.end();
-    Ok(Some((buf_index, base_offset, draw_count)))
+    Ok(())
 }

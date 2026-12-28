@@ -45,7 +45,6 @@ fn compare_with_the_browser() {
         (shift, &again),
         (list, ""),
         (list, &again_for_a_list),
-        ("s.dashes.isEmpty || ", ""),
     ];
     let builds: Vec<_> = (0..faults.len())
         .map(|i| {

@@ -154,8 +154,8 @@ fn a_saved_plan_is_refused_for_the_looks_its_source_is() {
         // Text that a condition compares is no list.
         (app("box transform=(`${on}` == \"skewX(5deg)\" ? \"none\" : \"scale(2) rotate(5deg)\")"), "ios android macos windows"),
         (app("box transform=(on ? \"skewX(5deg)\" : \"matrix(1, 0, 1, 1, 0, 0)\")"), "ios android macos windows"),
-        (dialog("background-color=\"#00000066\""), "windows"),
-        (dialog("backdrop-filter=\"blur(4px)\""), "windows"),
+        (dialog("background-color=\"#00000066\""), ""),
+        (dialog("backdrop-filter=\"blur(4px)\""), ""),
         (dialog("background-color=\"oklch(0.7 0.2 30)\""), "ios macos android linux windows"),
         (app("dialog aria-label=\"exact-backdrop-color\":\n      text \"Edit\""), ""),
     ] {

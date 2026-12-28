@@ -1,7 +1,7 @@
 //! Worker transport and clock C FFI entries (`LLP 1250.001`).
 use super::*;
 
-type Request = Work<WorkerCapability>;
+pub(super) type Request = exact_apple_session::CarrierRequest<Work<WorkerCapability>>;
 pub(super) type FixturesRx = Arc<(AtomicBool, Mutex<Option<Vec<u8>>>)>;
 
 pub(super) fn take_faults(rx: &FixturesRx) -> Option<Faults> {
@@ -99,9 +99,14 @@ pub unsafe extern "C" fn exact_worker_carrier_poll(
     trim_deque(&mut s.cancelled_queue);
     while let Some(request) = s.work_queue.pop_front() {
         let limit = request.capability.limit;
-        start(context, Box::into_raw(Box::new(request)).cast(), limit);
+        start(context, into_request(request), limit);
     }
     trim_deque(&mut s.work_queue);
+}
+
+pub(super) fn into_request(mut work: Work<WorkerCapability>) -> *mut c_void {
+    let request = exact_apple_session::CarrierRequest(work.capability.picture.take(), work);
+    Box::into_raw(Box::new(request)).cast()
 }
 
 #[no_mangle]
@@ -113,7 +118,7 @@ pub unsafe extern "C" fn exact_worker_carrier_release(raw: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_ticket(raw: *const c_void) -> u64 {
-    (*raw.cast::<Request>()).capability.ticket
+    (&*raw.cast::<Request>()).capability.ticket
 }
 
 request_bytes!(Request, exact_worker_carrier_url, url);
@@ -122,7 +127,7 @@ request_bytes!(Request, exact_worker_carrier_request_body, body);
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_header_count(raw: *const c_void) -> usize {
-    (*raw.cast::<Request>()).headers.len()
+    (&*raw.cast::<Request>()).headers.len()
 }
 
 request_header!(Request, exact_worker_carrier_header_name, 0);

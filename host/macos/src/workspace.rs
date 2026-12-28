@@ -128,13 +128,17 @@ impl MacosAppConfig {
     }
 }
 
-/// Resolve a missing reference or a malformed workspace against the manifest itself.
-pub(crate) fn workspace_range(file: &str, text: &str, key: &str) -> Option<Range> {
+/// Locate a viewer or workspace refusal in the authored manifest.
+pub(crate) fn manifest_range(file: &str, text: &str, key: &str) -> Option<Range> {
     use serde_json::value::RawValue;
     use std::collections::BTreeMap;
     let mut value = text;
-    let rows = (key == "host.macos.workspace.rows").then_some("rows");
-    for part in ["host", "macos", "workspace"].into_iter().chain(rows) {
+    let path = if key == "host.macos.manifest" {
+        "host.macos.workspace"
+    } else {
+        key
+    };
+    for part in path.split('.') {
         let obj: BTreeMap<String, &RawValue> = serde_json::from_str(value).ok()?;
         value = obj.get(part)?.get();
     }

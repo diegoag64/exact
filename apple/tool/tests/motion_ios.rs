@@ -242,6 +242,7 @@ fn ios_linked_products_verify_p9_motion_symbol_isolation() {
         "style.scroll_timeline_axis",
         "style.animation_range",
         "style.drag_timeline",
+        "navigationDetent.page-height",
     ] {
         assert!(
             !hello_bytes
@@ -260,6 +261,8 @@ fn ios_linked_products_verify_p9_motion_symbol_isolation() {
         "MotionWire",
         "ScrollTimelines",
         "MotionAnimSpec",
+        "LocalLinkTransfer",
+        "fittedRouteDetent",
         "CAKeyframeAnimation",
         "UIAccessibilityIsReduceMotionEnabled",
     ] {

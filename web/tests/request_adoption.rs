@@ -30,24 +30,32 @@ const GATE: &str = r#"source gate() -> Access:
   url "https://shop.example/api/access/now"
 "#;
 
-/// A keyed family, a reader of `current`, and a guard that waits for an answer.
-fn guarded_list() -> String {
-    let more =
-        "  resource more = product(id) for id in (open ? [\"1\", \"2\"] : []) as shape Product\n";
+/// A guard that waits for an answer.
+fn guard(source: &str) -> String {
     let access = "  resource access = gate() as shape Access else empty()\n";
+    let guarded = "render=request:\n      when access.open else redirect shop\n";
     replace(
-        FIXTURE,
+        source,
         &[
-            (
-                "render=request\n",
-                "render=request:\n      when access.open else redirect shop\n",
-            ),
+            ("render=request\n", guarded),
             (
                 "type Stock",
                 "type Access = {\n  open: bool,\n}\ntype Stock",
             ),
             ("source stock", &format!("{GATE}source stock")),
-            ("  action again", &format!("{access}{more}  action again")),
+            ("  resource item", &format!("{access}  resource item")),
+        ],
+    )
+}
+
+/// A keyed family and a reader of `current` behind the guard.
+fn guarded_list() -> String {
+    let more =
+        "  resource more = product(id) for id in (open ? [\"1\", \"2\"] : []) as shape Product\n";
+    replace(
+        &guard(FIXTURE),
+        &[
+            ("  action again", &format!("{more}  action again")),
             (
                 "        SaveButton()\n",
                 &format!("{LIST}        SaveButton()\n"),
@@ -123,6 +131,69 @@ fn kept() -> String {
     replace(FIXTURE, &[(item, &format!("{item} keep"))])
 }
 
+/// A list whose later pages the reader asks for.
+fn paged() -> String {
+    let types = "type Review = {\n  text: string,\n}\ntype Reviews = {\n  items: Review[],\n  next: string?,\n}\ntype Stock";
+    let source = r#"source reviews(id: string, cursor: string) -> Reviews:
+  url "https://shop.example/api/reviews/{id}/{cursor}"
+source stock"#;
+    let feed = r#"  resource feed = reviews(route.params.id, cursor ?? "first")
+    pages cursor: string
+    next page => page.next
+    limit 3
+    when open
+  derive shown = feed.map(page => page.items).flat()
+  action further:
+    more feed
+  action again"#;
+    let rows = r#"        for one in shown key=one.text:
+          text one.text
+        text `${shown.length} reviews` testId="count"
+        button press=further testId="more":
+          text hasMore(feed) ? "More" : "End"
+        SaveButton()
+"#;
+    replace(
+        FIXTURE,
+        &[
+            ("type Stock", types),
+            ("source stock", source),
+            ("  action again", feed),
+            ("        SaveButton()\n", rows),
+        ],
+    )
+}
+
+/// The stock asks again by itself.
+fn live() -> String {
+    let stock = "  url \"https://shop.example/api/stock/{id}\"\n";
+    replace(FIXTURE, &[(stock, &format!("{stock}  live\n"))])
+}
+
+/// The name is also Markdown, which the page reads itself.
+fn markdown() -> String {
+    let marked =
+        "        text item.name markup=\"markdown\" testId=\"marked\"\n        SaveButton()\n";
+    replace(FIXTURE, &[("        SaveButton()\n", marked)])
+}
+
+/// The answer chooses one image and gives the address of another.
+fn hero() -> String {
+    let images = r#"        if item.price > 0:
+          image "https://shop.example/sale.png" alt="Sale" fetchpriority="high"
+        else:
+          image "https://shop.example/draft.png" alt="Draft" fetchpriority="high"
+        image `https://shop.example/photo-${item.price}.png` alt="Photo" fetchpriority="high"
+        SaveButton()
+"#;
+    replace(FIXTURE, &[("        SaveButton()\n", images)])
+}
+
+/// The same pages with one published document between them.
+fn client(source: &str) -> String {
+    replace(source, &[("render=build", "render=client")])
+}
+
 /// Enough view on the other route for a page to load that view by itself.
 fn split() -> String {
     let rows: String = (0..90)
@@ -161,6 +232,7 @@ fn body(url: &str, name: &str) -> String {
         "product" => json!({"name": if url.ends_with('7') { name } else { url.rsplit('/').next().unwrap() }, "price": 40}),
         "access" => json!({"open": true}),
         "stock" => json!({"left": 3}),
+        "7" => json!({"items": [{"text": "Bright"}, {"text": "Small"}], "next": "two"}),
         other => panic!("unexpected request for {other}"),
     }
     .to_string()
@@ -247,6 +319,16 @@ fn publish_request_adoption() {
         ("split", split()),
         ("told", told()),
         ("kept", kept()),
+        ("paged", paged()),
+        ("live", live()),
+        ("markdown", markdown()),
+        ("hero", hero()),
+        ("shell", client(FIXTURE)),
+        ("shell-split", client(&split())),
+        ("shell-paged", client(&paged())),
+        ("shell-live", client(&live())),
+        ("shell-guarded", client(&guarded_list())),
+        ("shell-guarded-split", client(&guard(&split()))),
         (
             "platform",
             include_str!("request-adoption/platform.contract").to_owned(),
@@ -256,11 +338,14 @@ fn publish_request_adoption() {
         fs::create_dir(&app).unwrap();
         let source = source.replace("https://shop.example", &origin);
         fs::write(app.join("app.contract"), source).unwrap();
-        fs::write(
-            app.join("app.json"),
-            include_str!("request-adoption/app.json"),
-        )
-        .unwrap();
+        let mut manifest = include_str!("request-adoption/app.json").to_owned();
+        if name == "markdown" {
+            manifest = manifest.replacen('{', "{\"web_live_markdown\":true,", 1);
+        }
+        if name.starts_with("shell") {
+            manifest = manifest.replacen('{', r#"{"web_routes":{"client_shell":true},"#, 1);
+        }
+        fs::write(app.join("app.json"), manifest).unwrap();
         let site = out.join(name);
         let built = build(&Build {
             app: app.clone(),
@@ -269,7 +354,10 @@ fn publish_request_adoption() {
             fragment: None,
         });
         assert_eq!(built.exit_code, 0, "{built:?}");
-        let files = matches!(name, "lazy" | "shared" | "split");
+        let files = matches!(
+            name,
+            "lazy" | "shared" | "split" | "shell-split" | "shell-guarded-split"
+        );
         assert_eq!(site.join("regions").is_dir(), files, "{name}");
         let server = request::prepare(&app).unwrap_or_else(|errors| panic!("{errors:?}"));
         for (page, value, left_out) in [
@@ -299,10 +387,12 @@ fn publish_request_adoption() {
                     "wide" if get.url.contains("/access/") => {
                         (200, json!({"open": true, "note": long}).to_string())
                     }
+                    "answered" if name == "markdown" => (200, body(get.url, "**Lamp** 7")),
                     _ => (200, body(get.url, value)),
                 };
                 let headers = match page {
                     "private" => vec![("cache-control".into(), "no-store".into())],
+                    _ if name.ends_with("live") => vec![("ETag".into(), "W/\"3\"".into())],
                     _ => vec![],
                 };
                 Ok(request::Upstream {
@@ -312,7 +402,7 @@ fn publish_request_adoption() {
                 })
             })
             .unwrap();
-            assert_eq!((answer.status, &answer.refusal), (200, &None));
+            assert_eq!((answer.status, &answer.refusal), (200, &None), "{name}");
             // The browser asks for the three resources that depend on the window.
             assert_eq!(
                 answer.left_out.len(),

@@ -3,6 +3,13 @@ import Foundation
 import UIKit
 import WebKit
 
+/// An action that a test makes has no frames of its own, and WebKit cannot free a frame that
+/// a test makes: one serves every action.
+final class MainFrame: WKFrameInfo, @unchecked Sendable {
+  static let shared = MainFrame()
+  override var isMainFrame: Bool { true }
+}
+
 /// A navigation action for `url`, as the gate is asked about it.
 final class Action: WKNavigationAction, @unchecked Sendable {
   let target: URLRequest
@@ -11,6 +18,8 @@ final class Action: WKNavigationAction, @unchecked Sendable {
     super.init()
   }
   override var request: URLRequest { target }
+  override var sourceFrame: WKFrameInfo { MainFrame.shared }
+  override var targetFrame: WKFrameInfo? { MainFrame.shared }
 }
 
 @MainActor

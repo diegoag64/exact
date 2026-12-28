@@ -126,10 +126,12 @@ pub(in crate::desktop) fn installed(
     }
     app.observed(
         |app, session| {
+            let mut facts = app.release_facts(session.active_release());
+            facts.refused = refused::facts(session);
             let mut launch = Launch {
                 #[cfg(all(feature = "signed-live", exact_canvas_draw))]
                 active: None,
-                facts: app.release_facts(session.active_release()),
+                facts,
                 bytes: session.open_asset(ASSET).map_err(detail)?,
                 domain: app.config.bootstrap.domain.clone(),
                 profile: app.config.envelope.target.clone(),

@@ -549,3 +549,43 @@ fn only_the_height_owner_detaches_from_shared_metadata() {
     assert!(!Arc::ptr_eq(first, owner));
     assert!(Arc::ptr_eq(first, last));
 }
+
+#[test]
+fn a_caption_follows_a_change_of_inherited_direction() {
+    let mut engine = open_terminal(
+        r#"component App:
+  state rtl = false
+  action turn(k: string):
+    rtl = !rtl
+  view:
+    column direction=(rtl ? "rtl" : "ltr") keydown=turn:
+      text "Outside" text-align="end" testId="outside"
+      button text-align="start" testId="button":
+        text "Inside" text-align="end" testId="inside"
+"#,
+    );
+    let (rev, before) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let id = |name: &str| {
+        *before
+            .nodes
+            .iter()
+            .find(|(_, m)| m.test_id.as_deref() == Some(name))
+            .unwrap()
+            .0
+    };
+    let aligned =
+        |c: &TerminalCompanion| ["button", "inside"].map(|name| c.caption(id(name)).alignment);
+    assert_eq!(aligned(&before), [Some(1), Some(3)]);
+    engine.acknowledge(Acknowledgement {
+        session: rev.header.session,
+        generation: rev.header.generation,
+        revision: rev.header.revision,
+    });
+    assert!(engine.dispatch_terminal_key(None, None, "x").unwrap());
+    let (_, after) = engine
+        .take_revision_with_display(Some(&before))
+        .unwrap()
+        .unwrap();
+    assert_eq!(aligned(&after), [Some(3), Some(1)]);
+    assert_eq!(after.caption(id("outside")), CaptionFacts::default());
+}

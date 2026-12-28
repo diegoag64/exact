@@ -2,6 +2,8 @@
 
 Exact builds a native UIKit app for iPhone and iPad. `exact dev ios` runs it in the iOS Simulator while you edit, and `exact build ios` writes an app bundle.
 
+A slider can set [a run-time dial](../forma.md#let-a-person-change-a-dial) with `setDial("hue", value)`. Add `persist` to the dial in `app.forma` to open in the saved colours. If the design's `AccentColor` follows the dial, the controls open in the saved colour too, while the app icon, widgets, Live Activities and notifications have the accent at the dial's default. Use fixed colours for the other tokens of a widget or a Live Activity.
+
 ## Install the tools
 
 On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact), then install Xcode with an iOS Simulator runtime. Add the Rust target for the Simulator from the clone so it matches the pinned Rust version.
@@ -20,7 +22,9 @@ rustup target add aarch64-apple-ios-sim
 exact dev ios
 ```
 
-The first run can take several minutes to prepare the Simulator host. The terminal names each step that takes more than a few seconds, and then says how long it took. `exact dev ios` then boots a Simulator, installs the app and opens it, and relaunches it after each saved change to the app. Saving a file that the app is not built from, such as a script in its folder, leaves it running with its state. Press `r` to relaunch it.
+The first run can take several minutes to prepare the Simulator host. The terminal names each step that takes more than a few seconds, and then says how long it took. `exact dev ios` then boots a Simulator, installs the app and opens it. Saving a file outside the build leaves the app running.
+
+In a single-window Contract app on the prebuilt host without a canvas or `app.ts`, try changing `text "Hello world"` to `text "Hello again"`. On save the new text appears in the running session. If the change needs a rebuild, the terminal tells you and the app stays on the current screen. Press `r` to relaunch or run `exact dev ios` again. Apps with multiple windows, `app.ts`, a canvas or a separate native link still relaunch on changes.
 
 The app it installs has its own bundle ID, `org.exact.skeleton.<app.id>.development.dev-interactive`. The line that starts with `exact dev (iOS): running` shows it. Use that ID, not the one in `app.json`, for commands such as `xcrun simctl terminate` and for tools that drive the Simulator. An app that Exact [links whole](#link-the-whole-app-from-a-checkout) keeps the ID in `app.json`, and replaces an app that `exact build ios` installed with it.
 
@@ -58,6 +62,8 @@ Install the CLI from an Exact checkout, and `exact dev ios` runs an app that nee
 - change a Swift file, `app.json` or an asset
 - change the Exact checkout, Xcode, Rust or the CLI
 
+For a GPU canvas declared in `surfaces`, iOS shows the view behind transparent pixels, as on macOS. Pass `[0.0; 4]` as the clear color to `gpu.pass` to show the page wherever you leave the canvas empty. Use premultiplied colors for translucent pixels. A clear color with alpha `1.0` covers the page.
+
 For an app with a Swift provider and `surfaces` or `worlds`, Exact checks the Rust drawing on each save. A change to the compiled drawing triggers a new link. To try the optimized build in the Simulator, run `exact build ios --sdk simulator --release` from an Exact checkout.
 
 Exact links at every build for other apps with a canvas and for apps with a control, a share target, a watch app, `delivery.json`, a Swift package, a Rust module, a Metal shader or Swift files outside a declared module. An app with a collection, or one that draws a canvas and sends requests, still stops with `dev.refused`.
@@ -65,6 +71,8 @@ Exact links at every build for other apps with a canvas and for apps with a cont
 ### Build a standalone Simulator app
 
 Use this build for Swift files in `modules/apple/` and the other features above when you want the app itself, without `exact dev ios`. Install the [TypeScript tools](../start.md#typescript-tools) first if the app uses `app.ts`.
+
+If your [Rust data crate](../rust-data.md) draws a 2D canvas, register its name and argument count in `canvas_surfaces` and implement `draw_2d`. From the app directory, run `exact build ios --sdk simulator --plan` to check that Exact can link the app locally. Run it again without `--plan` to check the registrations and build the app. Omit `--host-pack` because a prebuilt host has no copy of your drawer.
 
 From the root of a fresh clone, prebuild the Simulator catalogue of Rust libraries. The first run can take several minutes. Cargo can download missing packages when it resolves the catalogue’s locked dependencies. For offline work, run `cargo fetch --locked` from the clone while online.
 
@@ -160,29 +168,19 @@ component App:
 - A link opens its address. A button runs its action. If the button's page is covered, or the app has to start, the app opens that page first.
 - After a new start, the title finds the button again. Put a count that changes in the second text.
 - A `disabled` button is not listed.
-- An app with collections lists no rows, and `exact check ios` refuses `icon` there. If the collection keeps records [for each account](../sign-in.md#keep-records-per-account), `exact check macos` refuses it too.
+- A collection can supply rows. When you choose one after a restart, its button waits for the saved page to load.
 
 On macOS the rows are in the menu of the Dock, where a `disabled` button stays listed but cannot be chosen.
 
-For rows that are there before the first launch, list them in `app.json`. Each opens the path in `url`:
+For rows that appear before first launch, list destinations in `app.json`. Each opens its `url` through the root’s `navigate=` handler. If you open a shortcut while signed out of an account collection, signing in opens the start page. Choose the shortcut again to reach its destination.
 
 ```json
 {
-  "host": {
-    "ios": {
-      "infoPlist": {
-        "UIApplicationShortcutItems": [
-          {
-            "UIApplicationShortcutItemType": "review",
-            "UIApplicationShortcutItemTitle": "Review",
-            "UIApplicationShortcutItemUserInfo": { "url": "/review" }
-          }
-        ]
-      }
-    }
-  }
+  "shortcuts": [{ "name": "Review", "url": "/review", "apple": { "symbol": "clock" } }]
 }
 ```
+
+Explicit `UIApplicationShortcutItems` in `host.ios.infoPlist` come first. If an item already carries the same `url` in `UIApplicationShortcutItemUserInfo`, it keeps its title and icon and appears once.
 
 ## Privacy manifest and permission text
 
@@ -237,7 +235,7 @@ An app that links local Swift or Rust modules or registers a custom URL scheme n
 
 To [sign a development build for your iPhone](../../../@main/modules/AUTHORING.md#sign-a-development-build-for-your-iphone), replace `--profile app-drop --unsigned` with `--sign-identity <fingerprint> --provisioning-profile <path>`. The signed copy goes to `.exact/build/ios/device-signed/`. Physical iPhone verification is pending. Keep `--unsigned` for an external signer.
 
-The device and Simulator templates support HTTP data sources, links, menus, dialogs, native tab bars, gestures, layout pans, built-in haptic cues, UIKit glass and blur materials, SVG, images and custom fonts. An app without modules can use `copyText` with the `clipboard.write` grant directly on the template. On a Mac with Xcode, the module SDK supports the same features and `app.ts` when the app needs a Swift or Rust module, a custom URL scheme or Simulator associated domains. Older packs may lack these features.
+The device and Simulator templates support HTTP data sources, links, menus, dialogs, native tab bars, gestures, layout pans, built-in haptic cues, UIKit glass and blur materials, SVG, images and custom fonts. An app without modules can use `copyText` with the `clipboard.write` grant directly on the template. On a Mac with Xcode, the module SDK can run `app.ts` alone or alongside a module. It also supports a local Swift module’s `launch()` callback, custom URL schemes and Simulator associated domains. Older packs may lack these features.
 
 An app needs no host pack, and a development build refuses one, when its `app.json` has any of these:
 
@@ -249,7 +247,7 @@ An app needs no host pack, and a development build refuses one, when its `app.js
 - [`share_target`](../../../@main/contract/reference/APP-JSON.md#receiving-a-share-on-ios), [`watch`](../../../@main/contract/reference/APP-JSON.md#an-apple-watch-app) or [`controls`](../../../@main/contract/reference/APP-JSON.md#recording-control-on-ios).
 - [`dataActor`](../typescript.md#share-typescript-state-across-calls) with at least one source.
 - [`frame_health`](../../../@main/contract/reference/APP-JSON.md#count-late-ui-updates-on-ios) with `mode` set to `"core"`.
-- The [`app.launch`](../../../@main/modules/AUTHORING.md#run-a-module-at-launch-on-ios) grant.
+- The [`app.launch`](../../../@main/modules/AUTHORING.md#run-a-module-at-launch-on-ios) grant together with `background_tasks`.
 
 On a Mac with Xcode and [Exact from a clone](../start.md#install-exact), `exact build ios` links apps with the settings above from source. For these apps the default is `--sdk simulator`. For a device, use `--sdk device --unsigned` and sign the app separately. An app whose `app.ts` imports [`exact:secrets`](../typescript.md#keep-a-secret) builds the same way and gets its private Keychain group.
 
@@ -305,6 +303,65 @@ component App:
       elif copied != none:
         text "Cancelled. Try again."
 ```
+
+## Preview a document
+
+Quick Look shows a PDF, a picture, a text or an Office document over the page. Take `app.json`, `module.contract`, `app.contract` and `Documents.swift` from [Preview a document on macOS](macos.md#preview-a-document) and add this provider. Tap a row to select it, then press **Preview**. The reply `true` comes when the person closes the preview, and an ID without a file sets `failed(opened)`.
+
+```swift modules/preview/ios/Preview.swift
+import ExactAppModules
+import ExactModules
+import QuickLook
+
+final class PreviewModule: ExactModule {
+  func preview(context: CallContext, args: LocalPreview_PreviewArgs) async throws -> Bool {
+    let file = try documentFile(args.id)
+    return try await self.context.present(context) { presenter, reply in
+      let document = PreviewedDocument(file) { reply.send(true) }
+      let controller = QLPreviewController()
+      controller.dataSource = document
+      controller.delegate = document
+      presenter.present(controller, animated: true)
+      // The controller does not retain its data source. The call keeps this closure until it ends.
+      return { document.close(controller) }
+    }
+  }
+
+  func togglePreview(
+    context: CallContext, args: LocalPreview_TogglePreviewArgs
+  ) async throws -> Bool { false }
+
+  func followPreview(
+    context: CallContext, args: LocalPreview_FollowPreviewArgs
+  ) async throws -> Bool { false }
+}
+
+private final class PreviewedDocument: NSObject, QLPreviewControllerDataSource,
+  @MainActor QLPreviewControllerDelegate
+{
+  private let file: URL
+  private let dismissed: () -> Void
+
+  init(_ file: URL, dismissed: @escaping () -> Void) {
+    self.file = file
+    self.dismissed = dismissed
+  }
+
+  func close(_ controller: QLPreviewController) { controller.dismiss(animated: true) }
+
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+  func previewController(
+    _ controller: QLPreviewController, previewItemAt index: Int
+  ) -> QLPreviewItem { file as NSURL }
+
+  func previewControllerDidDismiss(_ controller: QLPreviewController) { dismissed() }
+}
+```
+
+The last two operations belong to the panel of macOS. A module implements all that it declares, so here they answer `false`.
+
+[Build a standalone app](#build-the-app) to include your Swift code.
 
 ## Foldable layouts
 

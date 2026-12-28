@@ -90,7 +90,7 @@ fn intrinsic_content_and_preferred_sizes_have_distinct_keys() {
             IntrinsicInput {
                 ignore_preferred_inline_size,
                 ignore_inline_bounds: true,
-                ..Default::default()
+                ..IntrinsicInput::new(HeightKnown::First)
             }
             .normalize_for(
                 solver,
@@ -143,13 +143,15 @@ fn orthogonal_layout_and_intrinsic_keys_keep_the_parent_inline_size() {
         },
     ] {
         let key = |inline| {
-            item(inline).intrinsic_input(Epoch(1)).normalize_for(
-                Solver::Block,
-                &deps,
-                SubtreeHints::UNPROVEN,
-                &BoxStyle::default(),
-                false,
-            )
+            item(inline)
+                .intrinsic_input(Epoch(1), HeightKnown::First)
+                .normalize_for(
+                    Solver::Block,
+                    &deps,
+                    SubtreeHints::UNPROVEN,
+                    &BoxStyle::default(),
+                    false,
+                )
         };
         assert_eq!(item(120).normalize(&deps).padding_basis(), Some(u(120)));
         assert_ne!(item(100).normalize(&deps), item(120).normalize(&deps));
@@ -247,7 +249,7 @@ fn independent_cache_slots_replay_proof_and_refuse_provisional_geometry() {
         .is_some());
     let intrinsic = |i| IntrinsicInput {
         epoch: Epoch(i),
-        ..Default::default()
+        ..IntrinsicInput::new(HeightKnown::First)
     };
     for i in 0..5 {
         cache.store_intrinsic(

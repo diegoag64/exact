@@ -2,7 +2,7 @@
 use crate::{expr::Scope, plan::Plan};
 use contract_syntax::{Expr, Span, Stmt, UnOp};
 use exact_plan::bytecode::{instructions, js_number};
-use exact_plan::{Code, Opcode, SlotsId, TypeKind, Value};
+use exact_plan::{ActionsId, Code, Opcode, SlotsId, TypeKind, Value};
 use serde::Deserialize;
 use std::{
     cell::OnceCell,
@@ -78,7 +78,8 @@ impl Stops {
                 let op = op.expect("the compiler validated this action");
                 if op.op == Opcode::StoreSlot {
                     if let Some(writers) = stores.get_mut(&SlotsId(op.args[0] as u32)) {
-                        writers.push(((index as u64) << 32) | op.pc as u64);
+                        let place = plan.authored_place(ActionsId(index as u32), op.pc);
+                        writers.push(((index as u64) << 32) | place as u64);
                     }
                 }
             }

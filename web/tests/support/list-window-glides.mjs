@@ -158,6 +158,67 @@ export function registerGlides({ cli, engine }) {
 
   for (const [port, mode] of [['element', 'release'], ['padded', 'release'], ['document', 'development']])
     test(`${port} ${mode} a smooth reveal rests on its row across unmeasured rows`, () => lands(port, mode));
+  for (const port of ['element', 'document'])
+    test(`${port} a late first scroll frame still reaches the measured row`, () =>
+      visit(port, 'release', open => open(async page => {
+        await page.getByTestId('rows').evaluate(list => {
+          const port = list.scrollHeight > list.clientHeight + 1 ? list : document.scrollingElement;
+          const scroll = port.scrollTo.bind(port);
+          // A newer request supersedes the one still waiting for its first frame.
+          let pending;
+          port.scrollTo = options => {
+            if (pending || options.behavior !== 'smooth') {
+              cancelAnimationFrame(pending);
+              port.scrollTo = scroll;
+              return scroll(options);
+            }
+            let frames = 12;
+            const start = () => {
+              if (--frames) pending = requestAnimationFrame(start);
+              else {
+                port.scrollTo = scroll;
+                scroll(options);
+              }
+            };
+            pending = requestAnimationFrame(start);
+          };
+        });
+        await press(page, 'down-start');
+        await rest(page);
+        expect(await miss(page, 50, 'start')).toBeWithin(-1, 2);
+      })));
+
+  for (const fraction of [0, 0.5])
+    test(`a shorter rail clamps the reveal within ${fraction}px of its end`, () =>
+      visit('element', 'release', open => open(async page => {
+        await page.getByTestId('rows').evaluate((port, fraction) => {
+          const scroll = port.scrollTo.bind(port);
+          const {get} = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+          Object.defineProperty(port, 'scrollTop', {get() {
+            const y = get.call(this);
+            return y === this.scrollHeight - this.clientHeight ? y - fraction : y;
+          }});
+          // Reach the estimate before the new rows measure. Lose the correction
+          // as the rail shrinks, then let the browser honor the retry.
+          port.scrollTo = options => {
+            if (options.behavior !== 'smooth') return scroll(options);
+            let pending;
+            port.scrollTo = correction => {
+              if (correction.behavior !== 'smooth') return scroll(correction);
+              if (pending === correction.top) {
+                port.scrollTo = scroll;
+                scroll(correction);
+              }
+              pending = correction.top;
+            };
+            scroll({...options, behavior:'instant'});
+          };
+        }, fraction);
+        await press(page, 'last-157-end');
+        await rest(page);
+        expect(await miss(page, 157, 'end')).toBeWithin(-1, 2);
+      }), { rows: { heights: [40, 40, 40], estimate: 120 } }));
+
   test('a smooth reveal rests on its row with reduced motion', () =>
     lands('element', 'release', { reducedMotion: 'reduce' }));
 

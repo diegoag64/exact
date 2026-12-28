@@ -6,7 +6,7 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Once},
 };
 
 mod copies;
@@ -47,6 +47,8 @@ pub struct Drawing {
     path_lengths: BTreeMap<u16, f32>,
     /// What each element inside a loop draws, by site.
     templates: BTreeMap<u32, Template>,
+    /// Whether the log names a stroke of too many dashes.
+    reported: Arc<Once>,
 }
 
 impl Lowered {
@@ -59,11 +61,13 @@ impl Lowered {
     }
 }
 
+const SOLID: &str = "An SVG stroke of more than 1,000 dashes and gaps is drawn solid. Use a longer stroke-dasharray.";
+
 impl Drawing {
     pub fn read(bytes: &[u8]) -> Result<Self, &'static str> {
         let Baked { record, path_lengths, parts } = decode_drawing(bytes)?;
         let templates = copies::templates(&record, &parts);
-        Ok(Self { record: Arc::new(record), path_lengths, templates })
+        Ok(Self { record: Arc::new(record), path_lengths, templates, reported: Default::default() })
     }
 
     /// Reads what [`crate::bake_uikit`] and its like write: each site's drawing.
@@ -113,14 +117,15 @@ impl Drawing {
     pub fn now(&self, elements: &[Element<'_>]) -> Now {
         if self.has_loops() {
             let copies = copies::of(self, elements);
-            return Self::fill(&Arc::new(copies.record), &copies.path_lengths, copies.from, elements);
+            return self.fill(&Arc::new(copies.record), &copies.path_lengths, copies.from, elements);
         }
         let from = |row: &Row| elements.iter().position(|e| e.site == row.site);
         let from = self.record.rows.iter().map(from).collect();
-        Self::fill(&self.record, &self.path_lengths, from, elements)
+        self.fill(&self.record, &self.path_lengths, from, elements)
     }
 
     fn fill(
+        &self,
         record: &Arc<Record>,
         path_lengths: &BTreeMap<u16, f32>,
         from: Vec<Option<usize>>,
@@ -171,7 +176,8 @@ impl Drawing {
             let units = path_lengths.get(&n).copied();
             let length = units.unwrap_or_else(|| estimate_path_length(&shape.geometry));
             if check_dash_count(length, &shape.dashes).is_err() {
-                shape.width = 0.0;
+                shape.dashes.clear();
+                self.reported.call_once(|| eprintln!("{SOLID}"));
             } else if let Some(units) = units {
                 let outline = shape.geometry.clone();
                 // Cairo ends a gap that has less than 1/512 of a unit left. A gap as long as the outline

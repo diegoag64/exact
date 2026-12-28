@@ -63,6 +63,11 @@ fn exercise_reader(worker: bool) {
     openURL(e.destination)
   action reveal:
     loads = loads + 1
+  state losses = ""
+  action broke(e: FrameNavigation):
+    losses = `${losses}${e.error} ${e.recovering}|`
+  action retry:
+    reload("inline")
   action next:
     body = "data:text/html;charset=utf-8,%3Cstyle%3Ebody{margin:0;height:218px}%3C/style%3EReply%20%E2%9C%93%3Cscript%3Edocument.body.innerText='ran'%3C/script%3E"
   action invalid:
@@ -83,7 +88,10 @@ fn exercise_reader(worker: bool) {
         text "Reset"
       text `${loads}` testId="loads"
       text last testId="last"
-      iframe src=body sandbox="" width="100%" frame-sizing="content-height" max-height=240 testId="inline" load=reveal navigate=went
+      text losses testId="losses"
+      button press=retry testId="retry":
+        text "Retry"
+      iframe src=body sandbox="" width="100%" frame-sizing="content-height" max-height=240 id="inline" testId="inline" load=reveal navigate=went navigateerror=broke
       if showing:
         iframe "/message.html" sandbox="" width="100%" testId="message"
       button press=start testId="start":
@@ -218,9 +226,13 @@ fn webkit_viewport_tracks_the_readers_own_safe_area() {
     )
     .unwrap();
     fs::write(app.path().join("app.contract"), r#"component App:
+  state bar = 0
+  action turn:
+    bar = bar == 80 ? 34 : (bar == 34 ? 0 : 80)
   view:
     column width="100%" height="100%":
-      iframe "/message.html" sandbox="" width="100%" height=130 position="absolute" bottom=10 testId="message"
+      button "Bar" press=turn testId="bar"
+      iframe "/message.html" sandbox="" width="100%" height=130 position="absolute" bottom=10 testId="message" scroll-padding-bottom=bar
 "#).unwrap();
     fs::write(
         app.path().join("message.html"),

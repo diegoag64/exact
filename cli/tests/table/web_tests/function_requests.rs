@@ -16,6 +16,7 @@ fn errors(
         ("app.contract", app.as_bytes()),
         ("app.ts", module.as_bytes()),
         ("read.ts", read.as_bytes()),
+        ("whole.json", b"{\"whole\":1}\n"),
         ("app.test.contract", suite.as_bytes()),
     ];
     let (out, _) = run("exact test web", files);
@@ -106,6 +107,14 @@ test "one body":
   expect request PUT "https://api.test/whole" {"whole":1}
   release fetch "https://api.test/whole"
   expect text "said" == "x" // wrong
+test "the bytes of a file":
+  answer fetch "https://api.test/" with 200 {"n":1}
+  defer fetch "https://api.test/whole"
+  tap "other"
+  expect request PUT "https://api.test/whole" file "whole.json" bytes 0 11
+  release fetch "https://api.test/whole"
+  tap "other"
+  expect request PUT "https://api.test/whole" file "whole.json" // wrong
 test "a held reply":
   answer fetch "https://api.test/keep" with 200 {}
   defer fetch "https://api.test/keep"

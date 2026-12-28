@@ -102,6 +102,12 @@ fn location<'a>(url: *const u8, len: usize) -> Result<std::borrow::Cow<'a, str>,
     Ok(exact_apple_session::strip_app_scheme(url))
 }
 
+#[cfg(any(not(target_os = "ios"), exact_ios_development))]
+entry!(exact_origin_view_development_sites | exact_account_view_development_sites(v, bytes: *const u8, len: usize) -> bool {
+    let table = if len == 0 { &[] } else { slice::from_raw_parts(bytes, len) };
+    v.call(|engine| engine.development_sites(table)).is_some()
+});
+
 entry!(exact_origin_view_resize | exact_account_view_resize(s, width: f32, height: f32, font: f32) -> bool {
     s.verdict(
         "supply positive finite viewport and body font",

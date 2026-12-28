@@ -17,7 +17,7 @@ mod store;
 pub(super) mod windows;
 mod xcode;
 use macos::build_macos;
-pub(super) use macos::macos_build_refusal;
+pub(super) use macos::build_refusal as macos_refusal;
 pub use push::push;
 pub use setup::*;
 pub use store::publish;
@@ -27,7 +27,7 @@ use exact_apple_stamp::classify::{
     self, classify_with_manifest, ClassifyRequest, DevelopmentHost, NativeReason,
 };
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
-use exact_apple_stamp::plist::{self, info_keys, BundleOverrides};
+use exact_apple_stamp::plist::{ios_info_keys, BundleOverrides};
 use exact_apple_stamp::stamp::{assemble, LinkModules, PrepareSigner, StampRequest, Tools};
 use exact_apple_stamp::{SdkTarget, StepEvent};
 use exact_apple_tool::build::module_pack;
@@ -340,7 +340,7 @@ fn build_ios(
                 "native_reasons": classification.native_reasons,
                 "grants": classification.grants,
                 "entitlements": classification.entitlements,
-                "info_plist": info_keys(&manifest.json, plist::Target::Ios).unwrap_or_default(),
+                "info_plist": ios_info_keys(&manifest.json).unwrap_or_default(),
                 "privacy_manifest": classification.privacy_manifest,
                 "symbol_archive": classification.symbol_archive,
             }),
@@ -465,6 +465,19 @@ fn build_ios(
         }
     };
 
+    #[cfg(target_os = "macos")]
+    if !module_link {
+        // A plain stamp skips the module linker when the last import disappears.
+        if let Err(error) =
+            exact_apple_tool::build::native_views::local::clear_ios_editor(&request.cwd)
+        {
+            return refuse(
+                error,
+                "Check the app’s .exact/build/ios/work directory",
+                &plan,
+            );
+        }
+    }
     let signed = stamped.product.signed;
     let product = stamped.product.ipa.as_ref().unwrap_or(&stamped.bundle_path);
     Outcome::new(
@@ -527,28 +540,38 @@ pub fn build(request: &Request) -> Outcome {
     outcome
 }
 
-/// Only providers selected for iOS need the app's own Swift link. A package
-/// used on another platform must leave the build of a game unchanged.
-fn draws_with_providers(request: &Request, manifest: &contract::Manifest) -> bool {
+/// Plan the same standalone link that the build will use. Only the build
+/// runs the data crate to check its drawer registrations.
+fn links_drawing(request: &Request, manifest: &contract::Manifest) -> bool {
+    if request.string("store-input").is_some() {
+        return false;
+    }
     let pack = request.string("host-pack").is_some()
         || request.flag("allow-unpinned-host-pack")
         || request.flag("export-host-pack");
     let checkout =
         super::check::direct_profile(request) && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+    if !manifest.draws_in_rust() {
+        let app = &request.cwd;
+        return checkout
+            && !pack
+            && request.string("expect").is_none()
+            && app.join("data/Cargo.toml").is_file()
+            && detect_host_env(ReleasePlatform::Ios).has_xcode
+            && ios_plan(request).is_some_and(|plan| {
+                exact_apple_tool::selection::app_drawers_requested(&plan, app, false)
+            });
+    }
+    // A package used on another platform must leave the build of a game unchanged.
     let supported = if request.flag("release") {
         checkout && !pack && request.string("sdk") == Some("simulator")
     } else {
         // Route an explicit pack through the same refusal as `exact check ios`.
         checkout || pack
     };
-    if !supported
-        || !manifest.draws_in_rust()
-        || manifest.json.get("packages").is_none()
-        || request.string("store-input").is_some()
-    {
-        return false;
-    }
-    ios_plan(request).is_some_and(|plan| super::check::uses_swift_provider(&plan))
+    supported
+        && manifest.json.get("packages").is_some()
+        && ios_plan(request).is_some_and(|plan| super::check::uses_swift_provider(&plan))
 }
 
 fn ios_plan(request: &Request) -> Option<exact_plan::Plan> {
@@ -574,6 +597,9 @@ fn build_admitted(request: &Request) -> Outcome {
     if let Some(dir) = out.strip_suffix(".apk").or(out.strip_suffix(".ipa")) {
         return usage(format!("--out names a folder. Write `--out {dir}`."));
     }
+    if host_str != "android" && request.string("abis").is_some() {
+        return usage("--abis requires a direct Android APK build from source.");
+    }
     if request.flag("link-resources")
         && (host_str != "android" || request.string("host-pack").is_none())
     {
@@ -581,6 +607,33 @@ fn build_admitted(request: &Request) -> Outcome {
     }
     let release = request.flag("release");
     let manifest = contract::Manifest::read_diagnostics(&request.cwd);
+    if host_str == "android" {
+        let configured = match manifest
+            .as_ref()
+            .ok()
+            .map(|m| exact_android_tool::android_abis(&m.json))
+            .transpose()
+        {
+            Ok(names) => names.flatten(),
+            Err(reason) => return usage(reason),
+        };
+        let override_list = request.string("abis");
+        if let Some(names) = override_list.or(configured.as_deref()) {
+            if let Err(reason) = exact_android_tool::validate_abis(names) {
+                return usage(reason);
+            }
+            let export = request.string("store-input").is_some()
+                || request.string("expect").is_some()
+                || request.string("profile") == Some("play")
+                || request.string("host-pack").is_some();
+            let installed = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some();
+            if (export || cfg!(windows)) && (override_list.is_some() || names != "arm64-v8a")
+                || installed && names != "arm64-v8a"
+            {
+                return usage("Use a direct Android APK build from source on macOS or Linux for --abis or host.android.abis with armeabi-v7a. Otherwise omit --abis and select arm64-v8a.");
+            }
+        }
+    }
     // A store export takes its icon from `--icon`.
     let packages = manifest
         .as_ref()
@@ -595,7 +648,7 @@ fn build_admitted(request: &Request) -> Outcome {
             && (!release && exact_apple_tool::build::keeps_secrets(&request.cwd)
                 || manifest
                     .as_ref()
-                    .is_ok_and(|m| links_queries(request, m) || draws_with_providers(request, m)));
+                    .is_ok_and(|m| links_queries(request, m) || links_drawing(request, m)));
     // A command to correct comes before anything about the app.
     if let Some(refusal) = refused_options(request, host_str, standalone) {
         return refusal;
@@ -637,7 +690,7 @@ fn build_admitted(request: &Request) -> Outcome {
             };
             result.findings.extend(checked.findings);
             if let (true, Some(m)) = (result.result.is_object(), packages) {
-                let keys = info_keys(&m.json, plist::Target::Ios).unwrap_or_default();
+                let keys = ios_info_keys(&m.json).unwrap_or_default();
                 result.result["info_plist"] = serde_json::json!(keys);
             }
             return result;
@@ -646,6 +699,11 @@ fn build_admitted(request: &Request) -> Outcome {
     let manifest = manifest.as_ref().ok().filter(|_| !standalone);
     let mut warnings = super::check::build_source_warnings(request);
     warnings.extend(super::check::build_grant_warning(request));
+    // An ordinary macOS build skips the target check.
+    if host_str == "macos" {
+        warnings
+            .extend(packages.and_then(|m| super::check::icon_warning(m, &request.cwd, "macOS")));
+    }
     if request.flag("strict") && !warnings.is_empty() {
         return Outcome::refused(warnings);
     }
@@ -1038,6 +1096,12 @@ fn build_android(
             .arg(&apk)
             .args(["--profile", flavor, "--core", "--steps"])
             .args(development.then_some("--all-features"))
+            .args(
+                request
+                    .string("abis")
+                    .into_iter()
+                    .flat_map(|names| ["--abis", names]),
+            )
             .envs(exact_android_tool::builder_java()?)
             .env("EXACT_ANDROID_TOOLS", exact)
             // Show the steps as they start. Standard output carries only the result.

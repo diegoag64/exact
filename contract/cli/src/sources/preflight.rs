@@ -148,182 +148,7 @@ pub(crate) fn load_snapshot_entry(
     load_snapshot_entries(app, Some(kind), target, None)
 }
 
-pub(crate) fn load_snapshot_entries(
-    app: &Path,
-    kind: Option<&str>,
-    target: Option<&str>,
-    manifest: Option<&Manifest>,
-) -> Result<(Manifest, Loaded), Vec<PreflightDiagnostic>> {
-    with_admitted_entry(app, target, Some((kind, manifest)), |loader| {
-        let path = loader.root_given.clone();
-        let manifest = loader
-            .sources
-            .manifest
-            .as_ref()
-            .expect("admission holds the manifest")
-            .clone();
-        let mut refused = Refused::default();
-        let loaded = finish_admission(loader, &path, &mut refused);
-        (manifest, refused.join(loaded))
-    })
-}
-
-fn with_admitted_entry<T>(
-    app: &Path,
-    target: Option<&str>,
-    snapshot: Option<(Option<&str>, Option<&Manifest>)>,
-    accepted: impl FnOnce(Loader<'_, '_>) -> T,
-) -> Result<T, Vec<PreflightDiagnostic>> {
-    let root = app.canonicalize().map_err(|error| {
-        vec![source_diagnostic(
-            super::name_error(
-                "contract-use-unreadable",
-                format!("{}: {error}", app.display()),
-                Default::default(),
-            ),
-            app,
-        )]
-    })?;
-    let (kind, supplied_manifest) = snapshot.unwrap_or_default();
-    let document = supplied_manifest.map_or_else(
-        || Manifest::inspect(&root),
-        |manifest| {
-            (
-                manifest.clone(),
-                root.join("app.json"),
-                Vec::new(),
-                Vec::new(),
-            )
-        },
-    );
-    let manifest = &document.0;
-    let watch = watch_source(manifest);
-    let selected = match kind {
-        Some(crate::manifest::WATCH_KIND) => watch.as_deref().unwrap_or("app.contract"),
-        _ => "app.contract",
-    };
-    let entry = app.join(selected);
-    let mut cx = crate::cx::CompileCx::empty();
-    let (source, read_error) = match read_entry_source(&mut cx, &root, &entry) {
-        Ok(source) => (source, None),
-        Err(error) => (
-            EntrySource {
-                key: root.join(selected),
-                text: String::new(),
-            },
-            Some(error),
-        ),
-    };
-    let EntrySource { key, text } = source;
-    let mut loader = Loader::new(&mut cx, &root, &entry, entry.clone(), &text, &key);
-    let src = read_error.is_none().then_some(text.as_str());
-    loader.edge_errors.extend(read_error);
-    let diagnostics = loader.admit_document(
-        &root,
-        &key,
-        src,
-        Some(&root.join("app.ts")),
-        target,
-        document,
-        &[],
-        snapshot.is_some() && kind != Some(crate::manifest::WATCH_KIND),
-        true,
-    );
-    if diagnostics.is_empty() || (snapshot.is_some() && !has_manifest_refusal(&diagnostics)) {
-        Ok(accepted(loader))
-    } else {
-        Err(diagnostics)
-    }
-}
-
-fn watch_source(manifest: &Manifest) -> Option<String> {
-    manifest.watch().ok().flatten().map(|watch| watch.source)
-}
-
-// Follow possible source values only. A path in a condition need not be an image.
-fn check_android_image(src: &Expr, errors: &mut Vec<CompileError>) {
-    match src {
-        Expr::Str(path, span)
-            if path.trim_start_matches("./").starts_with("assets/")
-                && Path::new(path)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) =>
-        {
-            errors.push(super::name_error(
-                "android-svg-image",
-                format!(
-                    "Android cannot load `{path}` as an image. Use an inline `svg` or a PNG asset."
-                ),
-                *span,
-            ));
-        }
-        Expr::Ternary(_, yes, no, _)
-        | Expr::Match {
-            some: yes,
-            none: no,
-            ..
-        } => {
-            check_android_image(yes, errors);
-            check_android_image(no, errors);
-        }
-        Expr::Let { body, .. } => check_android_image(body, errors),
-        _ => {}
-    }
-}
-
-// Only the header needs to be known. The payload may depend on the current row.
-fn refused_data_header(prefix: &str) -> bool {
-    use contract_types::url::{admit_url_scheme, UrlRefusal, UrlSink};
-    prefix.find(',').is_some_and(|end| {
-        admit_url_scheme(&prefix[..=end], UrlSink::ImageSrc, &[])
-            == Err(UrlRefusal::DisallowedDataUrl)
-    })
-}
-
-// Follow possible prefixes of the result, skipping conditions and payloads.
-// Preflight runs before type checking, so a cycle of calls must terminate.
-fn refused_image_data_url<'a>(
-    unit: usize,
-    src: &'a Expr,
-    imports: Option<&ImportScopes>,
-    body: impl Fn(&str) -> Option<(usize, &'a Expr)>,
-) -> bool {
-    let mut pending = vec![(unit, src)];
-    let mut called = BTreeSet::new();
-    while let Some((unit, expr)) = pending.pop() {
-        match expr {
-            Expr::Str(text, _) if refused_data_header(text) => return true,
-            Expr::Template(parts, _) => match parts.first() {
-                Some(TemplatePart::Text(text)) if refused_data_header(text) => return true,
-                Some(TemplatePart::Expr(first)) => pending.push((unit, first)),
-                _ => {}
-            },
-            Expr::Binary(BinOp::Add, first, _, _) | Expr::Let { body: first, .. } => {
-                pending.push((unit, first));
-            }
-            Expr::Ternary(_, yes, no, _)
-            | Expr::Match {
-                some: yes,
-                none: no,
-                ..
-            } => {
-                pending.push((unit, yes));
-                pending.push((unit, no));
-            }
-            Expr::EnumMatch { arms, .. } => {
-                pending.extend(arms.iter().map(|arm| (unit, &arm.body)));
-            }
-            Expr::Call(name, _, _) => {
-                let key = scoped(imports, unit, super::Kind::Call, name);
-                if called.insert(key) {
-                    pending.extend(body(key));
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
+include!("preflight_snapshot.rs");
 
 fn needs_standalone(issues: &mut Issues<'_>, call: &str, package: &str, host: &str, feature: &str) {
     issues.named(
@@ -347,7 +172,6 @@ impl Loader<'_, '_> {
         capture_watch: bool,
         check_watch: bool,
     ) -> Vec<PreflightDiagnostic> {
-        self.cx.page_target = target.map(str::to_owned);
         let (manifest, path, mut diagnostics, bytes) = document;
         let inspected = diagnostics.len();
         let mut issues = Issues::new(&path, &mut diagnostics);
@@ -376,7 +200,7 @@ impl Loader<'_, '_> {
                 format!("Remove controls for {host}. Recording controls require a standalone iOS development build."),
             );
         }
-        if let Some(host) = target.filter(|host| *host != "ios") {
+        if let Some(host) = target.filter(|host| !matches!(*host, "ios" | "android")) {
             if manifest.json["alternate_icons"]
                 .as_array()
                 .is_some_and(|sets| !sets.is_empty())
@@ -384,7 +208,7 @@ impl Loader<'_, '_> {
                 issues.add(
                     "contract-module-target-unsupported",
                     "/alternate_icons",
-                    format!("Remove alternate_icons for {host} or build for iOS."),
+                    format!("Remove alternate_icons for {host} or build for iOS or Android."),
                 );
             }
         }
@@ -409,7 +233,7 @@ impl Loader<'_, '_> {
                     name,
                     format!(
                         "iOS cannot run the `{name}` launch module or read `moduleConfig.{name}`. \
-                         Remove `{name}` from `launch` in app.json for iOS."
+                         Move `{name}` from `launch` to `host.macos.launch` in app.json, which iOS does not read."
                     ),
                 );
             }
@@ -450,14 +274,29 @@ impl Loader<'_, '_> {
             names.extend(wrist.map(|watch| watch.component.clone()));
             (primary || wrist.is_none(), names)
         };
+        let entry_target = |path: &Path| {
+            if watch_key.as_deref() == Some(path) {
+                Some("watchos")
+            } else {
+                target
+            }
+        };
+        self.cx.page_target = entry_target(key).map(str::to_owned);
         let calls = src.map_or_else(EntryCalls::default, |src| {
-            self.load_for_admission(key, src, roots(key), data_module, &manifest, target)
+            self.load_for_admission(
+                key,
+                src,
+                roots(key),
+                data_module,
+                &manifest,
+                entry_target(key),
+            )
         });
         let mut other_results = Vec::new();
         let mut provider_lookups = self.cx.observed_paths.as_ref().map(|_| Vec::new());
         let mut roster_complete = self.complete();
         let mut by_platform = self.chooses_by_platform();
-        self.sources.platform = target.filter(|_| by_platform).map(str::to_owned);
+        self.sources.platform = entry_target(key).filter(|_| by_platform).map(str::to_owned);
         let mut used_elsewhere = self.packages_elsewhere(&calls);
         let mut leaves_out_calls = calls.leaves_out();
         let mut other_entries = Vec::new();
@@ -477,6 +316,10 @@ impl Loader<'_, '_> {
                     key: other_key,
                     text: src,
                 }) => {
+                    let previous = std::mem::replace(
+                        &mut self.cx.page_target,
+                        entry_target(&other_key).map(str::to_owned),
+                    );
                     let mut decl_files = std::mem::take(&mut self.declaration_files);
                     let (
                         pkgs,
@@ -489,6 +332,7 @@ impl Loader<'_, '_> {
                         platform_files,
                         elsewhere,
                     ) = {
+                        let preview = self.cx.preview.take();
                         let mut loader =
                             Loader::new(self.cx, app_root, &entry, entry.clone(), &src, &other_key);
                         std::mem::swap(&mut loader.declaration_files, &mut decl_files);
@@ -502,7 +346,7 @@ impl Loader<'_, '_> {
                             roots(&other_key),
                             Some(&app_root.join("app.ts")),
                             &manifest,
-                            target,
+                            entry_target(&other_key),
                         );
                         let complete = loader.complete();
                         let platform_files = loader.chooses_by_platform();
@@ -566,6 +410,7 @@ impl Loader<'_, '_> {
                         } else {
                             None
                         };
+                        loader.cx.preview = preview;
                         loader.declaration_files.boundary = boundary;
                         std::mem::swap(&mut loader.declaration_files, &mut decl_files);
                         (
@@ -580,6 +425,7 @@ impl Loader<'_, '_> {
                             elsewhere,
                         )
                     };
+                    self.cx.page_target = previous;
                     self.declaration_files = decl_files;
                     roster_complete &= complete;
                     by_platform |= platform_files;
@@ -781,6 +627,10 @@ impl Loader<'_, '_> {
             .and_then(|dir| dir.strip_prefix(self.app_root).ok())
             .unwrap_or_else(|| Path::new(""))
             .to_path_buf();
+        let mut manifest = manifest;
+        if self.cx.preview.is_some() {
+            crate::previews::isolate(&mut manifest);
+        }
         self.sources.manifest = Some(manifest);
         self.sources.manifest_bytes = bytes;
         diagnostics
@@ -825,8 +675,12 @@ impl Loader<'_, '_> {
         }
         let mut imports = self.admission_scopes();
         let selected = target.and_then(|target| {
-            // The builds of a widget, a live activity and a watch app keep both arms.
-            let whole = self.reached(imports.as_ref(), false, &names).1;
+            // Widgets and live activities keep both arms. The watch has its own target.
+            let whole = if target == "watchos" {
+                BTreeSet::new()
+            } else {
+                self.reached(imports.as_ref(), false, &names).1
+            };
             self.selected_components(target, &whole, &manifest.started_actions())
         });
         // The whole program needs the declarations of every arm.

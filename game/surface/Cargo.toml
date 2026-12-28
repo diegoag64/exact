@@ -6,6 +6,7 @@ license.workspace = true
 
 # The device events that Android's shell gives a game (`exact_game_session::DeviceEvent`).
 [features]
+edits = ["exact-gpu-surface/edits"]
 device = ["dep:exact-game-session"]
 
 [dependencies]

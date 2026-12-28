@@ -464,7 +464,7 @@ impl Snapshot {
 
     /// Whether a native bar draws in place of `id`.
     #[cfg(exact_native)]
-    fn bar_replaces(&self, id: u32) -> bool {
+    pub(crate) fn bar_replaces(&self, id: u32) -> bool {
         self.row::<Covered>(id).is_some_and(|(r, _)| r.whole != 0)
     }
 
@@ -533,7 +533,12 @@ impl Snapshot {
                         facts,
                         self.authored_inert != 0,
                         self.has_coverage(),
-                        Some(item.bar),
+                        if item.flags & 256 != 0 {
+                            // A sidebar link or action sits under its section's cover.
+                            input_read(facts, || self.parent(id))
+                        } else {
+                            Some(item.bar)
+                        },
                         Self::inert_boundary,
                     );
                 }
@@ -1228,7 +1233,7 @@ mod authored_inert_tests {
         for bar in [Bar::Back, Bar::Hidden, Bar::Header] {
             scene.sides.chrome.insert(
                 1,
-                (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0), String::new()),
+                (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0), String::new()),
             );
             if bar != Bar::Header {
                 assert_eq!(scene.document_title(unique), Some("Fallback"));

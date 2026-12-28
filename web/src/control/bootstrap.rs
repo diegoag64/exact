@@ -98,12 +98,13 @@ impl Hooks {
         let read = argument.to_owned() + click_read + &read;
         let restored = self.selected.then(|| compact_parts(include_str!("../control-snapshot.js"), &[
             ("snapshot-open", &open),
+            // A start that refuses its address leaves `hidden` unset, and this listener stays.
             ("snapshot-guard", if gestures {
-                "if(hidden||e?.persisted||e?.type==='pageshow'&&performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;"
+                "if(e?.persisted||e?.type==='pageshow'&&performance.getEntriesByType('navigation')[0]?.type!=='back_forward'||hidden)return;"
             } else if early {
-                "if(hidden||e?.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;"
+                "if(e?.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward'||hidden)return;"
             } else {
-                "if(hidden||e.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward')return;"
+                "if(e.persisted||performance.getEntriesByType('navigation')[0]?.type!=='back_forward'||hidden)return;"
             }),
             ("snapshot-start", &format!("{}{}", pick(early, if self.ordinary {
                 &held_values

@@ -96,7 +96,14 @@ extension FlippedDocumentView {
     let clip = scroll.contentView
     let (at, end) = (clip.scrollPosition, clip.scrollRange.height)
     let page = max(1, clip.bounds.height - scroll.verticalPageScroll)
-    func show(_ y: CGFloat) { scroll.revealPosition(CGPoint(x: at.x, y: min(end, max(0, y)))) }
+    func show(_ y: CGFloat) {
+      let target = min(end, max(0, y))
+      guard target != at.y else { return }
+      MacScrollDrag.arm(scroll)
+      MacScrollDrag.moved(scroll)
+      scroll.revealPosition(CGPoint(x: at.x, y: target))
+      MacScrollDrag.finish(scroll)
+    }
     switch key {
     // A key that stays down deletes once.
     case .delete, .deleteForward: if !event.isARepeat { delete(nil) }

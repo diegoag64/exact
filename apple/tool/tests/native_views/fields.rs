@@ -346,3 +346,49 @@ final class RowProbe: ExactNativeInstance {
 "#).unwrap();
     run_native_panel(&source, "grouped-symbols")
 }
+
+#[test]
+#[ignore = "taps UIKit's clear button on a plain field in a standalone app"]
+fn clear_reading_hatch() -> exact_apple_tool::Result<()> {
+    let app = tempfile::tempdir()?;
+    let source = app.path().join("app.contract");
+    fs::write(&source, include_str!("../hatches/clear.contract"))?;
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"org.example.reading","name":"Reading"},"hatches":{"clear-reading":["ios"]}}"#,
+    )?;
+    let guide = include_str!("../../../../docs/site/pages/access-hatches.md");
+    let swift = guide
+        .split_once("```swift\n")
+        .unwrap()
+        .1
+        .split("```")
+        .next()
+        .unwrap();
+    fs::create_dir_all(app.path().join("modules/apple"))?;
+    fs::write(
+        app.path().join("modules/apple/MailHatches.swift"),
+        swift.replace("MailHatches.self", "checkedModule()")
+            + include_str!("../hatches/Restore.swift"),
+    )?;
+    check_native_fixture(
+        "clear-reading",
+        source.to_str().unwrap(),
+        "testClearReading",
+        include_str!("../hatches/ClearReading.swift"),
+    )
+}
+
+#[test]
+#[ignore = "pastes from another process without focusing the feed field"]
+fn text_paste_widget() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "field-widgets",
+        "native_views/widgets/app.contract",
+        "testPaste",
+        concat!(
+            include_str!("TextPasteTest.swift"),
+            include_str!("widgets/modules/text-paste/ios/PasteTarget.swift")
+        ),
+    )
+}

@@ -120,6 +120,44 @@ fn seeded_cancel_can_keep_a_dialog_open_and_closedby_rules_the_rest() {
 }
 
 #[test]
+fn seeded_a_backdrop_changes_scheme_around_the_same_draft() {
+    use exact_windows_editor::draft::Draft;
+    let mut display = open(
+        r##"theme:
+  veil="light-dark(#00000066, #00000099)"
+style Editor:
+  ::backdrop:
+    background-color="veil"
+component App:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  view:
+    column background-color="#ffffff" height="100%":
+      button "Open" commandfor="edit" command="show-modal" testId="open"
+      dialog id="edit" class=Editor aria-label="Editor" width=200 height=100:
+        input value=draft input=edit aria-label="Draft" autofocus testId="draft"
+"##,
+    );
+    click(&mut display, "open");
+    let field = display.host.find("draft").unwrap();
+    let active = display.forms().active.unwrap();
+    let mut draft = Draft::new(active.face.field, &active.published);
+    let message = display.targets().draft(draft.edit(0..0, "River"));
+    display.deliver(message, |frame, _| Ok(frame)).unwrap();
+    for (dark, tint) in [(false, 0x999999), (true, 0x666666), (false, 0x999999)] {
+        display.host.set_dark(dark);
+        show(&mut display);
+        assert_eq!(pixel(&display, 390, 390), tint);
+        assert_eq!(display.host.focus(), Some(field));
+        assert_eq!(display.host.field_text(field), "River");
+    }
+    key(&mut display, "Escape");
+    assert_eq!(pixel(&display, 390, 390), 0xffffff);
+    assert_eq!(display.host.focus(), display.host.find("open"));
+}
+
+#[test]
 fn seeded_an_action_opens_and_closes_a_dialog() {
     let source = r##"component App:
   state name = ""
@@ -447,6 +485,52 @@ fn told(display: &Display<Standard>, open: bool, target: &str, closes: &str, lef
     let card = display.host.presented().unwrap().card.is_some();
     let seen = (card, text("target"), text("closes"), text("left"));
     assert_eq!(seen, (open, target.into(), closes.into(), left.into()));
+}
+
+#[test]
+fn seeded_only_a_cancel_button_or_escape_runs_the_cancel_action() {
+    let mut display = open(
+        r#"component App:
+  state log = ""
+  action save:
+    log = `${log}S`
+  action leave:
+    log = `${log}C`
+  action finish:
+    close("edit")
+  view:
+    column:
+      text log testId="log"
+      button "Open" commandfor="edit" command="show-modal" testId="open"
+      dialog id="edit" role="alertdialog" aria-label="Rename":
+        input aria-label="Name" submit=finish autofocus
+        button "Save" press=save commandfor="edit" command="close" testId="save"
+        button "Keep name" press=leave -exact-button-role="cancel" commandfor="edit" command="close" testId="keep"
+"#,
+    );
+    for (action, expected) in [
+        ("keep", "C"),
+        ("Escape", "CC"),
+        ("save", "CCS"),
+        ("submit", "CCS"),
+    ] {
+        click(&mut display, "open");
+        match action {
+            "Escape" => key(&mut display, action),
+            "submit" => {
+                let field = display.forms().active.unwrap().face.field;
+                display.host.submit(field.node).unwrap();
+                show(&mut display);
+            }
+            _ => click(&mut display, action),
+        }
+        assert_eq!(
+            display.host.text("log").as_deref(),
+            Some(expected),
+            "{action}"
+        );
+        assert_eq!(display.host.focus(), display.host.find("open"), "{action}");
+    }
 }
 
 #[test]

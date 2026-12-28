@@ -148,7 +148,7 @@ macro_rules! companion {
                 sequence: u32, epoch: u32, run: u32, applied: f64, offset: f64, cancelled: bool,
             ) -> bool {
                 let s = &mut *raw.cast::<SelectedSession>();
-                if let Err(error) = s.drain::<0>(&mut false) {
+                if let Err(error) = s.drain(&mut false) {
                     return s.base.record(Err(error));
                 }
                 // Ignore answers for a retired image revision. The displayed one can span several core revisions.
@@ -274,15 +274,7 @@ macro_rules! entry {
                 };
                 return_if!(s.shown != Some(*shown) => true);
                 let secure = kind == exact_core_scene::NativeEvent::Key as u32 && s.shown_field_secure(*target);
-                // Reserve an ordinary slot without sending native input through the raw event path.
-                let result = s.enqueue_pending(Event::Press { node: (*target).node }, |_| {
-                    Pending::Shown(*shown, *target, event, secure)
-                });
-                if let Err(error) = result {
-                    return s.base.record(Err(error));
-                }
-                *queued = true;
-                true
+                s.post_judged(*shown, *target, event, secure, &mut *queued)
             }
         }
     };
@@ -316,10 +308,8 @@ macro_rules! entry {
         #[export_name = concat!($prefix, "set_presented_dialogs")]
         unsafe extern "C" fn set_presented_dialogs(raw: *mut c_void, nodes: *const u32, count: usize, snapshot: *const c_void) {
             let session = &mut *raw.cast::<SelectedSession>();
-            let loaded = session.base.engine().expect("report the dialog stack to a live image session");
             let open = if count == 0 { &[] } else { slice::from_raw_parts(nodes, count) };
-            loaded.engine.report_modal_panels(exact_apple_session::modal_panels(snapshot));
-            session.images.set_presented_dialogs(&mut loaded.engine, open);
+            session.present_dialogs(open, exact_apple_session::modal_panels(snapshot));
         }
     };
     (clock, $prefix:literal) => {
@@ -336,7 +326,7 @@ macro_rules! entry {
         ) -> bool {
             let s = &mut *raw.cast::<SelectedSession>();
             *ran = false;
-            match s.drain::<0>(&mut *ran) {
+            match s.drain(&mut *ran) {
                 Ok(()) => captured::run_wake(&mut s.base, *arm, now, &mut *ran),
                 Err(error) => s.base.record(Err(error)),
             }
@@ -353,7 +343,7 @@ macro_rules! entry {
         ) -> Result<Verdict, String> {
             let s = &mut *raw.cast::<SelectedSession>();
             return_if!(s.shown != Some(shown) => Ok(Verdict::Dropped));
-            s.drain::<0>(&mut false)?;
+            s.drain(&mut false)?;
             let event = Event::Native {
                 target,
                 kind: exact_core_scene::NativeEvent::Activate,
@@ -377,7 +367,7 @@ macro_rules! entry {
         /// Session is live and exclusive. Runs posted inputs in front of the caller.
         pub unsafe fn drain_input(raw: *mut c_void) -> Result<(), String> {
             let s = &mut *raw.cast::<SelectedSession>();
-            s.drain::<0>(&mut false)
+            s.drain(&mut false)
         }
     };
 }
@@ -432,11 +422,7 @@ exact_apple_session::shown_posts! {
         {
             return true;
         }
-        // Reserve space without sending Submit through the core's raw input entry.
-        *queued = session.post_pending(Event::Back, |_| {
-            Pending::Shown(shown, target, Event::Submit { target }, false)
-        });
-        *queued
+        session.post_judged(shown, target, Event::Submit { target }, false, &mut *queued)
     }
 
     /// # Safety
@@ -462,7 +448,10 @@ exact_apple_session::shown_posts! {
             node: target.node,
             text: text.into(),
         };
-        *queued = session.post_pending(event, |event| Pending::Shown(shown, target, event, secure));
+        if secure {
+            return session.post_judged(shown, target, event, true, &mut *queued);
+        }
+        *queued = session.post_pending(event, |input| Pending::Shown(shown, target, input));
         *queued
     }
 }

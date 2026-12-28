@@ -19,8 +19,22 @@ cargo test -p caltrain -p caltrain-data
 authored tests. The Rust tests in `tests/` cover compilation, baking, plan
 round trips and runner behavior. The Rust data source lives in `data/`,
 and `logic/src/lib.rs` exports the module. The manifest in `app.json`
-declares the widgets and live activities. `watch.contract` is not declared:
-a watch app cannot call an app's Rust crate yet.
+declares the widgets, live activities and watch app. The watch uses the
+same seeded schedule in its own session. Tap Change station to pick a stop.
+
+## Run the watch app
+
+The watch reads the schedule directly from the data crate. On an Apple
+silicon Mac with Xcode, boot a paired watchOS simulator. From the root of
+the checkout, build and install the watch app by itself, replacing
+`WATCH_UDID` with the identifier from `xcrun simctl list pairs`.
+
+```sh
+rustup target add aarch64-apple-watchos-sim
+cargo test -p exact-apple-tool --lib caltrain_watch_product -- --ignored
+xcrun simctl install WATCH_UDID target/caltrain-query-watch/Watch.app
+xcrun simctl launch WATCH_UDID com.exact.caltrain.watchkitapp
+```
 
 ## Build for Linux
 

@@ -94,6 +94,13 @@ private class RowReveal(
     }
 }
 
+// Where a `scrollBy` takes a scroller from here. Null when the scroller is hidden.
+private fun SceneState.scrollStep(node: SceneNode?, x: Float, y: Float, root: Int): List<ListStep>? {
+    if (node == null || !node.isScrollable || !walkScrollChain(node, root) {}) return null
+    val left = (node.scrollX + x).coerceIn(0f, node.maxScrollX)
+    return listOf(ListStep(node, left, (node.scrollY + y).coerceIn(0f, node.maxScrollY)))
+}
+
 internal fun SceneState.revealRows(
     buf: ByteBuffer,
     fingerDown: Boolean,
@@ -124,12 +131,16 @@ internal fun SceneState.revealRows(
         val inline = buf.int
         val smooth = buf.int == 1
         buf.int
-        val last = (buf.position() until buf.limit() step 24).none { buf.getInt(it + 4) in 1..2 }
+        val last = (buf.position() until buf.limit() step 24).none { buf.movesScroller(it) }
         val row = nodes[id]
         val reveal = RowReveal(id, row?.generation ?: 0, block, inline, if (kind == 2) Float.fromBits(block) else null, edges)
+        val look = { settled: Boolean ->
+            if (kind == SCROLL_BY) scrollStep(row, Float.fromBits(block), Float.fromBits(inline), root)
+            else reveal.steps(this, root, settled)
+        }
         val run = {
             // Identify a replacement on the outer scroller before moving the inner one.
-            val steps = reveal.steps(this, root).orEmpty().filter { step ->
+            val steps = look(false).orEmpty().filter { step ->
                 val moving = step.left != step.owner.scrollX || step.top != step.owner.scrollY
                 if (step.owner.id == glideId) onGlideTarget(moving)
                 moving
@@ -147,7 +158,7 @@ internal fun SceneState.revealRows(
                 move(owner, step.left, step.top, landing)
             }
         }
-        if (REVEAL_RESULTS && follow != null) follow(ticket, { reveal.steps(this, root, settled = true) }, run) else run()
+        if (REVEAL_RESULTS && follow != null) follow(ticket, { look(true) }, run) else run()
         ticket = 0
         edges = HashMap()
     }

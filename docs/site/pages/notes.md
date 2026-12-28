@@ -50,7 +50,7 @@ exact check linux apps/notes/release/app.contract
 A macOS or iPad account app can [open several
 windows](windows.md#share-an-account-between-windows). Its sign-in is
 [unverified for distribution](sign-in.md#try-sign-in-on-macos). Android and the static web
-build refuse the origin collection.
+build refuse an account collection.
 
 Opening a detail URL on launch can show the list and ask the person to
 choose the note again. The app does not open a row by key on launch or sync

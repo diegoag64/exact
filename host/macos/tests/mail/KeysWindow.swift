@@ -268,6 +268,15 @@ extension ExactMacAppDelegate {
     guard text("editor-log") == "KeyIKeyN" else {
       fatalError("field missed typing: \(text("editor-log"))")
     }
+    for (code, typed, expected) in [
+      (18, "1", "1\nDigit1"), (83, "1", "1\nNumpad1"),
+      (36, "\r", "Enter\nEnter"), (76, "\u{3}", "Enter\nNumpadEnter"),
+    ] {
+      let event = stroke(typed, UInt16(code), [])
+      let payload = macKeyboardPayload(
+        host.macKeyFocus, find("query-field")!, event, composing: false)
+      precondition(payload == expected + "\nfalse\nfalse", payload)
+    }
     // A fast user can already be composing when the window reaches its first idle editor pass.
     guard let editor = window.firstResponder as? NSTextView else { fatalError("missing editor") }
     editor.setMarkedText(

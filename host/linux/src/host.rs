@@ -10,7 +10,7 @@ use crate::answer::{Answer, HttpAnswer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
-use crate::paint::{field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
+use crate::paint::{dialog, field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
 #[cfg(feature = "hints")]
 pub use exact_core_engine::terminal_menus::Binding;
@@ -54,7 +54,7 @@ mod mouse;
 pub mod pages;
 #[cfg(feature = "pointing")]
 pub mod pointing;
-mod scroll;
+pub(crate) mod scroll;
 #[cfg(all(target_os = "linux", feature = "signed-live"))]
 pub(crate) use mount::Request;
 #[cfg(feature = "status-item")]
@@ -67,6 +67,16 @@ mod stage;
 pub mod status;
 use stage::Aim;
 mod typing;
+#[cfg(any(
+    feature = "desktop",
+    feature = "frames",
+    feature = "full-screen",
+    feature = "kept-window",
+    feature = "place"
+))]
+mod window;
+#[cfg(any(feature = "desktop", feature = "frames"))]
+pub(crate) use window::WindowFacts;
 
 #[cfg(feature = "pointer-events")]
 pub use mouse::{Button, DRAG};
@@ -250,15 +260,33 @@ struct Editing {
 pub enum Aimed {
     Focus,
     Reveal,
+    /// Move a scroller by signed x and y distances, in finite float bits.
+    ScrollBy([u32; 2]),
     #[cfg(feature = "commands")]
     Edit(exact_core_engine::EditorCommand),
+    /// Open the picker of a control.
+    #[cfg(feature = "commands")]
+    Picker,
 }
+
+/// Say in the log why a `format` changes nothing.
+#[cfg(feature = "commands")]
+pub(crate) fn unformatted(edit: &exact_core_engine::EditorCommand, why: &str) {
+    if let exact_core_engine::EditorCommand::Format(words) = edit {
+        eprintln!("`format` with {:?} changes nothing. {why}", words[0]);
+    }
+}
+
+/// Why a `format` with this id is dropped.
+#[cfg(feature = "commands")]
+pub(crate) const NO_MARKDOWN: &str = "No Markdown field with this id is open for editing.";
 
 #[cfg(any(
     feature = "commands",
     feature = "desktop-audio",
     feature = "pages",
     feature = "range-text",
+    feature = "native-fields",
     feature = "reader"
 ))]
 pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
@@ -894,7 +922,13 @@ impl<
             return Ok(());
         }
         self.engine
-            .prepare_list_viewports_at(|node| self.scroll.get(&node).map(|&at| at.into()))
+            .prepare_list_viewports_at(|node| {
+                // Only a saved position beyond the old end needs restoring. A smaller
+                // offset after measurement can be the same row under a shorter prefix.
+                let at = *self.scroll.get(&node)?;
+                let old = &self.snapshot.item(node)?.node;
+                (at > scroll_limit(&self.snapshot, old)).then_some(at.into())
+            })
             .map_err(|v| format!("list viewport measurement failed: {v:?}"))?;
         // A projection admits only passive views with fixed membership
         // and metadata. A fallback takes a fresh companion in the same turn.
@@ -914,8 +948,6 @@ impl<
                 .and_then(|node| self.snapshot.item(node))
                 .map(|item| item.node.generation);
             self.snapshot.apply(&revision)?;
-            #[cfg(feature = "follow-end")]
-            self.place_followers();
             if let Some(companion) = companion {
                 // A later turn can replace a route before GTK paints this revision.
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -941,18 +973,24 @@ impl<
             let held = &self.companion.nodes;
             self.typed
                 .retain(|node, _| held.get(node).is_some_and(|m| m.value.is_none()));
-            let mounted = |node: u32| self.snapshot.item(node).is_some();
-            self.scroll.retain(|&node, _| mounted(node));
-            #[cfg(feature = "pointing")]
-            self.across.retain(|&node, _| mounted(node));
-            #[cfg(feature = "list-seek")]
-            if self.native_aim.is_none() {
-                for (&node, offset) in &mut self.scroll {
+            self.scroll.retain(|&node, offset| {
+                let Some(item) = self.snapshot.item(node) else {
+                    return false;
+                };
+                if self.native_aim.is_none() && *offset <= scroll_limit(&self.snapshot, &item.node)
+                {
                     if let Some(top) = self.engine.display_list_offset(node) {
                         *offset = top as f32;
                     }
                 }
-            }
+                true
+            });
+            // A pinned end belongs to this frame. The last report can still describe the old end.
+            #[cfg(feature = "follow-end")]
+            self.place_followers();
+            #[cfg(feature = "pointing")]
+            self.across
+                .retain(|&node, _| self.snapshot.item(node).is_some());
             self.stale = true;
         } else {
             #[cfg(feature = "artwork")]
@@ -963,6 +1001,11 @@ impl<
             }
         }
         self.apply_aims();
+        #[cfg(feature = "commands")]
+        {
+            let commands = self.engine.take_host_commands();
+            self.open_pickers(commands);
+        }
         Ok(())
     }
 
@@ -1097,7 +1140,7 @@ impl<
         }
         self.prevented = false;
         let top = self.companion.open_modals.last();
-        let dialog = top.and_then(|id| self.find(id));
+        let dialog = top.and_then(|id| dialog(&self.companion, id));
         let focus = self.live_focus();
         let modifiers = [held.shift, held.control, held.alt, held.meta];
         self.engine
@@ -1177,24 +1220,30 @@ impl<
     }
 
     fn type_text(&mut self, field: u32, text: String) {
+        if self.record_text(field, &text) {
+            self.posted = true;
+            self.engine.post(Event::Text { node: field, text });
+        }
+    }
+
+    fn record_text(&mut self, field: u32, text: &str) -> bool {
         let read_only = |m: &TerminalNodeMeta| m.preferences.as_ref().is_some_and(|p| p.read_only);
         if !self.enabled(field)
             || self.inert(field)
             || self.companion.node(field).is_some_and(read_only)
         {
-            return;
+            return false;
         }
         if let Some(e) = self
             .editor
             .as_mut()
             .filter(|e| e.field.node == field && e.initial.is_some())
         {
-            e.changed = Some(text.clone());
+            e.changed = Some(text.to_owned());
         }
-        self.typed.insert(field, text.clone());
+        self.typed.insert(field, text.to_owned());
         self.stale = true;
-        self.posted = true;
-        self.engine.post(Event::Text { node: field, text });
+        true
     }
 
     #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -1376,52 +1425,6 @@ impl<
         Ok(())
     }
 
-    /// Tell the app whether its window has the keyboard and can be seen.
-    #[cfg(feature = "place")]
-    pub fn follow_window(&mut self, focused: bool, hidden: bool) -> Result<(), String> {
-        let changed = self.engine.set_window_visibility(focused, hidden);
-        self.follow_page(changed)
-    }
-
-    /// As [`Self::follow_window`], for a window that the app keeps while it is hidden.
-    #[cfg(feature = "kept-window")]
-    pub fn follow_kept(&mut self, focused: bool, kept: bool, restores: u16) -> Result<(), String> {
-        let changed = self.engine.keep_window(focused, false, kept, restores);
-        self.follow_page(changed)
-    }
-
-    /// Tell the app whether its window fills the display.
-    #[cfg(feature = "full-screen")]
-    pub fn follow_screen(&mut self, full: bool) -> Result<(), String> {
-        let now = self.engine.viewport_sample().preferences;
-        // The display mode of `exact_plan`'s viewport preferences: 0 is a window, 2 the full screen.
-        let next = now & !(7 << 11) | u32::from(full) << 12;
-        if next == now {
-            return Ok(());
-        }
-        self.engine.resize_preferences(next);
-        self.settle()
-    }
-
-    /// Answer `exactViewport()` and the media queries of the app's styles.
-    #[cfg(feature = "desktop")]
-    pub(crate) fn follow_window(&mut self, facts: WindowFacts) -> Result<(), String> {
-        let now = self.engine.viewport_sample().preferences;
-        let Some(next) = facts.news(now) else {
-            return Ok(());
-        };
-        self.engine.resize_preferences(next);
-        self.settle()
-    }
-
-    #[cfg(any(feature = "place", feature = "kept-window"))]
-    fn follow_page(&mut self, changed: Result<bool, impl std::fmt::Debug>) -> Result<(), String> {
-        if changed.map_err(|e| format!("window state: {e:?}"))? {
-            self.settle()?;
-        }
-        Ok(())
-    }
-
     /// When the session next needs a wake, on the lent clock; none while no timer is armed.
     pub fn deadline(&mut self) -> Option<f64> {
         self.engine.armed_deadline().map(|arm| arm.time.at_ms)
@@ -1438,41 +1441,6 @@ impl<
             self.settle()?;
         }
         Ok(())
-    }
-}
-
-/// What a window tells its app beside its size.
-#[cfg(any(feature = "desktop", feature = "frames"))]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct WindowFacts {
-    /// The window fills its display.
-    pub full: bool,
-    /// The desktop asks for dark windows, whatever scheme the app chose for itself.
-    pub dark: bool,
-    pub reduced: bool,
-}
-
-#[cfg(any(feature = "desktop", feature = "frames"))]
-impl WindowFacts {
-    /// The preferences to give an engine that has `now`; none when it knows these facts already.
-    pub fn news(self, now: u32) -> Option<u32> {
-        // The bits of `exact_plan`'s viewport preferences. `fullscreen` is display mode 2.
-        const MASK: u32 = 1 | 1 << 4 | 7 << 11;
-        let facts =
-            u32::from(self.reduced) | u32::from(self.dark) << 4 | u32::from(self.full) << 12;
-        (now & MASK != facts).then_some(now & !MASK | facts)
-    }
-
-    /// Whether the collection's engine learned something, and must settle.
-    #[cfg(feature = "origin")]
-    pub fn tell(self, engine: &mut exact_engine_origin::Collecting) -> bool {
-        let now = engine.engine().viewport_sample().preferences;
-        // `measured` runs the replies that wait, so only a caller that settles may call it.
-        let news = self.news(now);
-        news.is_some_and(|next| {
-            engine.measured(|engine| engine.resize_preferences(next));
-            true
-        })
     }
 }
 

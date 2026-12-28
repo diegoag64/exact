@@ -7,6 +7,17 @@ use std::{
 };
 
 impl super::core_product::Selected {
+    pub(super) fn select_scene_fields(&self, bridge: &mut String) {
+        if self.links.is_some() {
+            if !self.config.field_length {
+                *bridge += "#define EXACT_NO_FIELD_LENGTH\n";
+            }
+            if !self.config.uikit.sheet_stops {
+                *bridge += "#define EXACT_NO_SHEET_STOPS\n";
+            }
+        }
+    }
+
     pub(super) fn scene_headers(
         &self,
         admission: bool,
@@ -23,11 +34,11 @@ impl super::core_product::Selected {
         let hints = self.config.button_hints;
         if !native && !admission && (keys || hints) {
             Standalone(keys, hints, typography, vectors, images, tier2).headers()
-        } else if audio || hatches || self.config.uikit.field_decorations {
+        } else if audio || hatches || self.config.field_decorations {
             Native(
                 audio,
                 hatches,
-                self.config.uikit.field_decorations,
+                self.config.field_decorations,
                 admission,
                 vectors,
                 images,

@@ -143,8 +143,16 @@ final class SessionView: UIView {
     func placement(_ id: UInt32) -> (UIView, CGRect)? {
         snapshot?.node(id).map { (self, $0.frame) }
     }
-    func isStructure(_ id: UInt32) -> Bool { false }
-    func accessibleContent(_ root: UInt32?) -> [Any] { accessibleTree(root) }
+}
+
+/// UIKit reads the block only after VoiceOver has run on the simulator, and has no getter for it.
+final class ListedScroll: UIScrollView {
+    var given: (() -> [Any]?)?
+    @available(iOS 17.0, *)
+    override var accessibilityElementsBlock: (() -> [Any]?)? {
+        get { given }
+        set { given = newValue }
+    }
 }
 
 nonisolated(unsafe) var suggestions: [NSObject] = []
@@ -263,6 +271,40 @@ func runChecks(_ rootView: UIView) -> [String] {
         _ = host.accessibleTree(nil, forAutomation: true)
         check(label.accessibilityTraits == .button && host.accessObjects[2]?.1.accessibilityTraits == .button,
               "button retained heading traits on reuse")
+        host.removeFromSuperview()
+    }
+
+    // VoiceOver scrolls only past the end of a list that the scroll view itself gives.
+    do {
+        let host = SessionView(frame: rootView.bounds)
+        rootView.addSubview(host)
+        let s = Snapshot()
+        s.add(1, parent: -1, role: .none)
+        s.add(2, parent: 1, role: .none, kind: .scroll)
+        s.add(3, parent: 2, role: .button, name: "First", kind: .button)
+        s.add(4, parent: 2, role: .heading, name: "Viewless", text: "Viewless")
+        s.add(5, parent: 1, role: .button, name: "Tab", kind: .button)
+        host.snapshot = s
+        let (port, first, tab) = (ListedScroll(), UIButton(), UIButton())
+        host.views = [2: port, 3: first, 5: tab]
+        func lists(_ made: [Any]?, _ expected: [NSObject?], _ message: String) {
+            check((made ?? []).elementsEqual(expected) { ($0 as? NSObject) === $1 }, message)
+        }
+        lists(host.accessibleTree(nil), [port, tab], "the page lists what is inside a scroller")
+        lists(port.given?(), [first, host.accessObjects[4]?.1], "a scroller lost its content")
+        s.add(6, parent: 2, role: .button, name: "Late", kind: .button)
+        let late = UIButton()
+        host.views[6] = late
+        host.presentAccess(port, 2)
+        lists(port.given?(), [first, host.accessObjects[4]?.1, late], "a scroller kept an old list")
+        (s.rolesMap[2], s.namesMap[2]) = (.region, "Rooms")
+        host.presentAccess(port, 2)
+        lists(host.accessibleTree(nil), [port, tab], "a named scroller left the page")
+        check(port.given?()?.count == 3, "a named scroller lost its content")
+        (s.rolesMap[2], s.namesMap[2]) = (SceneRole.none, "")
+        host.presentAccess(port, 2)
+        lists(host.accessibleTree(nil, forAutomation: true), [first, host.accessObjects[4]?.1, late, tab],
+              "a UI test lost the flat list")
         host.removeFromSuperview()
     }
 
@@ -663,6 +705,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 }
 "#;
     fs::write(dir.join("ProbeApp.swift"), probe_swift).map_err(|e| e.to_string())?;
+    let applier = include_str!("../../../swift/Applier.swift");
+    let start = applier.find("  /// A list, or another box").unwrap();
+    let end = applier.find("  func platformFont(").unwrap();
+    fs::write(
+        dir.join("Scrollers.swift"),
+        format!(
+            "import UIKit\nextension SessionView {{\n{}}}\n",
+            &applier[start..end]
+        ),
+    )
+    .map_err(|e| e.to_string())?;
 
     let sdk = exact_apple_tool::sdk_tool(
         "xcrun",
@@ -729,6 +782,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 .display()
                 .to_string(),
             dir.join("ProbeApp.swift").display().to_string(),
+            dir.join("Scrollers.swift").display().to_string(),
             stub_obj.display().to_string(),
             "-o".into(),
             executable.display().to_string(),

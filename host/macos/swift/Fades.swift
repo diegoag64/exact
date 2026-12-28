@@ -80,7 +80,8 @@ private let scaleAxes: [String: CAValueFunctionName] = [
     guard let p = Self.directedProgress(state.enter[i], atLocalTime: time)
     else { return nil }
     return sampleTrack(
-      spec: state.enter[i], progress: p, resting: resting, extract: value,
+      spec: state.enter[i], progress: p, before: state.enter[i].beforeFlag(at: time),
+      resting: resting, extract: value,
       lerp: { $0 + ($1 - $0) * $2 })
   }
 
@@ -256,7 +257,7 @@ private let scaleAxes: [String: CAValueFunctionName] = [
     let resting = path == "opacity" ? Double(layer.opacity) : (scaling || axis != nil ? 1 : 0)
     // AppKit anchors the layer at its origin. Measure the centre through the
     // transform it holds: its placement, and on exit the entry it interrupted.
-    func add(_ anim: CAKeyframeAnimation) {
+    func add(_ anim: CAKeyframeAnimation, key: String) {
       anim.isAdditive = path != "opacity"
       guard path == "transform" else { return layer.add(anim, forKey: key) }
       let c = CGPoint(x: layer.bounds.width / 2, y: layer.bounds.height / 2)
@@ -300,9 +301,9 @@ private let scaleAxes: [String: CAValueFunctionName] = [
     let duration = Double(spec.durationMs) / 1000
     let active =
       duration == 0 ? 0 : (spec.infinite ? Double.infinity : duration * Double(spec.iterations))
-    func sample(_ progress: Double) -> Double {
+    func sample(_ progress: Double, before: Bool) -> Double {
       sampleTrack(
-        spec: spec, progress: progress, resting: resting, extract: track.value,
+        spec: spec, progress: progress, before: before, resting: resting, extract: track.value,
         lerp: { $0 + ($1 - $0) * $2 }) ?? resting
     }
 
@@ -314,19 +315,22 @@ private let scaleAxes: [String: CAValueFunctionName] = [
       (held.duration, held.fillMode, held.isRemovedOnCompletion) = (0.0001, .both, false)
       if spec.paused {
         guard let p = Self.directedProgress(spec, atLocalTime: elapsed) else { return }
-        held.values = Array(repeating: sample(p), count: 2)
+        held.values = Array(repeating: sample(p, before: spec.beforeFlag(at: elapsed)), count: 2)
       } else if !reduced && active == 0 && delay > 0 {
-        let before = Self.directedProgress(spec, atLocalTime: elapsed).map(sample) ?? resting
+        let before =
+          Self.directedProgress(spec, atLocalTime: elapsed).map {
+            sample($0, before: spec.beforeFlag(at: elapsed))
+          } ?? resting
         (held.calculationMode, held.keyTimes) = (.discrete, [0, 1])
-        held.values = [before, forward ? sample(final) : resting]
+        held.values = [before, forward ? sample(final, before: spec.finalBefore) : resting]
         (held.duration, held.beginTime, held.isRemovedOnCompletion) = (delay, now, !forward)
       } else {
         guard forward && active.isFinite else { return }
-        let value = sample(final)
+        let value = sample(final, before: spec.finalBefore)
         guard value != resting else { return }
         held.values = [value, value]
       }
-      return add(held)
+      return add(held, key: key)
     }
     guard
       let frames = buildTrack(
@@ -336,7 +340,30 @@ private let scaleAxes: [String: CAValueFunctionName] = [
     let (anim, _) = makeAppleKeyframe(
       spec, path, frames.times, frames.values, frames.timings, layer, delay, exit, now: now)
     if delay == 0 { anim.beginTime = now }
-    add(anim)
+    // Core Animation fills a stepped track with the last held interval.
+    // CSS samples the endpoint, which can be on the other side of a jump.
+    if !exit && !spec.infinite && spec.fillsAfter
+      && spec.stops.contains(where: {
+        if case .steps = $0.easing ?? spec.easing { return true }
+        return false
+      })
+    {
+      // Additive transforms would compose if both tracks owned the endpoint.
+      let end = anim.beginTime + active
+      anim.repeatCount = 0
+      anim.repeatDuration = end.nextDown - anim.beginTime
+      anim.fillMode = spec.fillsBefore ? .backwards : .removed
+      anim.isRemovedOnCompletion = true
+      let value = sample(Self.finalDirectedProgress(spec), before: spec.finalBefore)
+      let fill = CAKeyframeAnimation(keyPath: path)
+      fill.beginTime = end
+      fill.values = [value, value]
+      fill.duration = 0.0001
+      fill.fillMode = .forwards
+      fill.isRemovedOnCompletion = false
+      add(fill, key: key + ".fill")
+    }
+    add(anim, key: key)
   }
 
   // Only the image outlives the view. An exiting card neither receives

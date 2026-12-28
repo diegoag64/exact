@@ -1,6 +1,7 @@
 //! The rows of a section in a grouped window. A tall section builds the rows near the reader
 //! between two spacers inside its own card, so the card keeps its edges, header and footer
-//! (LLP 1172.002 E3).
+//! (LLP 1172.002 E3). Each loop of the card has spacers of its own, so what stands between two
+//! loops is always built.
 use super::*;
 use exact_core_regions::template::{Kept, Occurrence, Occurrences};
 
@@ -34,27 +35,43 @@ struct Extent {
     seen: bool,
 }
 
+/// A row of a section: the loop that repeats it, and its place there.
+pub(super) type Place = (usize, usize);
+
+/// One keyed loop of a section's card.
+#[derive(Clone)]
+struct Loop {
+    /// The path of its site, which tells it from the card's other loops.
+    path: String,
+    rows: Rc<Vec<Keyed>>,
+    extents: Rc<Vec<Extent>>,
+    /// How far its first row is from the end of the loop before it, or from the section's top.
+    lead: f64,
+    /// How many of the card's nodes stand before its own.
+    before: usize,
+    /// The rows in the scene, how many nodes each has, and the spacers above and below them.
+    built: Range<usize>,
+    nodes: Vec<usize>,
+    spacers: [f64; 2],
+    /// The row that kept its place in the view through an edit, until layout measures it.
+    held: Option<usize>,
+}
+
 /// What a list knows of one section, which it keeps while the section is out of the scene.
 #[derive(Clone)]
 pub(super) struct Section {
     /// The section's own item when its rows were read.
     item: Value,
-    pub(super) rows: Rc<Vec<Keyed>>,
-    extents: Rc<Vec<Extent>>,
+    loops: Vec<Loop>,
     estimate: f64,
     measured: bool,
     /// The space between two rows, where the Mac draws a separator. Layout adds it between a
     /// spacer and a row too.
     gap: f64,
-    /// The parts of the section above its first row and below its last.
-    lead: f64,
+    /// The part of the section below its last row.
     tail: f64,
     /// The declaration of the node that holds the rows.
     card: u32,
-    /// The rows in the scene, how many nodes each has, and the spacers above and below them.
-    built: Range<usize>,
-    nodes: Vec<usize>,
-    spacers: [f64; 2],
 }
 
 struct Standing<'a>(&'a [Keyed]);
@@ -72,25 +89,27 @@ impl Kept for Standing<'_> {
     }
 }
 
-impl Section {
-    fn new(item: &Value, card: u32, estimate: f64) -> Self {
+/// A render can read every row again without an edit.
+fn same_keys(a: &[Keyed], b: &[Keyed]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.identity == b.identity)
+}
+
+impl Loop {
+    fn new(path: &str) -> Self {
         Self {
-            item: item.clone(),
+            path: path.into(),
             rows: Default::default(),
             extents: Default::default(),
-            estimate,
-            measured: false,
-            gap: 0.,
             lead: 0.,
-            tail: 0.,
-            card,
+            before: 0,
             built: 0..0,
             nodes: Vec::new(),
             spacers: [0.; 2],
+            held: None,
         }
     }
 
-    /// Take the rows that the section's loop has now. A row keeps its extent under its key.
+    /// Take the rows that the loop has now. A row keeps its extent under its key.
     fn take(&mut self, found: Occurrences) {
         if found.keyed.is_empty() && found.len == self.rows.len() {
             return;
@@ -109,84 +128,161 @@ impl Section {
                 None => (self.rows[i].clone(), self.extents[i]),
             })
             .unzip();
+        if !same_keys(&self.rows, &rows) {
+            self.held = None;
+        }
         (self.rows, self.extents) = (Rc::new(rows), Rc::new(extents));
+    }
+
+    fn shown(&self) -> &[Keyed] {
+        self.rows.get(self.built.clone()).unwrap_or_default()
+    }
+
+    /// The card's first node after this loop's own.
+    fn end(&self) -> usize {
+        let spacers = self.spacers.iter().filter(|height| **height > 0.).count();
+        self.before + spacers + self.nodes.iter().sum::<usize>()
+    }
+}
+
+/// A run of the card's nodes: other content, a spacer or a row.
+struct Part {
+    /// The loop it belongs to, and the row that it is.
+    of: Option<(usize, Option<usize>)>,
+    /// The top of its first node that takes space.
+    top: Option<f64>,
+    /// How far its top is from the next part's.
+    size: f64,
+}
+
+impl Section {
+    fn new(item: &Value, card: u32, estimate: f64) -> Self {
+        Self {
+            item: item.clone(),
+            loops: Vec::new(),
+            estimate,
+            measured: false,
+            gap: 0.,
+            tail: 0.,
+            card,
+        }
     }
 
     /// Every known height becomes an estimate.
     fn forget(&mut self) {
-        let extents = Rc::make_mut(&mut self.extents).iter_mut();
-        extents.for_each(|extent| extent.fresh = false);
+        for each in &mut self.loops {
+            let extents = Rc::make_mut(&mut each.extents).iter_mut();
+            extents.for_each(|extent| extent.fresh = false);
+        }
     }
 
     /// The reader has not seen a row that only now comes into the scene, unless its height is
     /// known.
     fn enter(&mut self, scene: Option<&Self>) {
-        let shown = scene.and_then(|scene| scene.rows.get(scene.built.clone()));
-        let shown = shown.unwrap_or_default();
-        let extents = Rc::make_mut(&mut self.extents);
-        for row in self.built.clone() {
-            let same = |old: &Keyed| old.identity == self.rows[row].identity;
-            let extent = &mut extents[row];
-            extent.seen &= extent.fresh || shown.iter().any(same);
+        for each in &mut self.loops {
+            let mut loops = scene.iter().flat_map(|scene| &scene.loops);
+            let known = loops.find(|known| known.path == each.path);
+            let shown = known.map(Loop::shown).unwrap_or_default();
+            let extents = Rc::make_mut(&mut each.extents);
+            for row in each.built.clone() {
+                let same = |old: &Keyed| old.identity == each.rows[row].identity;
+                let extent = &mut extents[row];
+                extent.seen &= extent.fresh || shown.iter().any(same);
+            }
         }
     }
 
-    pub(super) fn position(&self, identity: &str) -> Option<usize> {
-        self.rows.iter().position(|row| row.identity == identity)
+    pub(super) fn position(&self, identity: &str) -> Option<Place> {
+        let mut loops = self.loops.iter().enumerate();
+        loops.find_map(|(at, each)| {
+            let row = each.rows.iter().position(|row| row.identity == identity)?;
+            Some((at, row))
+        })
     }
 
-    fn extent(&self, row: usize) -> f64 {
-        self.extents[row].size.unwrap_or(self.estimate)
+    fn places(&self) -> impl Iterator<Item = Place> + '_ {
+        let loops = self.loops.iter().enumerate();
+        loops.flat_map(|(at, each)| (0..each.rows.len()).map(move |row| (at, row)))
     }
 
-    fn sum(&self, rows: Range<usize>) -> f64 {
-        rows.map(|row| self.extent(row)).sum()
+    fn extent(&self, (at, row): Place) -> f64 {
+        self.loops[at].extents[row].size.unwrap_or(self.estimate)
+    }
+
+    fn sum(&self, at: usize, rows: Range<usize>) -> f64 {
+        rows.map(|row| self.extent((at, row))).sum()
+    }
+
+    /// The top of a loop's first row below the section's top.
+    fn top(&self, at: usize) -> f64 {
+        let above = |at: usize| self.loops[at].lead + self.sum(at, 0..self.loops[at].rows.len());
+        (0..at).map(above).sum::<f64>() + self.loops[at].lead
     }
 
     /// The top and bottom of a row below the section's top.
-    pub(super) fn span(&self, row: usize) -> [f64; 2] {
-        let top = self.lead + self.sum(0..row);
-        [top, top + (self.extent(row) - self.gap).max(0.)]
+    pub(super) fn span(&self, (at, row): Place) -> [f64; 2] {
+        let top = self.top(at) + self.sum(at, 0..row);
+        [top, top + (self.extent((at, row)) - self.gap).max(0.)]
     }
 
     pub(super) fn height(&self) -> f64 {
-        self.lead + (self.sum(0..self.rows.len()) - self.gap).max(0.) + self.tail
+        let Some(last) = self.loops.last() else {
+            return self.tail;
+        };
+        let (lead, at) = (self.loops[0].lead, self.loops.len() - 1);
+        let rows = self.top(at) - lead + self.sum(at, 0..last.rows.len());
+        lead + (rows - self.gap).max(0.) + self.tail
     }
 
     fn sliced(&self) -> bool {
-        self.rows.len() > WHOLE
+        self.loops.iter().map(|each| each.rows.len()).sum::<usize>() > WHOLE
     }
 
-    /// The rows in a band, or the row nearest to it.
-    fn slice(&self, band: Band) -> Range<usize> {
-        if !self.sliced() {
-            return 0..self.rows.len();
-        }
+    /// The rows of each loop in a band, or the row nearest to it.
+    fn slice(&self, band: Band) -> impl Iterator<Item = Range<usize>> + '_ {
         let base = if band.bottom { self.height() } else { 0. };
-        self.row_at(base + band.from)..self.row_at(base + band.to) + 1
+        let ends = [band.from, band.to].map(|edge| self.row_at(base + edge));
+        let whole = !self.sliced();
+        self.loops.iter().enumerate().map(move |(at, each)| {
+            let len = each.rows.len();
+            let ([Some(first), Some(last)], false) = (ends, whole) else {
+                return 0..len;
+            };
+            // Every row of a loop before the band's stands above it.
+            let edge = |(of, row): Place| match at.cmp(&of) {
+                core::cmp::Ordering::Less => len,
+                core::cmp::Ordering::Equal => row,
+                core::cmp::Ordering::Greater => 0,
+            };
+            edge(first)..edge((last.0, last.1 + 1))
+        })
     }
 
     /// The row at a distance from the section's top, or the row nearest to it.
-    fn row_at(&self, at: f64) -> usize {
-        let (mut row, mut bottom) = (0, self.lead);
-        while row + 1 < self.rows.len() {
-            bottom += self.extent(row);
-            if bottom > at {
-                break;
+    fn row_at(&self, at: f64) -> Option<Place> {
+        let (mut nearest, mut bottom) = (None, 0.);
+        for (of, each) in self.loops.iter().enumerate() {
+            bottom += each.lead;
+            for row in 0..each.rows.len() {
+                nearest = Some((of, row));
+                bottom += self.extent((of, row));
+                if bottom > at {
+                    return nearest;
+                }
             }
-            row += 1;
         }
-        row
+        nearest
     }
 
-    fn wanted_spacers(&self) -> [f64; 2] {
-        [0..self.built.start, self.built.end..self.rows.len()]
-            .map(|rows| (self.sum(rows) - self.gap).max(0.))
+    fn wanted_spacers(&self, at: usize) -> [f64; 2] {
+        let Loop { built, rows, .. } = &self.loops[at];
+        [0..built.start, built.end..rows.len()].map(|rows| (self.sum(at, rows) - self.gap).max(0.))
     }
 
     /// Whether every row in the scene has been measured.
     fn settled(&self) -> bool {
-        self.extents[self.built.clone()].iter().all(|e| e.fresh)
+        let mut loops = self.loops.iter();
+        loops.all(|each| each.extents[each.built.clone()].iter().all(|e| e.fresh))
     }
 
     /// The nodes in the section's card, the spacers included.
@@ -202,14 +298,40 @@ impl Section {
     }
 
     /// The first node of a row in the scene.
-    pub(super) fn slot(&self, core: &CoreSession, wrapper: SlotId, row: usize) -> Option<SlotId> {
-        if !self.built.contains(&row) {
+    pub(super) fn slot(
+        &self,
+        core: &CoreSession,
+        wrapper: SlotId,
+        (at, row): Place,
+    ) -> Option<SlotId> {
+        let each = &self.loops[at];
+        if !each.built.contains(&row) {
             return None;
         }
-        let before = &self.nodes[..row - self.built.start];
-        let at = usize::from(self.spacers[0] > 0.) + before.iter().sum::<usize>();
+        let above = &each.nodes[..row - each.built.start];
+        let first = each.before + usize::from(each.spacers[0] > 0.) + above.iter().sum::<usize>();
         let (.., mut nodes) = self.children(core, wrapper)?;
-        (self.nodes[before.len()] > 0).then(|| nodes.nth(at))?
+        (each.nodes[above.len()] > 0).then(|| nodes.nth(first))?
+    }
+
+    /// The card's nodes in order, by what each of them is.
+    fn parts(&self) -> Vec<(Part, usize)> {
+        let mut parts = Vec::new();
+        let mut end = 0;
+        let mut part = |of, nodes| {
+            let (top, size) = (None, 0.);
+            parts.push((Part { of, top, size }, nodes));
+        };
+        for (at, each) in self.loops.iter().enumerate() {
+            part(None, each.before.saturating_sub(end));
+            part(Some((at, None)), usize::from(each.spacers[0] > 0.));
+            for (row, &nodes) in each.built.clone().zip(&each.nodes) {
+                part(Some((at, Some(row))), nodes);
+            }
+            part(Some((at, None)), usize::from(each.spacers[1] > 0.));
+            end = each.end();
+        }
+        parts
     }
 
     /// The section with the extents that layout gave the rows in the scene. A hidden row
@@ -218,52 +340,67 @@ impl Section {
         let frame = |id| core.reader_frame(id).map(|f| f.map(f64::from));
         let (root, card, mut nodes) = self.children(core, wrapper)?;
         let origin = frame(root)?[1] + frame(card)?[1];
-        let start = match self.spacers[0] > 0. {
-            true => Some(frame(nodes.next()?)?),
-            false => None,
-        };
         let mut next = self.clone();
-        let mut spans = Vec::with_capacity(self.nodes.len());
-        let mut bottom = start.map(|[_, y, _, height]| y + height);
-        for &count in &self.nodes {
-            let mut top = None;
-            for _ in 0..count {
-                let [_, y, width, height] = frame(nodes.next()?)?;
-                if width > 0. || height > 0. {
-                    if let Some(above) = bottom {
-                        next.gap = y - above;
-                    }
-                    top.get_or_insert(y);
-                    bottom = Some(y + height);
+        next.loops.iter_mut().for_each(|each| each.held = None);
+        let mut parts = self.parts();
+        // The bottom of the last node that takes space, and whether that is a loop's.
+        let mut above: Option<(f64, bool)> = None;
+        let mut place = |id, of: bool, top: &mut Option<f64>| {
+            let [_, y, width, height] = frame(id)?;
+            if width > 0. || height > 0. {
+                if let Some((bottom, true)) = above.filter(|_| of) {
+                    next.gap = y - bottom;
                 }
+                top.get_or_insert(y);
+                above = Some((y + height, of));
             }
-            spans.push(top);
+            Some(())
+        };
+        for (part, count) in &mut parts {
+            for _ in 0..*count {
+                place(nodes.next()?, part.of.is_some(), &mut part.top)?;
+            }
         }
-        let extents = Rc::make_mut(&mut next.extents);
+        let mut rest = None;
+        for id in nodes {
+            place(id, false, &mut rest)?;
+        }
         let extent = |size| Extent {
             size: Some(size),
             fresh: true,
             seen: true,
         };
-        let Some(mut bottom) = bottom else {
-            extents[self.built.clone()].fill(extent(0.));
+        let Some((bottom, _)) = above else {
+            for each in &mut next.loops {
+                Rc::make_mut(&mut each.extents)[each.built.clone()].fill(extent(0.));
+            }
             return Some(next);
         };
-        let mut below = bottom + next.gap;
-        if self.spacers[1] > 0. {
-            let [_, y, _, height] = frame(nodes.next()?)?;
-            next.gap = y - bottom;
-            (below, bottom) = (y, y + height);
+        // Each part ends where the next one starts.
+        let end = rest.unwrap_or(bottom + next.gap);
+        let mut below = end;
+        for (part, _) in parts.iter_mut().rev() {
+            if let Some(top) = part.top {
+                part.size = core::mem::replace(&mut below, top) - top;
+            }
         }
-        let (mut total, mut shown) = (0., 0.);
-        for (row, top) in self.built.clone().zip(spans).rev() {
-            let size = top.map_or(0., |top| core::mem::replace(&mut below, top) - top);
-            extents[row] = extent(size);
-            total += size;
-            shown += f64::from(u8::from(top.is_some()));
+        let (mut lead, mut total, mut shown) = (origin + below, 0., 0.);
+        next.loops.iter_mut().for_each(|each| each.lead = 0.);
+        for (part, _) in &parts {
+            match part.of {
+                None => lead += part.size,
+                Some((at, None)) => {
+                    // A loop's lead ends at its first part.
+                    next.loops[at].lead += core::mem::take(&mut lead);
+                }
+                Some((at, Some(row))) => {
+                    Rc::make_mut(&mut next.loops[at].extents)[row] = extent(part.size);
+                    total += part.size;
+                    shown += f64::from(u8::from(part.top.is_some()));
+                }
+            }
         }
-        next.lead = origin + start.map_or(below, |[_, y, ..]| y);
-        next.tail = frame(wrapper)?[3] - origin - bottom;
+        next.tail = frame(wrapper)?[3] - origin - (end - next.gap);
         if !next.measured && shown > 0. {
             next.measured = true;
             next.estimate = crate::vocab::float::ceil(total / shown * 64.) / 64.;
@@ -271,25 +408,46 @@ impl Section {
         Some(next)
     }
 
-    /// How far the rows in the view at `at` moved between two states of the section. After a
-    /// measurement the first one that the reader has seen tells it. After an edit the one that
-    /// moved least does, so a row that the edit carried away does not take the reader along. If
-    /// all of them left, the reader stays at the same place of the section.
-    fn moved(&self, after: &Self, at: f64, port: f64) -> f64 {
-        if at < self.lead || self.rows.is_empty() {
-            return 0.;
-        }
-        let (first, end) = (self.row_at(at), self.rows.len());
+    /// Whether the loops have the rows that they had, wherever these stand now.
+    fn same_rows(&self, after: &Self) -> bool {
+        let same = |(a, b): (&Loop, &Loop)| {
+            a.path == b.path && (Rc::ptr_eq(&a.rows, &b.rows) || same_keys(&a.rows, &b.rows))
+        };
+        self.loops.len() == after.loops.len() && self.loops.iter().zip(&after.loops).all(same)
+    }
+
+    /// The row that holds the place of the view at `at` between two states of the section, by
+    /// its place in the later one, and how far it moved. After an edit it is the one that moved
+    /// least, so a row that the edit carried away does not take the reader along. If all of them
+    /// left, the reader stays at the same place of the section. After a measurement it is the
+    /// row that the last edit held, or else the first one that the reader has seen.
+    fn holds(&self, after: &Self, at: f64, port: f64) -> Option<(Place, f64)> {
+        let (first, last) = (self.row_at(at)?, self.row_at(at + port)?);
         let by = |old, new| after.span(new)[0] - self.span(old)[0];
-        if Rc::ptr_eq(&self.rows, &after.rows) {
-            let row = (first..end).find(|row| self.extents[*row].seen);
-            return row.map_or(0., |row| by(row, row));
+        let measured = self.same_rows(after);
+        let mut loops = self.loops.iter().enumerate().filter(|_| measured);
+        let held = loops.find_map(|(at, each)| Some((at, each.held?)));
+        if let Some(held) = held.filter(|held| (first..=last).contains(held)) {
+            return Some((held, by(held, held)));
         }
-        let kept = |old| Some(by(old, after.position(&self.rows[old].identity)?));
-        let moved = (first..=self.row_at(at + port)).filter_map(kept);
-        moved
-            .min_by(|a, b| a.abs().total_cmp(&b.abs()))
-            .unwrap_or(0.)
+        let mut rows = self.places().peekable();
+        if rows.peek().is_some_and(|row| at < self.top(row.0)) {
+            return None;
+        }
+        let mut rows = rows.skip_while(|place| *place < first);
+        if measured {
+            let row = rows.find(|(at, row)| self.loops[*at].extents[*row].seen);
+            return row.map(|row| (row, by(row, row)));
+        }
+        let kept = |old: Place| {
+            let each = &self.loops[old.0];
+            let at = after.loops.iter().position(|l| l.path == each.path)?;
+            let identity = &each.rows[old.1].identity;
+            let row = (after.loops[at].rows.iter()).position(|row| row.identity == *identity)?;
+            Some(((at, row), by(old, (at, row))))
+        };
+        let moved = rows.take_while(|place| *place <= last).filter_map(kept);
+        moved.min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
     }
 }
 
@@ -299,7 +457,7 @@ impl PreparedList {
     pub(super) fn follow_section(
         &mut self,
         old: &List,
-        realized: &Realized,
+        realized: &mut Realized,
     ) -> Result<bool, IndexError> {
         let next = &mut self.next;
         let geometry = next.index.clone();
@@ -307,20 +465,25 @@ impl PreparedList {
         let (Some((row, at)), Some((port, ..))) = (reading, next.port) else {
             return Ok(false);
         };
-        let fresh = |(child, _, fresh): &(Child, Option<usize>, Option<RenderedChild>)| {
-            (*child == Child::Row(row)).then(|| fresh.as_ref()?.section.clone())?
-        };
-        let Some(after) = realized.children.iter().find_map(fresh) else {
+        let mut children = realized.children.iter_mut();
+        let fresh = children.find(|(child, ..)| *child == Child::Row(row));
+        let after = fresh.and_then(|(.., fresh)| fresh.as_mut()?.section.as_mut());
+        let (Some(before), Some(after)) = (next.section(row), after) else {
             return Ok(false);
         };
-        let by = next.moved_inside((row, at), port, Some(&after));
+        let Some((held, by)) = before.holds(after, at, port) else {
+            return Ok(false);
+        };
+        if !before.same_rows(after) {
+            after.loops[held.0].held = Some(held.1);
+        }
         if by == 0. {
             return Ok(false);
         }
         self.index_turn.get_or_insert_with(|| IndexTurn::arm(old));
         let mut index = geometry.borrow_mut();
         next.expect_height(&mut index, row, after.height())?;
-        next.take_section(row, Some(after));
+        next.take_section(row, Some(after.clone()));
         next.placement.move_section(by);
         let offset = (next.offset + by).clamp(-index.leading(), index.max_offset(port));
         next.apply_anchor(placement::Restored::moved(offset, by));
@@ -392,11 +555,26 @@ pub(super) struct Slice<'a> {
     band: Band,
     /// A reveal looks for a key and builds no row.
     pub(super) keys_only: bool,
-    pub(super) built: Option<Section>,
+    /// The section as this render leaves it. Its loops after the `taken` ones are from the
+    /// render before.
+    built: Option<Section>,
+    taken: usize,
 }
 
 impl Slice<'_> {
-    /// Render the wanted rows of the section's loop between their spacers.
+    /// Whether a loop in this card is one of the section's. The first card with a loop has them.
+    pub(super) fn takes(&self, card: u32) -> bool {
+        (self.built.as_ref()).is_none_or(|section| section.card == card)
+    }
+
+    /// The section without the loops that the render did not meet.
+    pub(super) fn finish(self) -> Option<Section> {
+        let mut section = self.built?;
+        section.loops.truncate(self.taken);
+        Some(section)
+    }
+
+    /// Render the wanted rows of one of the section's loops between their spacers.
     pub(super) fn render(
         &mut self,
         hook: &mut dyn exact_core_regions::template::Sole,
@@ -407,40 +585,51 @@ impl Slice<'_> {
         writes: &LocalWrites<Value>,
         live: &mut Instances<Value>,
     ) -> Result<(Vec<Node<Value>>, usize), Trap> {
-        let mut section = match self.known {
+        let known = || match self.known {
             Some(known) if known.card == card => known.clone(),
             _ => Section::new(self.item, card, self.estimate),
         };
+        let mut section = self.built.take().unwrap_or_else(known);
         // A row that stays the same can still read the section's item.
         if !exact_core_eval::equivalent(&section.item, self.item) {
             section.item = self.item.clone();
             section.forget();
         }
-        let kept = Standing(&section.rows);
+        let at = self.taken;
+        self.taken += 1;
+        let mut later = section.loops[at..].iter();
+        match later.position(|each| each.path == site.path) {
+            Some(gone) => drop(section.loops.drain(at..at + gone)),
+            None => section.loops.insert(at, Loop::new(&site.path)),
+        }
+        let kept = Standing(&section.loops[at].rows);
         let found = self.program.occurrences(p, site.region, scope, &kept)?;
-        section.take(found);
+        section.loops[at].take(found);
         if self.keys_only {
             self.built = Some(section);
             return Ok((Vec::new(), 0));
         }
-        section.built = section.slice(self.band);
-        section.spacers = section.wanted_spacers();
+        let built = section.slice(self.band).nth(at).expect("the loop's rows");
+        section.loops[at].built = built;
+        let spacers = section.wanted_spacers(at);
+        let each = &mut section.loops[at];
+        (each.before, each.spacers) = (site.before as usize, spacers);
         let spacer = |n: usize| {
-            let height = section.spacers[n];
+            let height = spacers[n];
             let key = format!("{}/gap/{n}", site.path);
             (height > 0.).then(|| nodes::spacer(key, height))
         };
         let mut nodes: Vec<_> = spacer(0).into_iter().collect();
-        let mut counts = Vec::with_capacity(section.built.len());
+        let mut counts = Vec::with_capacity(each.built.len());
         let mut bytes = 0;
-        for index in section.built.clone() {
+        for index in each.built.clone() {
             let row = Occurrence {
                 plan: p,
                 depth: site.depth,
                 at: (site.region, &site.path, &site.context),
                 previous: self.previous,
                 writes,
-                keyed: &section.rows[index],
+                keyed: &each.rows[index],
                 index,
                 charged: 0,
             };
@@ -457,7 +646,7 @@ impl Slice<'_> {
             nodes.extend(row.nodes);
         }
         nodes.extend(spacer(1));
-        section.nodes = counts;
+        each.nodes = counts;
         self.built = Some(section);
         Ok((nodes, bytes))
     }
@@ -509,19 +698,28 @@ impl List {
             band: self.band(row, 1.),
             keys_only: false,
             built: None,
+            taken: 0,
         })
     }
 
     /// Whether the rows that a mounted section has in the scene still serve the reader. They
     /// stand until the reader has used half of the lead.
     pub(super) fn section_stands(&self, row: usize) -> bool {
-        let Some(section) = self.section(row).filter(|s| s.sliced()) else {
+        // A section can get short in the render that builds it, once a condition drops a loop.
+        let Some(section) = self.section(row) else {
             return true;
         };
-        let within = |a: &Range<usize>, b: &Range<usize>| b.start <= a.start && a.end <= b.end;
-        within(&section.slice(self.band(row, 0.5)), &section.built)
-            && within(&section.built, &section.slice(self.band(row, 2.)))
-            && section.spacers == section.wanted_spacers()
+        let within = |a: &Range<usize>, b: &Range<usize>| {
+            a.is_empty() || b.start <= a.start && a.end <= b.end
+        };
+        let wanted = section.slice(self.band(row, 0.5));
+        let mut bands = wanted.zip(section.slice(self.band(row, 2.))).enumerate();
+        bands.all(|(at, (least, most))| {
+            let each = &section.loops[at];
+            within(&least, &each.built)
+                && within(&each.built, &most)
+                && each.spacers == section.wanted_spacers(at)
+        })
     }
 
     /// Keep what a render or a reveal read of a section.
@@ -536,6 +734,12 @@ impl List {
     pub(super) fn place_section(&mut self, row: usize, section: Option<Section>, scene: &Self) {
         let section = section.map(|mut section| {
             let known = scene.sections.get(&self.row(row).identity);
+            // A quiet drag can reach the edited rows before we see its offset.
+            if self.placement.planner.gesture_epoch().is_some()
+                && known.is_some_and(|old| !old.same_rows(&section))
+            {
+                self.placement.ask_section();
+            }
             section.enter(known.map(Rc::as_ref));
             section
         });
@@ -578,7 +782,7 @@ impl List {
         &self,
         index: &SizeIndex,
         row: usize,
-        inside: Option<(usize, &Section)>,
+        inside: Option<(Place, &Section)>,
     ) -> Option<[f64; 2]> {
         let top = index.prefix(row)?;
         Some(match inside {
@@ -638,7 +842,7 @@ impl List {
         after: Option<&Section>,
     ) -> f64 {
         match (self.section(row), after) {
-            (Some(before), Some(after)) => before.moved(after, at, port),
+            (Some(before), Some(after)) => before.holds(after, at, port).map_or(0., |held| held.1),
             _ => 0.,
         }
     }
@@ -648,11 +852,14 @@ impl List {
         &'a self,
         index: &'a SizeIndex,
     ) -> impl Iterator<Item = [f64; 2]> + 'a {
-        let stretches = self.mounted_sections().flat_map(move |(row, section)| {
-            let top = index.prefix(row).unwrap_or(0.) + section.lead;
-            let edge = |row| top + section.sum(0..row);
-            let (built, end) = (&section.built, section.rows.len());
-            [[0, built.start], [built.end, end]].map(|rows| rows.map(edge))
+        let sections = self.mounted_sections();
+        let loops = sections
+            .flat_map(|(row, section)| (0..section.loops.len()).map(move |at| (row, section, at)));
+        let stretches = loops.flat_map(move |(row, section, at)| {
+            let top = index.prefix(row).unwrap_or(0.) + section.top(at);
+            let edge = |row| top + section.sum(at, 0..row);
+            let Loop { built, rows, .. } = &section.loops[at];
+            [[0, built.start], [built.end, rows.len()]].map(|rows| rows.map(edge))
         });
         stretches.filter(|[top, bottom]| top < bottom)
     }

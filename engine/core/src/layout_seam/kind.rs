@@ -18,6 +18,8 @@ pub const fn measured_button_ordinal(style: u32) -> Option<u32> {
 /// The size word shared by the receipt key and the platform callback. The low byte is
 /// the control size. A zero limit follows the reader, otherwise it indexes textStyleBodies.
 pub const fn measured_button_size(control: u8, limit: u8) -> u32 {
+    // UIKit shares one capture for large and extra-large.
+    let control = if control == 5 { 4 } else { control };
     control as u32 | ((limit as u32) << 8)
 }
 

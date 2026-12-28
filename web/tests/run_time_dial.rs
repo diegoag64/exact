@@ -33,6 +33,33 @@ const APP: &str = r##"component App:
         text "Literal"
 "##;
 
+/// The accent of the design follows the dial. `parts` is what a dial has beyond `runtime`.
+fn accent(parts: &str) -> String {
+    let design = DESIGN.replace("step=1  runtime", &format!("step=1  runtime{parts}"));
+    format!("{design}  AccentColor = light-dark(oklch(0.565 0.15 hue), oklch(0.8 0.15 hue))\n  tint = AccentColor\n")
+}
+
+fn accent_app() -> String {
+    format!(
+        r##"{APP}      input type="checkbox" checked=true aria-label="On" testId="box"
+      input type="checkbox" switch checked=true aria-label="Switch" testId="switch"
+      input type="range" value=3 max=9 aria-label="Level" testId="level"
+      a "Read" href="https://example.com" testId="link"
+      button "Done" background-color="AccentColor" press=pick(100) testId="done"
+      text "On" background-color="AccentColor" color="AccentColorText" testId="ink"
+      column accent-color="#cc4411":
+        input type="checkbox" checked=true aria-label="Own" testId="own"
+        text "Own" background-color="AccentColor" testId="own-fill"
+        column accent-color="auto":
+          input type="checkbox" checked=true aria-label="Auto" testId="auto"
+        column accent-color="tint":
+          input type="checkbox" checked=true aria-label="Alias" testId="alias"
+      column color-scheme="dark":
+        input type="checkbox" checked=true aria-label="Dark" testId="dark"
+"##
+    )
+}
+
 fn app(root: &Path, design: &str, contract: &str) -> PathBuf {
     std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join("app.forma"), design).unwrap();
@@ -580,6 +607,7 @@ fn run_time_dial_publications() {
         ("kept-parts", &kept(), PARTS_APP),
         ("kept-request", &kept(), REQUEST_APP),
         ("kept-policy", &kept(), &policed),
+        ("accent", &accent(" persist"), &accent_app()),
     ] {
         let source = app(&temp.path().join(name), design, contract);
         for development in [false, true] {
@@ -595,7 +623,7 @@ fn run_time_dial_publications() {
     let page = out.join("kept-request-false/products/7");
     std::fs::create_dir_all(&page).unwrap();
     std::fs::write(page.join("index.html"), live.html).unwrap();
-    let source = app(&temp.path().join("plain"), DESIGN, APP);
+    let source = app(&temp.path().join("copies"), &accent(""), &accent_app());
     let mut both = String::from("<!doctype html><meta charset=utf-8><link rel=icon href=data:,>");
     for root in ["left", "right"] {
         let fragment = publish(&source, &temp.path().join(root), false, Some(root));

@@ -25,9 +25,9 @@ const PROJECT: [(&str, &str); 4] = files![
     "maplibre/": "build.gradle", "settings.gradle", "gradle.lockfile", "gradle/verification-metadata.xml"
 ];
 /// What the library may add to an app's manifest.
-const REVIEWED: [(&str, &str); 1] = files!["maplibre/": "AndroidManifest.xml"];
+pub(super) const REVIEWED: [(&str, &str); 1] = files!["maplibre/": "AndroidManifest.xml"];
 /// The renderer, by Maven coordinate and entry.
-const NATIVE: (&str, &str) = (
+pub(super) const NATIVE: (&str, &str) = (
     "org.maplibre.gl:android-sdk-opengl:13.6.1",
     "jni/arm64-v8a/libmaplibre.so",
 );
@@ -168,10 +168,14 @@ fn packed(config: &serde_json::Value, file: &str) -> Result<()> {
 pub(super) fn record(
     plan: &exact_plan::Plan,
     style: &str,
+    shared: Option<&[(&str, &str)]>,
 ) -> (ModuleSchema, BTreeMap<String, String>) {
     let level = Level::of(plan);
     let mut hash = Sha256::new();
-    for (_, text) in linked(level).chain(&PROJECT).chain(&REVIEWED) {
+    for (_, text) in linked(level) {
+        hash.update(Sha256::digest(text));
+    }
+    for (_, text) in shared.unwrap_or(&PROJECT).iter().chain(&REVIEWED) {
         hash.update(Sha256::digest(text));
     }
     hash.update(Sha256::digest(style));

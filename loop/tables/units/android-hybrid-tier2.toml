@@ -6,5 +6,6 @@ paths = [
     "apps/tier2-text",
     "engine/core-engine/src/carried/markdown.rs",
     "engine/core-engine/src/publication.rs",
+    "engine/core-engine/src/publication/project.rs",
 ]
 reason = "Tier 2 labels take a press, follow their Markdown source and keep each word's bold or italic face, and a text without inline atoms sends its emphasis to the canvas (LLP 1045.000, LLP 1236.000 D4)."

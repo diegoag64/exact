@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import java.nio.ByteBuffer
 
 internal const val IMAGE_BLUR = false
-typealias ImageBlurHost = BorderHost
+typealias ImageBlurHost = ImageFadeHost
 
 internal fun SceneState.removeImageBlur(node: SceneNode) {}
 internal fun SceneState.readImageBlur(node: SceneNode, buf: ByteBuffer) {}

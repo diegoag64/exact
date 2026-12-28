@@ -31,18 +31,17 @@ impl<T: LayoutTree> Asking<'_, T> {
         let mut records = core::mem::take(&mut work.cold_obs.records);
         let base = self.state.pass_serial;
         self.state.pass_serial = work.cold_obs.pass_serial;
-        // The records of a pass that waits join nothing, so a resize looks for nothing to join.
-        let measured = core::mem::take(&mut work.cold_obs.measured);
-        let any_measured = work.cold_obs.any_measured && !waits;
-        let shared = if joins.is_some() || self.state.any_standing && !waits || any_measured {
+        // The records of a pass that waits join no runs before they are applied.
+        let mut measured = core::mem::take(&mut work.cold_obs.measured);
+        let any_measured = work.cold_obs.any_measured;
+        let hands_over = work.cold_obs.hands_over;
+        let shared = if joins.is_some() || !waits && (self.state.any_standing || any_measured) {
             let own = joins.map(|joins| (serial, joins));
-            self.shared_runs(&records, base, own, &measured)
+            let runs = base..self.state.pass_serial;
+            self.shared_runs(&records, runs, own, &measured)
         } else {
             Default::default()
         };
-        if measured.capacity() <= 32 {
-            work.cold_obs.measured = measured;
-        }
         let shared = Shared(base, &shared.0, &shared.1);
         #[cfg(debug_assertions)]
         for rec in &records {
@@ -66,13 +65,17 @@ impl<T: LayoutTree> Asking<'_, T> {
         }
         if let Some(root) = self.state.deferred.collecting {
             debug_assert!(measures.is_none(), "a measuring run waits");
-            self.keep_records(root, (layout, serial), base, records);
+            let measured = hands_over.then(|| core::mem::take(&mut measured));
+            self.keep_records(root, (layout, serial), base, (records, measured));
         } else {
             self.apply_records(&records, shared, measures);
             records.clear();
             if records.capacity() <= 64 {
                 work.cold_obs.records = records;
             }
+        }
+        if measured.capacity() <= 32 {
+            work.cold_obs.measured = measured;
         }
         let mut bookmarks = core::mem::take(&mut work.cold_obs.bookmarks);
         // The rows of a box that is only measured are of none of its layouts.
@@ -115,6 +118,27 @@ impl<T: LayoutTree> Asking<'_, T> {
         #[cfg(debug_assertions)]
         let mut heights = crate::no_std_collections::HashMap::new();
         for rec in records {
+            let known = self.state.deferred.known;
+            let obs = known.and_then(|_| self.state.caches.observation(&rec.child));
+            let later = obs.is_some_and(|obs| {
+                obs.parent() == Some(rec.parent) && Some(obs.parent_run) > known
+            });
+            if later || shared.replaced(rec.parent_run) {
+                // The box has asked its children again, and an edit in it must still find that.
+                if rec.child_run.is_some() {
+                    let cache = self.state.caches.cache_for(&self.state.arena, rec.child);
+                    cache.store(rec.child_solver, CacheKind::Layout, rec.fragment);
+                    self.state.txn.note_cached(rec.child);
+                    self.state.txn.isolated.remove(&rec.child);
+                }
+                if rec.intrinsic_sizes.is_some() && !self.tree.children(rec.child).is_empty() {
+                    self.note_unrecorded_widths(rec.child);
+                }
+                if rec.ineligible {
+                    gaps.push(rec.parent);
+                }
+                continue;
+            }
             let info = self.tree.node_info(rec.child);
             let parent_epoch = match last_parent {
                 Some((p, ep)) if p == rec.parent => ep,
@@ -151,7 +175,7 @@ impl<T: LayoutTree> Asking<'_, T> {
                     orthogonal_flow: space.orthogonal_flow,
                     epoch: info.epoch,
                     max_content_only: rec.max_content_only,
-                    ..Default::default()
+                    ..IntrinsicInput::new(HeightKnown::First)
                 }
                 .normalize_for(
                     rec.child_solver,

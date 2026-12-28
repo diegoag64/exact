@@ -98,8 +98,24 @@ fn a_button_with_the_undo_chord_answers_the_shake_and_the_menu() -> Result<()> {
 
 #[test]
 fn a_controller_button_presses_the_button_that_names_it() -> Result<()> {
-    let source = root().join("apple/tool/tests/navigation/pads/app.contract");
-    let product = build::build_simulator_app("pads", &source)?;
+    let fixture = root().join("apple/tool/tests/navigation/pads");
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    std::fs::create_dir_all(dir.join("modules/pad/apple")).unwrap();
+    for file in [
+        "app.contract",
+        "app.json",
+        "modules/pad/module.contract",
+        "modules/pad/apple/Pad.swift",
+    ] {
+        std::fs::copy(fixture.join(file), dir.join(file)).unwrap();
+    }
+    for (file, text) in exact_module_schema::local::install::files("gamepad")? {
+        let path = dir.join("modules/gamepad").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let product = build::build_simulator_app("pads", &dir.join("app.contract"))?;
     let test = include_str!("pads/Observe.swift").replace("BUNDLE_ID", &product.identifier);
     let device = Device(simctl(&["create", "exact3-pads", "iPhone 17"])?);
     simctl(&["bootstatus", &device.0, "-b"])?;

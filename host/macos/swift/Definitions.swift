@@ -49,7 +49,7 @@ extension SessionView {
   /// element without the word, or a button whose title AppKit draws, shows it over its middle.
   /// Nothing shows for an element that has gone, or if the element or its word is out of sight.
   func define(_ term: String, _ node: UInt32, _ mount: UInt32) -> Bool {
-    guard snapshot?.node(node)?.generation == mount, let element = views[node],
+    guard snapshot?.node(node)?.generation == mount, let element = mountedMacView(self, node),
       !element.isHiddenOrHasHiddenAncestor, !element.visibleContentBounds.isEmpty
     else { return false }
     var rest: [NSView] = [element]

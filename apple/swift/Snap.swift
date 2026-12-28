@@ -97,17 +97,34 @@ func usesSnap(_: SessionView) -> Bool { true }
   return (range, visible)
 }
 
-@MainActor func snapRest(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> SnapRest? {
-  guard let scroll = host.views[id] as? SnapScroll, !scroll.isTracking else { return nil }
-  let (range, visible) = snapBox(host, id, scroll)
-  let turn = scroll.isDecelerating ? scroll.snapSettle?.target : nil
+@MainActor func snapRest(
+  _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, liveOffset: Bool = false
+) -> SnapRest? {
+  guard let scroll = host.views[id] as? SnapScroll, liveOffset || !scroll.isTracking else {
+    return nil
+  }
+  let box = snapBox(host, id, scroll)
+  var range = box.range
+  let turn = !liveOffset && scroll.isDecelerating ? scroll.snapSettle?.target : nil
   let rows: ExactSceneScrollPlacement? = snapshot.row(id, .scrollplacement)
+  let followsRow = turn != nil && snapshot.snapAreas.hasRows(id)
+  if followsRow {
+    // Placement translates the end of the list into gesture coordinates.
+    range.size.height += listSnapTranslation(snapshot, id)
+  }
   return SnapRest(
-    at: turn ?? scroll.contentOffset, range: range, visible: visible, placesRows: rows != nil)
+    at: turn ?? scroll.contentOffset, range: range, visible: box.visible,
+    placesRows: rows != nil && !followsRow)
 }
 
 @MainActor func moveSnap(_ host: SessionView, _ id: UInt32, to offset: CGPoint) {
   guard let scroll = host.views[id] as? SnapScroll else { return }
+  // A list places the visible rows, which can move by less than a distant stop.
+  // Keep UIKit's deceleration and settle the difference when it finishes.
+  if scroll.isDecelerating, scroll.snapSettle != nil, host.snapshot?.snapAreas.hasRows(id) == true {
+    scroll.snapSettle?.target = offset
+    return
+  }
   scroll.snapSettle = nil
   let turned = scroll.isDecelerating
   joinLayout(host) { scroll.setContentOffset(offset, animated: false) }
@@ -119,6 +136,16 @@ func usesSnap(_: SessionView) -> Bool { true }
     // An app that reads no scroll position links no report, and its delegate hears of no end.
     scroll.delegate?.scrollViewDidEndDecelerating?(scroll)
   }
+}
+
+@MainActor func finishListSnap(_ snapshot: Snapshot, _ scroll: UIScrollView, _ translation: CGFloat)
+{
+  guard let view = scroll as? SnapScroll, let turn = view.snapSettle,
+    snapshot.snapAreas.hasRows(UInt32(clamping: scroll.tag))
+  else { return }
+  view.snapSettle = nil
+  let y = turn.target.y - translation
+  if abs(scroll.contentOffset.y - y) > 0.5 { scroll.contentOffset.y = y }
 }
 
 extension SessionView {
@@ -163,3 +190,4 @@ private func finishAuthoredSwipe(_: some UIView, _: UIScrollView, _: inout CGFlo
 private func joinLayout(_: some UIView, _ change: () -> Void) { change() }
 private func scrollBorder<T>(_: T?) -> CGFloat { 0 }
 private func finishDeleteSwipe(_: some UIView, _: UIScrollView, _: inout CGFloat) {}
+private func listSnapTranslation<T>(_: T, _: UInt32) -> CGFloat { 0 }

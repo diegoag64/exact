@@ -152,6 +152,8 @@ fn viewport_unprovided_fields_and_embedded_mounts_are_refused() {
             "anyPointer",
             "anyHover",
             "visualViewport",
+            "orientationType",
+            "orientationAngle",
             "accessibilityTextSize",
             "arrangementAvailable",
             "differentiateWithoutColor",
@@ -230,6 +232,14 @@ fn page_facts_with_another_shape_are_refused() {
     for (field, remedy) in [
         ("hover: bool", "declare viewport.hover as string"),
         ("anyHover: bool", "declare viewport.anyHover as string"),
+        (
+            "orientationType: number",
+            "declare viewport.orientationType as string",
+        ),
+        (
+            "orientationAngle: string",
+            "declare viewport.orientationAngle as number",
+        ),
         (
             "anyPointer: string",
             "declare viewport.anyPointer as string[]",

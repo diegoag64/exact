@@ -3,6 +3,7 @@ use exact_kernel_style::PropId;
 pub(crate) const ACTIVE_SITE_WORD: &str = "x";
 
 const DATA_MARKERS: &[&str] = &[
+    "auto-top",
     "control-blank",
     "control-press",
     "exact-app",
@@ -14,6 +15,7 @@ const DATA_MARKERS: &[&str] = &[
     "gesture-slot",
     "head",
     "k",
+    "route-base",
     "route-col",
     "route-frame",
     "route-list",
@@ -36,6 +38,7 @@ const DATA_MARKERS: &[&str] = &[
     "section-pos",
     "selection",
     "sheet-back",
+    "sheet-placement",
     "sheet-resize",
     "sheet-width",
     "submit",

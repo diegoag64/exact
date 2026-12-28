@@ -2,7 +2,7 @@ use crate::code::{action_command, any_instruction, native_action_entries, Scan};
 use crate::sites::BindingKey;
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 use exact_plan::{BindingKind, Code, EventKind, MutationMode, Opcode, Plan, Stdlib, StrId};
-use exact_schema::{PropId, StyleId};
+use exact_schema::{NodeType, PropId, StyleId};
 
 /// Inspect the command name and argument count, including compiled action bodies.
 pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool {
@@ -19,6 +19,11 @@ pub fn uses_media_seek(plan: &Plan) -> bool {
 /// Whether an action writes a file of what a canvas shows with `captureScreenshot`.
 pub fn uses_canvas_capture(plan: &Plan) -> bool {
     any_command(plan, |name, _| name == "captureScreenshot")
+}
+
+/// Whether an action opens the picker of an input with `showPicker`.
+pub fn uses_show_picker(plan: &Plan) -> bool {
+    any_command(plan, |name, _| name == "showPicker")
 }
 
 /// Whether an action skips the transitions of its update with `motion(transition="none")`.
@@ -43,6 +48,16 @@ pub fn routes_keys(p: &Plan) -> bool {
             || (mounts.ancestors(&field).into_iter())
                 .any(|id| crate::handles(p, &p.node(id), Keycapture))
     })
+}
+
+/// Whether an Android page has more for Tab to reach than its text fields.
+pub fn has_focus_stops(p: &Plan) -> bool {
+    p.nodes.iter().any(|node| {
+        node.node_type == NodeType::Pressable as u8
+            || crate::code::has_press_action(p, &node)
+            || crate::sites::button(p, &node)
+            || crate::sites::form_control(p, &node).is_some()
+    }) || routes_keys(p)
 }
 
 /// What an Android `iframe` reports. The page host has bit `n + 1` of its flags for row `n`.
@@ -91,6 +106,11 @@ pub fn uses_scroll_metrics(plan: &Plan) -> bool {
     calls(plan, Stdlib::ScrollMetrics)
 }
 
+/// Whether an action asks which elements are under a point.
+pub fn reads_points(plan: &Plan) -> bool {
+    calls(plan, Stdlib::ElementFromPoint) || calls(plan, Stdlib::ElementsFromPoint)
+}
+
 fn calls(plan: &Plan, function: Stdlib) -> bool {
     any_instruction(plan, |ins| {
         ins.op == Opcode::Call && ins.args[0] == function as u64
@@ -123,17 +143,36 @@ pub fn paste_html_required(plan: &Plan) -> bool {
     })
 }
 
-/// Whether an action writes `html=` for `share`, the only call with a fifth argument.
+/// Whether an action can write `html=` for `share`, the fifth argument. A call with a `preview=`
+/// after it counts too, because it always has the place of `html`.
 pub fn share_html_required(plan: &Plan) -> bool {
-    any_command(plan, |name, n| name == "share" && n == 5)
+    any_command(plan, |name, n| name == "share" && n >= 5)
+}
+
+/// Whether an action writes `preview=` for `share`, the only call with a sixth argument.
+pub fn share_preview_required(plan: &Plan) -> bool {
+    any_command(plan, |name, n| name == "share" && n == 6)
 }
 
 pub fn open_url_required(plan: &Plan) -> bool {
     any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
+pub fn share_results_required(plan: &Plan) -> bool {
+    plan.sources
+        .iter()
+        .any(|s| plan.str(s.name) == exact_plan::SHARE_SEND)
+}
+
 pub fn share_required(plan: &Plan) -> bool {
-    plan.strings.iter().any(|name| name == "share") && any_command(plan, |name, _| name == "share")
+    share_results_required(plan)
+        || plan.strings.iter().any(|name| name == "share")
+            && any_command(plan, |name, _| name == "share")
+}
+
+/// Whether an action shows a file in another app (LLP 1069.012).
+pub fn show_file_required(plan: &Plan) -> bool {
+    any_command(plan, |name, _| name == "showFile")
 }
 
 /// Whether `plan` declares any native dialog / alertdialog / popover / commandfor bindings.
@@ -282,6 +321,22 @@ pub fn shares_stream(plan: &Plan, module: &exact_plan::ModulesRow) -> bool {
     module.live
         && plan.str(module.package).starts_with("local/")
         && (plan.str(module.substitute)).contains(r#""stream":{"kind":"latest-value""#)
+}
+
+/// A lossless reader must finish immediate changes before the next delivery.
+pub fn lossless_stream(plan: &Plan, module: &exact_plan::ModulesRow) -> bool {
+    // The compiler may put capacity before kind in the stream descriptor.
+    module.live
+        && plan
+            .str(module.substitute)
+            .rsplit_once(r#""stream":{"#)
+            .and_then(|(_, tail)| tail.split_once('}'))
+            .is_some_and(|(stream, _)| stream.contains(r#""kind":"lossless""#))
+}
+
+pub fn lossless_changes(plan: &Plan) -> bool {
+    plan.timers.iter().any(|t| t.change && t.interval_ms == 0)
+        && plan.modules.iter().any(|m| lossless_stream(plan, m))
 }
 
 pub fn shares_streams(plan: &Plan) -> bool {

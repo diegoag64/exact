@@ -461,9 +461,33 @@ pub fn reads_first_day(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+/// Whether the app reads `exactTime().formatLocale`, by itself or in the whole record.
+pub fn reads_format_locale(plan: &exact_plan::Plan) -> bool {
+    use exact_plan::Opcode::{Field, LoadResource};
+    let code = plan.code_bytes();
+    let mut ops = exact_plan::bytecode::instructions(&code)
+        .flatten()
+        .peekable();
+    while let Some(op) = ops.next() {
+        if op.op != LoadResource {
+            continue;
+        }
+        let row = &plan.resources[op.args[0] as usize];
+        if plan.str(row.source) != SOURCE {
+            continue;
+        }
+        let tag = plan.field_index(row.ty, "formatLocale");
+        let field = ops.peek().filter(|next| next.op == Field);
+        if tag.is_some() && field.is_none_or(|next| Some(next.args[0] as usize) == tag) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether the app follows the regional settings of the device.
 pub fn reads_region(plan: &exact_plan::Plan) -> bool {
-    plan.locale.is_some() || reads_first_day(plan)
+    plan.locale.is_some() || reads_first_day(plan) || reads_format_locale(plan)
 }
 
 /// Add host facts to the current launch without discarding facts already supplied to it.

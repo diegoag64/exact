@@ -34,9 +34,6 @@ than the beta still needs that reason answered.
 
 ## Platforms
 
-- **Refusing an undescribed image or dialog on every host** (LLP 1172.024 V11).
-  Every target checks both. The web refuses the app, and the other hosts warn
-  so that existing apps keep building.
 - **tvOS app host.** It follows the beta. Keep shared code compiling
   where it compiles today. The owner waiver of 2026-12-13 permits only the
   tvOS scorekeeper to use the shared runtime without a shipping app,
@@ -88,7 +85,7 @@ than the beta still needs that reason answered.
   `layout/`, `ibex3` + `TypedSlab`, Exact's store, and `game/` + `gpu/`). Last commit holding the
   retired copied `data/` (`exact-data`) composer crate and unused `secrets/broker` feature:
   `72d12feec` (live `data/crypto/`, `data/actor-api/`, `data/seam/`, and `data/storage.d.ts` remain).
-  The owner's standing waiver of 2026-12-23 for requested features admits `canonical/`, a renderer
+  The owner's standing waiver of 2026-12-23 for requested features admits `uniform/`, a renderer
   that an app may choose for the same picture on every platform (LLP 1172.023.007). No app links it
   until step 3 of that document, where `apps/shop` does. The platform's drawing stays the default.
 - **SQLite in an app.** `store/sqlite` is the yardstick Exact's store is measured against and an arm
@@ -129,8 +126,8 @@ than the beta still needs that reason answered.
 - **Compile-time selection of `page.platform` beyond views, values, actions and packages** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
   The owner waiver of 2026-12-23 covers the arms of an `if`, the alternatives of a
   value, and the images and packages that only those arms use: a named target leaves
-  out what it never shows or runs. A comparison passed as a prop, a widget, a live
-  activity and a watch app keep both arms.
+  out what it never shows or runs. The same waiver covers the watch entry.
+  A comparison passed as a prop, a widget and a live activity keep both arms.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).
@@ -161,15 +158,25 @@ than the beta still needs that reason answered.
 
 - **`@exact/barcode-scanner`** (LLP 1172.008.000 §3.5, owner waiver of 2026-12-23 for requested improvements). An app can show the back or the front camera in its page, receive the codes in the picture and list the formats that the device reads on iOS, Android and the web, with macOS to follow. Decoding a still image, and the text and face detectors of `@exact/vision`, stay out.
 
-- **`@exact/shader`** (LLP 1181, owner waiver of 2026-12-23 for requested improvements). An app can draw one WGSL fragment shader in a canvas on the web, with iOS, macOS, Android and the desktops to follow. Textures as inputs, several passes and compute stay out.
+- **`@exact/shader`** (LLP 1181, owner waiver of 2026-12-23 for requested improvements). An app can draw one WGSL fragment shader in a canvas on the web and Android, with iOS, macOS and the desktops to follow. Textures as inputs, several passes and compute stay out.
 
+- **`@exact/language-model`** (LLP 1133.016). The owner waiver of 2026-12-23 releases on-device availability and one cancellable foreground prompt on iOS, macOS and Android. It also releases explicit model downloads on Android.
+
+- **`@exact/calls`** (LLP 1172.008.003 D2, owner waiver of 2026-12-23 for requested improvements). An iOS app with a call transport can register with PushKit at launch and receive incoming calls and CallKit actions. Outgoing calls and mute stay out.
 - **`@exact/translation`** (LLP 1172.008.000 §3.7, owner waiver 2026-12-23). Sentence cards can read language availability, request a download on a press and translate with installed languages on iOS and macOS 26 or later.
 
 - **`@exact/passkeys`** (LLP 1133.011, requested 2026-12-25). An app can register a passkey, sign in with it and derive a secret on iOS, macOS, Android 14 and the web. The owner waiver of 2026-12-23 covers reporting account name changes, preferring immediately available credentials and returning typed failure details. Conditional sign-in, security keys on Apple's systems, `largeBlob` and earlier Android stay out.
 
 - **`@exact/local-network`** (LLP 1133.036, the owner's standing waiver of 2026-12-23 for requested features). A companion app can find its device by the service that it announces on iOS, macOS, Android and Linux, and talk to it in plain HTTP from `app.ts`. On Linux the request comes from a module of the app. Announcing a service and Windows stay out.
 
+- **`@exact/bluetooth`** (LLP 1172.008.000 §3.6, owner waiver of 2026-12-23 for requested improvements). A page can find peripherals by service, follow a characteristic's notifications and make acknowledged writes on iOS and Android while the app is visible. Background use, characteristic reads, pairing and the other hosts stay out.
+
+- **`@exact/app-icon`** (LLP 1163, the owner's standing waiver of 2026-12-23 for requested features). A person can choose the app's icon on Android from the icons that `app.json` lists. iOS follows, then a read that answers `available = false` on macOS, the web, Linux and Windows. The chosen icon in Recents stays out.
+- **`@exact/sensors`** (LLP 1172.008.000 §3.6, the owner's standing waiver of 2026-12-23 for requested features). A page can follow the angle and status of a hinge on iOS and Android. Motion, steps and altitude stay out.
+
 - **`@exact/dictionary`** (LLP 1172.008.000 §3.7, the owner's standing waiver of 2026-12-23 for requested features). Study cards can check for a definition and show it in the system dictionary on iOS and macOS. Android, the web, Linux and Windows stay out, because they have no system dictionary to open.
+
+- **The Car App Library service of an Android app** (LLP 1172.008.003, owner waiver of 2026-12-23 for requested improvements). A charging app can name a Kotlin service of its module in `host.android.carAppService`, and the host checks who binds it. Car screens written in Contract and CarPlay stay out.
 
 - **`@exact/maps`** (LLP 1172.008.000 §3.6, owner waiver 2026-12-23). The places directory can set the camera, read settled bounds and draw routes and areas under tappable markers on iOS and macOS with MapKit, on Android with MapLibre Native and on the web with MapLibre GL JS. The Google Maps provider for Android stays out. Markers can show pictures of the app and give way to each other. The owner released clustered GeoJSON points on all four hosts. The owner released `map-user` on all four hosts for a position, accuracy and heading supplied by the app. MapKit offers its map types. The owner also released bottom camera padding for MapKit, MapLibre Native and both web maps.
 
@@ -211,7 +218,8 @@ than the beta still needs that reason answered.
   2026-12-23 covers moving a string-keyed row within one grouped section
   on iOS and the web. Other sections stay fixed. It also covers moving the
   selected rows of a virtualized list together on iOS and macOS (D5), and
-  moving a tile of a mounted grid on Android and the web (D4).
+  moving a tile of a mounted grid on Android and the web (D4). The same
+  waiver covers Option-drag to copy a row within a virtualized list on macOS.
 
 - **HTTP from a stateless TypeScript mutation** (LLP 1209.001 D1).
   The owner waiver of 2026-12-23 covers text, headers, binary bodies and
@@ -357,7 +365,12 @@ than the beta still needs that reason answered.
   `MouseEvent`, and `MouseEvent.pointerType`, on the web, macOS, iOS, Android and Linux.
   On the web and macOS it also covers `target`, `isPrimary`, the contact size, the
   movement and the lock keys of a `PointerEvent`. The other hosts refuse a
-  read at check.
+  read at check. The same waiver covers `PointerEvent.samples` on iOS
+  and the web, and the movement and the lock keys on Linux.
+
+- **Recording one process on macOS** (LLP 1172.008.003). The owner waiver
+  of 2026-12-23 releases a private process tap and aggregate device for the
+  installed `system-audio` provider. Its recording is independent of the microphone.
 
 - **Beta Notes voice notes on iOS and the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
   Granted on 2026-12-18 under the owner's delegation for the backlog run,
@@ -367,20 +380,42 @@ than the beta still needs that reason answered.
   remain outside this waiver. The owner waiver of 2026-12-23 also covers
   iOS and macOS providers that borrow a read-only URL for one async
   operation and release a picked file passed to the call. This includes
-  Finder drops on macOS. General temporary writes stay unavailable on macOS.
+  Finder drops on macOS. A macOS provider can also read a finished voice
+  note again until the session ends. General temporary writes stay
+  unavailable on macOS.
 
-- **Video recording on Android** (LLP 1172.008.000 §3.5). The owner waiver of
+- **Video recording on Android and iOS** (LLP 1172.008.000 §3.5). The owner waiver of
   2026-12-23 covers `startVideoRecording` and `stopVideoRecording` in an
-  Android app, with the camera, size, frame rate and length that an app
-  chooses. A preview, muting on Android, and the options on other hosts
-  remain outside this waiver.
+  Android or iOS app, with the camera, size, frame rate and length that an app
+  chooses. The owner released still capture from a live `Viewfinder` on iOS,
+  Android and the web under the same waiver. This includes
+  `object-fit` and `zoom` on the web. The owner also released recording from
+  the live preview on both phones and the web. Muting on Android remains outside it.
+
+- **Shortcut holds on macOS** (LLP 1172.008.003 D1). The owner waiver of
+  2026-12-23 releases the installable `shortcut-holds` provider for Fn and
+  Control+Fn, including optional Escape cancellation during the hold.
+
+- **Focused text on macOS** (LLP 1172.008.003 D1). The owner waiver of
+  2026-12-23 for requested improvements admits the installable
+  `desktop-accessibility` provider for dictation. A shortcut press can
+  read up to 32 UTF-16 units before the selection in a verified field.
 
 - **App-owned native modules** (owner waiver 2026-12-14, LLP 1172.008.003).
   Shop item lookup may use app-local packages on web, iOS and Android.
   The owner waiver of 2026-12-23 covers simulator development with
   local Swift providers and executable reuse across compatible Contract
   edits, including providers that import one Swift library, alone or
-  with pinned dependencies (LLP 1199 D3).
+  with pinned dependencies (LLP 1199 D3). The owner also released shared
+  Swift packages under `apple/SDK/` and their macros in Swift providers
+  for iOS and macOS under that waiver.
+  Under the same waiver the owner released line bounds and language hints
+  in the editable scanner on iOS and macOS, and a separate example of
+  choosing a line with the live iOS camera.
+  The same waiver covers the app-owned folder outline in
+  `apps/apple-list/outline` on iOS and macOS.
+  Under the same waiver the owner released `app.spotlight` for one Swift
+  provider to route selected items in standalone iOS and macOS apps.
   Qualify macOS independently. Keep the standard package roster locked
   and require separate service and view evidence on each app host.
 
@@ -405,7 +440,8 @@ than the beta still needs that reason answered.
 
 - **Native dialog backdrops** (LLP 1172.011 E6). The owner waiver of 2026-12-23
   releases `::backdrop` with blur on painted iOS panels, macOS panel previews
-  and Android, and the color on Linux. Windows still refuses the part.
+  and Android, and the color on Linux. The standing waiver for requested
+  improvements covers the color on Windows too.
 
 - **Sites sharing a web origin** (LLP 1172.011 E6). The panel granted a beta
   waiver on 2026-12-19 and extended it on 2026-12-20 pending owner
@@ -455,7 +491,7 @@ than the beta still needs that reason answered.
   the scene loses focus. Games select this per world. The default is one primary
   pointer. UIKit object identities stay on the device.
 
-- **Multi-touch for games on Android and the web** (owner waiver of 2026-12-23 for
+- **Multi-touch for games on iOS, Android and the web** (owner waiver of 2026-12-23 for
   requested improvements, LLP 1225.004 D2). A world or page opts in and receives up
   to sixteen contacts, each in its own slot. The default stays one pointer. Other
   hosts refuse the opt-in.
@@ -475,6 +511,12 @@ than the beta still needs that reason answered.
   ([LLP 1209.004](../llp/1209.004-fault-capture-symbolication-and-telemetry.rfc.md) D1): one
   optional `P9` fault-capture link unit plus `exact symbolicate` over build-time release symbol
   archives (0 B when unconfigured).
+- **`exitReasons` in `@exact/device`** (LLP 1209.004 D1, owner waiver of 2026-12-23 for requested
+  improvements). An Android app can read how its earlier processes ended, as the system recorded
+  it. iOS and macOS follow with MetricKit. Stacks and symbols stay out.
+- **`requestPinWidget` in `@exact/device`** (LLP 1126.000 D16, owner waiver of 2026-12-23 for
+  requested improvements). An Android app can ask the launcher to offer one of its widgets, with
+  its choices. No other platform has such a request.
 - **App-owned Sentry reporting** (LLP 1209.004 D3). The owner waiver of
   2026-12-23 covers the [checkout example](../apps/sentry/GUIDE.md) on
   web, iOS, macOS and Android. The app selects the SDK and controls
@@ -576,7 +618,10 @@ than the beta still needs that reason answered.
   `"modules"` backed by `modules/web/index.js` on Web and `modules/apple/*.swift` on iOS/Apple
   (`ExactModule` / `ExactNativeInstance` / `NativeViewHost`), plus pay-for-use Web `<video>` /
   `<audio>` playback, media events, local asset hashing, and gallery/route transition pause/cleanup,
-  preserving `+0 B` on `apps/hello` (`P9`) and session-scoped isolation (`P12`). Standalone iOS
+  preserving `+0 B` on `apps/hello` (`P9`) and session-scoped isolation (`P12`). The owner waiver of 2026-12-23
+  also releases standalone macOS `audio` with the same controls, ranges, seeks and
+  playback events as foreground iOS `audio`. It covers `audio_session` for foreground
+  iOS playback too. Standalone iOS
   `audio` reports `play`, `pause`, `ended`, `error`, `timeupdate` and `durationchange`, and moves with
   `currentTime` and `fastSeek`. A `video` in a standalone iOS or Mac app reports the same events, and
   so do both elements in an Android app. A standalone iOS or Mac app can also listen for

@@ -107,13 +107,13 @@ pub(crate) fn from_manifest(
     if !root && (shortcuts.is_some() || uses("quick-actions")) {
         return Err(refused(
             "quick-actions-root",
-            "a quick action opens its url at the navigation root, and the root component's outermost node has no `navigate=` (docs/recipes/navigation-stack.md)".into(),
+            "a quick action opens its url at the navigation root, and the root component's outermost node has no `navigate=` (`contract vocab navigation-stack`)".into(),
         ));
     }
     if !root && uses("search-index") {
         return Err(refused(
             "search-index-root",
-            "a search result opens its entry's url at the navigation root, and the root component's outermost node has no `navigate=` (docs/recipes/navigation-stack.md)".into(),
+            "a search result opens its entry's url at the navigation root, and the root component's outermost node has no `navigate=` (`contract vocab navigation-stack`)".into(),
         ));
     }
     // The agent's substitute shows the manifest's items before the app's

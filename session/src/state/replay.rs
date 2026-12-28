@@ -282,6 +282,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                         });
                     engine.replay_event(event.clone(), *arrival, admitted_observation);
                 }
+                Entry::StreamChange => {
+                    engine.stream_changes(true);
+                }
                 Entry::Clock(firing) => {
                     let verdict = engine.replay_clock_step(firing);
                     if !matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {

@@ -1,5 +1,6 @@
 //! The build CLI's human and structured diagnostics. @ref LLP 1035.005 D2.
 
+use exact_plan::collection::CollectionPlan;
 use std::{io::Write, path::Path, process::ExitCode};
 
 macro_rules! println {
@@ -437,6 +438,7 @@ fn build(session: &mut crate::CompileSession, options: &Options) -> ExitCode {
         compiled: (compiled, mut warnings),
         surfaces,
         clocks,
+        declaration: kept,
     } = advised;
     let refused = match &surfaces {
         Ok(s) if s.newer.is_none() => s.findings.clone(),
@@ -526,6 +528,16 @@ fn build(session: &mut crate::CompileSession, options: &Options) -> ExitCode {
     if let Some(host @ ("ios" | "macos" | "android")) = target {
         source_map.select_native_scroll_views(&mut plan, host, |_, _| ());
     }
+    let collection = match kept
+        .map(|declaration| CollectionPlan::encode(&plan, &[declaration]))
+        .transpose()
+    {
+        Ok(envelope) => envelope,
+        Err(why) => {
+            let refusal = error("lower-collection-port", why.to_string(), Some(input));
+            return report_all(session, &[refusal], &warnings, json, 1);
+        }
+    };
     let declarations = if has_module || refresh_local || output.is_some() {
         match source_map.publication_declarations(&plan, has_module || refresh_local, false) {
             Ok(types) => types,
@@ -575,28 +587,29 @@ fn build(session: &mut crate::CompileSession, options: &Options) -> ExitCode {
             source_map.surface_calls(&plan),
         )
     });
-    let sidecars: Vec<_> = map_path
-        .as_deref()
-        .map(Path::new)
-        .zip(map_json.as_deref().map(str::as_bytes))
-        .into_iter()
-        .chain(
-            admission_path
-                .as_deref()
-                .zip(admission_json.as_deref().map(str::as_bytes)),
-        )
-        .collect();
-    let types = refresh.map(|types| (Path::new(&declaration), types.as_bytes()));
-    if let (Some(output), Some(built)) = (output, built_ts.as_ref()) {
-        if let Err(error) = ts::publish_ts(Path::new(output), &bytes, &sidecars, built, types) {
-            return report(&error, json, 1);
-        }
-    } else if let Some(output) = output {
-        let publication = sidecars
+    if let Some(output) = output.map(Path::new) {
+        let ts = built_ts
+            .as_ref()
+            .map(|built| built.outputs(parent(output)))
+            .unwrap_or_default();
+        let sidecars = map_path
+            .as_deref()
+            .map(Path::new)
+            .zip(map_json.as_deref().map(str::as_bytes))
             .into_iter()
-            .chain(types)
-            .map(|(path, bytes)| (path, Some(bytes)));
-        if let Err(error) = crate::publish_plan(Path::new(output), &bytes, publication) {
+            .chain(
+                admission_path
+                    .as_deref()
+                    .zip(admission_json.as_deref().map(str::as_bytes)),
+            )
+            .chain(refresh.map(|types| (Path::new(&declaration), types.as_bytes())))
+            .map(|(path, bytes)| (path, Some(bytes)))
+            .chain(ts.iter().map(|(path, bytes)| (path.as_path(), *bytes)));
+        let envelope = (target == Some("android")).then(|| output.with_extension("collection"));
+        let envelope = envelope
+            .as_deref()
+            .map(|path| (path, collection.as_deref()));
+        if let Err(error) = crate::publication::publish(output, Some(&bytes), sidecars, envelope) {
             return report(&error, json, 1);
         }
     } else {

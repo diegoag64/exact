@@ -19,15 +19,17 @@ fn android_links_the_store_for_persisted_slots_and_shares_it_between_windows() {
         format!("component App\n  state count = 0{marker}\n  view\n    text `${{count}}`\n")
     };
     for (source, expected) in [
-        (hello.to_owned(), "0 0"),
-        (count(""), "0 0"),
-        (count(" persist"), "1 0"),
-        (EDITOR.to_owned(), "1 1"),
-        (EDITOR.replace(" persist", ""), "0 0"),
+        (hello.to_owned(), "0 0 0"),
+        (count(""), "0 0 0"),
+        (count(" persist"), "1 0 0"),
+        (count(" restore"), "0 0 1"),
+        (EDITOR.to_owned(), "1 1 0"),
+        (EDITOR.replace(" persist", ""), "0 0 0"),
     ] {
         std::fs::write(&path, contract::compile(&source).unwrap().encode()).unwrap();
         let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
             .args(["--has-root-settings", "--has-shared-settings"])
+            .arg("--has-restoration-state")
             .arg(&path)
             .output()
             .unwrap();

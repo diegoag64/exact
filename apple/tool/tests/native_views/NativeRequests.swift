@@ -14,6 +14,12 @@ import enum ExactModules.ModuleCallError
   }
 }
 
+@MainActor func macDefine(_ host: SessionView, _ term: String, _ node: UInt32, _ mount: UInt32)
+  -> Bool
+{
+  preconditionFailure("A native request asked for a dictionary definition")
+}
+
 func exact_app_modules_take(
   _ session: UnsafeMutableRawPointer, _ owner: UnsafeMutableRawPointer,
   _ activated: Bool,

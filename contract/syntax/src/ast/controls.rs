@@ -204,6 +204,12 @@ pub fn payload_control(tag: &str, attrs: &[Attr]) -> Option<&'static str> {
         "button" => (attrs.iter().rev().find(|a| a.name == "-exact-menu"))
             .filter(|a| matches!(&a.value, Expr::Str(menu, _) if selection_menu(menu)))
             .map(|_| "selection"),
+        "input"
+            if input_control(tag, attrs) == Some("date")
+                && attrs.iter().any(|a| a.name == "multiple") =>
+        {
+            Some("date multiple")
+        }
         "input" if input_control(tag, attrs).is_none() => Some("field"),
         "textarea" if attrs.iter().any(|a| a.name == "atoms") => Some("markdown"),
         "textarea" => Some(match attrs.iter().find(|a| a.name == "markup") {

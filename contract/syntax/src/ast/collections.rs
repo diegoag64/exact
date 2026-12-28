@@ -177,6 +177,8 @@ pub enum SourceForm {
     Live,
     /// `timeout` limits one whole request (LLP 1162.002).
     Timeout,
+    /// `readonly` says that a `POST` is safe to repeat and asks for no change (LLP 1162.000 D2).
+    Readonly,
 }
 
 impl SourceForm {
@@ -188,6 +190,7 @@ impl SourceForm {
             Self::Refusal => "refusal",
             Self::Live => "live",
             Self::Timeout => "timeout",
+            Self::Readonly => "readonly",
         }
     }
 
@@ -203,6 +206,9 @@ impl SourceForm {
             Self::Live => "source get() -> string:\n  url \"https://example.com/item\"\n  live\n",
             Self::Timeout => {
                 "source get() -> string:\n  url \"https://example.com/item\"\n  timeout 20000\n"
+            }
+            Self::Readonly => {
+                "source find(text: string) -> string:\n  url \"https://example.com/find\"\n  method \"POST\"\n  body json\n  readonly\n"
             }
             Self::Paged => {
                 "source get() -> Item[]:\n  url \"https://example.com/items\"\n  next link\n"

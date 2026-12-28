@@ -287,13 +287,21 @@ impl Model {
         for c in controls {
             let Some(port) = &c.port else { continue };
             let top = self.offsets.entry(c.target).or_default();
-            *top = top.clamp(0., (port.extent.1 - c.rect.h).max(0) as f64);
+
             let previous = old
                 .controls
                 .iter()
                 .find(|prev| prev.target == c.target)
-                .and_then(|c| c.port.as_ref()?.program.as_ref());
-            if let Some(previous) = previous {
+                .and_then(|c| c.port.as_ref());
+            if let Some(corrected) = crate::host::scroll::corrected_top(
+                previous.and_then(|p| p.rows.as_ref()).map(|r| r.shift),
+                port.rows.as_ref().map(|r| r.shift),
+                *top,
+            ) {
+                *top = corrected;
+            }
+            *top = top.clamp(0., (port.extent.1 - c.rect.h).max(0) as f64);
+            if let Some(previous) = previous.and_then(|p| p.program.as_ref()) {
                 if port
                     .program
                     .as_ref()
@@ -342,9 +350,11 @@ impl Model {
     fn hold_page(&mut self) {
         let (w, h) = (self.viewport.0 as i32, self.viewport.1 as i32);
         let free = |p: &&Placed| {
-            self.lineage(p).skip(1).all(|p| {
-                let c = &self.frame.controls[p.index];
-                c.port.is_none() && c.inner.as_ref().is_none_or(|i| i.clip.is_none())
+            self.lineage(p).all(|ancestor| {
+                let c = &self.frame.controls[ancestor.index];
+                !c.pinned
+                    && (ancestor.index == p.index
+                        || c.port.is_none() && c.inner.as_ref().is_none_or(|i| i.clip.is_none()))
             })
         };
         let bottoms = self.placed.iter().filter(free);
@@ -358,6 +368,7 @@ impl Model {
                 leftward: false,
                 joins_press: false,
                 quiet: None,
+                across: false,
                 rows: None,
                 program: None,
                 snap: Default::default(),
@@ -380,6 +391,13 @@ impl Model {
                 continue;
             };
             let (target, takes_focus) = (c.target, c.enabled && c.interactive());
+            // Pages scroll down only.
+            if let Aimed::ScrollBy([_, y]) = aim {
+                self.stop_fling(target);
+                let to = self.offsets.get(&target).copied().unwrap_or(0.);
+                self.scroll_to(target, to + f64::from(f32::from_bits(y)));
+                continue;
+            }
             if takes_focus && matches!(aim, Aimed::Focus) {
                 self.focus(Some(Hit::Control(target)));
             }
@@ -474,7 +492,12 @@ impl Model {
     fn shown_top(&self, c: &Control) -> i32 {
         let Some(port) = &c.port else { return 0 };
         let top = self.top(c.target);
-        match port.rows.filter(|_| port.program.is_none()) {
+        match port
+            .rows
+            .as_ref()
+            .filter(|_| port.program.is_none())
+            .map(|rows| rows.bounds)
+        {
             Some((first, last)) => top.clamp(first, last.saturating_sub(c.rect.h).max(first)),
             None => top,
         }
@@ -926,8 +949,13 @@ impl Model {
             inside(p.clip, x, y) && (!c.passive || c.port.is_some()) && !c.meta.pointer_ignored
         };
         let top = self.placed.iter().rev().find(under)?;
-        let (target, to) = self.lineage(top).find_map(|p| {
+        // A pinned box sits beside the page. Give the page any wheel input it cannot use.
+        let ports = |p: &Placed| {
             let c = &self.frame.controls[p.index];
+            let page = (c.pinned && p.index != 0).then(|| &self.frame.controls[0]);
+            std::iter::once(c).chain(page)
+        };
+        let (target, to) = self.lineage(top).flat_map(ports).find_map(|c| {
             let port = c.port.as_ref()?;
             let delta = match amount {
                 Amount::Pixels(dy) => f64::from(dy),

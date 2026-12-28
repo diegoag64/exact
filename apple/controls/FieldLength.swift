@@ -90,7 +90,7 @@ extension SessionView {
       return false
     }
     if let mark = input.markedTextRange {
-      let start = input.offset(from: input.beginningOfDocument, to: mark.start)
+      let start = input.offset(from: input.textInputStart, to: mark.start)
       let tail = input.offset(from: mark.end, to: input.endOfDocument)
       remember(input, .inserting(start: start, tail: tail, before: nil))
       return true

@@ -11,15 +11,17 @@ gradle -p android/hybrid/tests/material \
     --project-cache-dir "$PWD/target/android/gradle" testDebugUnitTest
 ```
 
-The hourly unit `android-hybrid-jvm` runs the same command.
-
 Run the command again with `-PplainHost` after changing field composition or dark mode.
-That build links the stubs for `maxlength` and colour schemes. No scheduled unit runs it.
+That build links the stubs for `maxlength` and colour schemes. The code of the limit also ends
+compositions, so only this build shows that a field ends them without it.
+
+The hourly unit `android-hybrid-jvm` runs the first command, then the field and window tests of the second.
+
 On API 29, `WindowEdgesTest` changes the mode of a paused activity. Both hosts wait for the
 scene in the new mode.
 
-`MinContentTest` and `LanguageTest` measure text here too, because they need Android's own line
-breaker and fonts.
+`MinContentTest`, `LineFontsTest`, `LanguageTest` and `SpacedLettersTest` measure text here too, because they need
+Android's own line breaker, shaper and fonts.
 `DocumentsTest` runs the installed `documents` module here, because it needs Android's own document contract
 and URI grants.
 `WindowEdgesTest` runs here on API 29 because the window's own decor decides which insets reach the page.

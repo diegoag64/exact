@@ -106,6 +106,7 @@ extension SessionView {
       #endif
       view.tintColor = tint
     }
+    refreshWindowAccent(self, ids)
     // A navigation controller can mount a route outside its logical ancestors.
     // Bridge the nearest accent once at that boundary. UIKit handles descendants.
     if !ids.isEmpty {
@@ -155,6 +156,7 @@ extension SessionView {
 }
 
 @inline(__always) private func canInheritCaret(_: some UIView, _: UIView) -> Bool { false }
+@inline(__always) private func refreshWindowAccent<T: UIView>(_: T, _: Set<UInt32>) {}
 @inline(__always) private func refreshCarets<T: UIView>(
   _: T, _: Set<UInt32>, _: (ExactSceneColourScope?) -> UIColor?
 ) {}

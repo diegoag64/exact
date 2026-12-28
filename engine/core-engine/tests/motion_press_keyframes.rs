@@ -447,6 +447,45 @@ component App
     }
 
     #[test]
+    fn a_shared_background_selects_press_feedback_without_styling_the_buttons() {
+        let plan = compile(
+            r##"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    row testId="row":
+      :has(:active):
+        background-color="light-dark(#b9ddff, #123456)"
+      button "Go" press=flip testId="button"
+"##,
+        );
+        assert!(exact_core_link::plan_uses_press_feedback(&plan));
+        let host = HostInputs {
+            viewport: Viewport {
+                width: 390.,
+                height: 844.,
+                font: 16.,
+            },
+            platform: Box::new(FixedMeasure),
+            column: StyleColumn::Ios,
+        };
+        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+        let mut snapshot = Snapshot::default();
+        engine.open("/").unwrap();
+        apply_next(&mut engine, &mut snapshot);
+        let row = find_by_test_id(&mut engine, "row");
+        let button = find_by_test_id(&mut engine, "button");
+        let (fill, _) = snapshot.row::<PressFeedback>(row).unwrap();
+        assert_eq!(
+            fill.flags,
+            press_flag::HAS_BG | press_flag::FOLLOWS_CONTROLS
+        );
+        assert_eq!((fill.bg_light, fill.bg_dark), (0xb9ddffff, 0x123456ff));
+        assert!(snapshot.row::<PressFeedback>(button).is_none());
+    }
+
+    #[test]
     fn a_press_paints_each_child_that_the_control_names() {
         let src = r##"component App:
   state on = false

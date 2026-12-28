@@ -234,7 +234,7 @@ fn a_carrier_build_starts_under_a_raised_open_file_limit() {
     let (soft, target) = soft_open_file_limit();
     assert_eq!(soft, 256);
     let missing = std::env::temp_dir().join("exact-no-such-app");
-    assert!(crate::selection::drawing_worker(&missing, None).is_err());
+    assert!(crate::selection::drawing_worker(&missing, None, None).is_err());
     assert_eq!(soft_open_file_limit().0, target);
 }
 
@@ -274,6 +274,9 @@ fn terminating_an_exited_process_is_done_and_a_refused_signal_is_not() {
     assert!(matches!(error, Failure::Internal(message) if message == "Operation not permitted"));
 }
 
+/// An app whose data no `app.ts`, Rust module or bytecode answers.
+const UNANSWERED: &str = include_str!("../tests/unanswered.contract");
+
 #[test]
 fn build_request_checks_the_plan_before_prebuilding() {
     const PREBUILD: &str = "catalogue preparation reached";
@@ -296,8 +299,16 @@ fn build_request_checks_the_plan_before_prebuilding() {
         argv: Vec::new(),
         cwd: root(),
     };
-    let refusing = root().join("apps/caltrain/app.contract");
     let accepted = root().join("apps/hello/app.contract");
+    let unanswered = root().join(format!("target/build-unanswered-{}", std::process::id()));
+    fs::create_dir(&unanswered).unwrap();
+    fs::copy(
+        accepted.with_file_name("app.json"),
+        unanswered.join("app.json"),
+    )
+    .unwrap();
+    let refusing = unanswered.join("app.contract");
+    fs::write(&refusing, UNANSWERED).unwrap();
     // Only its data keeps this app out of a release: `exact dev ios` opens every screen.
     let compiled = contract::compile_path_ported_for_target(&refusing, "ios").unwrap();
     let contract::PortCompiled::Ordinary(screens, _) = compiled else {
@@ -316,6 +327,7 @@ fn build_request_checks_the_plan_before_prebuilding() {
     );
     let real = build_request_from(&request, &refusing, build::prepare_catalogue);
     assert_eq!(real.findings[0].message, finding.message);
+    fs::remove_dir_all(&unanswered).unwrap();
     let staging = root().join(format!("target/build-admission-{}", std::process::id()));
     fs::create_dir(&staging).unwrap();
     fs::copy(

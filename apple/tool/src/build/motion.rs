@@ -38,6 +38,12 @@ pub(super) fn emit_effect_hooks(out: &mut String, hooks: &SwiftHooks) {
 "#];
         hooks.refresh => [super::swift_link::REFRESH_HOOKS];
         hooks.motion => [MOTION_HOOKS];
+        hooks.motion && !hooks.shared_press => [r#"enum SharedPress {
+  static func follows(_: ExactScenePressFeedback) -> Bool { false }
+  static func trackingRow(_: UInt32, _: Snapshot) -> ExactScenePressFeedback? { nil }
+  static func refresh(_: MotionHost, on _: SessionView, animated _: Bool) {}
+}
+"#];
         hooks.motion && !hooks.scroll_timelines => [r#"struct ScrollTimelines {
   func update(_: UInt32, _: MotionTimeline?, _: [MotionAnimSpec]) -> Bool { false }
   func drives(_: UInt32) -> Bool { false }

@@ -171,6 +171,10 @@ final class MacDialogHost {
   var openDialogIds: Set<UInt32> {
     surfaceCount == 0 ? [] : Set(openSheets.keys).union(openAlerts.keys).union(openPopovers.keys)
   }
+  /// What the sheet in front holds. In the background a card over the page stands for the sheet.
+  var frontSheet: NSView? {
+    stack.last { openSheets[$0.node] != nil }.flatMap { host?.views[$0.node]?.superview }
+  }
   func isOpenDialog(_ id: UInt32) -> Bool {
     openSheets[id] != nil || openAlerts[id] != nil || openPopovers[id] != nil
   }
@@ -230,6 +234,19 @@ final class MacDialogHost {
       at = snapshot.parent(UInt32(at))
     }
     return false
+  }
+
+  /// The button outside every popover that opened the one with this node.
+  private func popoverButton(_ id: UInt32, _ snapshot: Snapshot) -> (UInt32, UInt32)? {
+    var button: (id: UInt32, generation: UInt32)?
+    for popover in stack.reversed().compactMap({ openPopovers[$0.node] }) {
+      var at = Int64(button?.id ?? id)
+      while at >= 0, UInt32(at) != popover.dialog { at = snapshot.parent(UInt32(at)) }
+      if at >= 0, let invoker = popover.invoker, let generation = popover.invokerGeneration {
+        button = (invoker, generation)
+      }
+    }
+    return button
   }
 
   /// AppKit owns placement of presented sheets, popovers and prompt fields.
@@ -406,6 +423,7 @@ final class MacDialogHost {
   @MainActor func handleInvokerOrPart(
     _ buttonId: UInt32, _ snapshot: Snapshot, _ mouseValue: String
   ) -> Bool {
+    rememberPickerMenu(host, buttonId) { popoverButton(buttonId, snapshot) }
     let row: ExactSceneInvocation? = snapshot.row(buttonId, .invocation)
     let inv = row?.command == 0 ? nil : row
     let part: ExactSceneDialogPart? = snapshot.row(buttonId, .dialogpart)
@@ -504,6 +522,7 @@ final class MacDialogHost {
       spec.kind != 3 || macDialogCanOpen(snapshot, dialogId, modal),
       let dTarget = snapshot.dialogTarget(dialogId)
     else { return }
+    defer { MainActor.assumeIsolated { showMacUniform(host) } }
 
     let parent = stack.last { openSheets[$0.node] != nil }
     let sheet = background ? nil : parent.flatMap { openSheets[$0.node] }
@@ -531,6 +550,9 @@ final class MacDialogHost {
           done()
         }
         presentation.installKeys(on: alert)
+        if let cancel = presentation.actions.firstIndex(where: { $0.style == 1 }) {
+          installAlertEscape(alert, cancel)
+        }
       }
       return
     }
@@ -701,6 +723,16 @@ final class MacDialogHost {
     }
   }
 
+  // AppKit also starts tracking when the app presents its own popover on the button.
+  func statusPopover(_ id: UInt32, from invoker: Int) -> MacDialogOpening? {
+    guard openPopovers[id]?.invoker == UInt32(exactly: invoker) else { return nil }
+    return stack.last { $0.node == id && !$0.hiding }
+  }
+
+  func allowStatusReopen(_ id: UInt32) {
+    if lastDismissal?.popover.dialog == id { lastDismissal = nil }
+  }
+
   func popoverClosedByPlatform(_ dialogId: UInt32) {
     guard let popover = openPopovers[dialogId] else { return }
     lastDismissal = (popover, ProcessInfo.processInfo.systemUptime)
@@ -869,4 +901,36 @@ private func refreshSheetSubtreeDisplay(_ view: NSView) {
   (view.needsLayout, view.needsDisplay) = (true, true)
   if view is SceneBoxView || view is SceneTextView { view.updateLayer() }
   view.subviews.forEach(refreshSheetSubtreeDisplay)
+}
+
+func installAlertEscape(_ alert: NSAlert, _ cancel: Int) {
+  // NSAlert assigns Escape by localized title when the sheet opens.
+  for button in alert.buttons where button.keyEquivalent == "\u{1b}" {
+    button.keyEquivalent = ""
+  }
+  let button = alert.buttons[cancel]
+  if alert.buttons.count == 1 { button.keyEquivalent = "\r" }
+  if button.keyEquivalent == "\r" {
+    let escape = AlertEscape()
+    escape.button = button
+    alert.window.contentView?.addSubview(escape)
+  } else {
+    button.keyEquivalent = "\u{1b}"
+  }
+}
+
+// A button has one key equivalent. Keep Escape local to the sheet when Return
+// already belongs to its cancel button.
+private final class AlertEscape: NSView {
+  weak var button: NSButton?
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    guard event.keyCode == 53,
+      event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
+      (window?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+      let button, button.isEnabled
+    else { return false }
+    button.performClick(nil)
+    return true
+  }
 }

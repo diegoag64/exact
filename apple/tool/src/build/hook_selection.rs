@@ -44,7 +44,9 @@ impl SwiftHooks {
         self.pad_buttons = reloadable || selection::pad_buttons(plan);
         self.button_hints = reloadable || selection::control_hints(plan);
         self.access_options = reloadable || exact_core_plan::access_options(plan);
+        self.accessibility_actions = reloadable || exact_core_plan::accessibility_actions(plan);
         self.access_focus = reloadable || selection::accessibility_focus(plan);
+        self.access_disabled = reloadable || selection::access_disabled(plan);
         self.search_field = self.field && (reloadable || selection::search_field(plan));
         self.in_app_abi = in_app_abi;
         self.in_app_styled = styled;
@@ -53,6 +55,14 @@ impl SwiftHooks {
         self.page_grounds = navigation && (reloadable || selection::page_fills(plan));
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
+        if sheets && !reloadable {
+            self.page_detents = exact_core_plan::native_tables::page_stops(plan).collect();
+        }
+        self.sheet_placements = plan
+            .route_sheet_placements
+            .iter()
+            .map(|row| (row.route.0 + 1, plan.str(row.placement).to_owned()))
+            .collect();
         self.sheet_options = window_hooks::sheet_options(plan);
         self.route_grabber = self.live_routes()
             || sheets
@@ -60,8 +70,12 @@ impl SwiftHooks {
                     selection::has_prop(plan, &node, PropId::NavigationGrabber)
                         && selection::has_prop(plan, &node, PropId::NavigationKey)
                 });
+        self.report_stop = self.live_routes()
+            || sheets && selection::listens(plan, exact_plan::EventKind::ExactDetentChange);
         self.selected_stop = self.live_routes()
             || navigation && selection::native_property(plan, &[PropId::NavigationSelectedDetent]);
+        self.sheet_stops = self.live_routes()
+            || sheets && exact_core_plan::native_tables::limits_sheet_stops(plan);
         self.route_sheet_sizes = plan.sheet_sizes().collect();
         self.window_split_acceptance = navigation && development && self.route_split;
         self.menu_interactions |= dynamic_core;
@@ -83,6 +97,38 @@ impl SwiftHooks {
             || self.resident
     }
 
+    pub(in super::super) fn select_plan_chrome(
+        &mut self,
+        out: &mut String,
+        sources: &mut Vec<PathBuf>,
+        plan: &exact_plan::Plan,
+        config: &mut CoreArchivePlan,
+        chrome: bool,
+        reloadable: bool,
+    ) {
+        self.select_chrome_extras(chrome, plan, reloadable, sources);
+        config.header_default = self.header_default;
+        config.bar_axis = self.bar_axis;
+        config.back_display = self.back_display;
+        let menus = config.uikit.bar_menus && self.alerts;
+        let contexts = self.hrefs
+            && (reloadable || selection::native_property(plan, &[PropId::ContextPopover]))
+            || self.native_tab_bar && selection::tab_menus(plan)
+            || self.context_events && selection::context_menu_actions(plan);
+        self.select_menus(out, sources, chrome, menus, contexts);
+        let previews = menus
+            && contexts
+            && self.hrefs
+            && (reloadable || selection::native_property(plan, &[PropId::ContextPreview]));
+        sources.swift(previews, "swift/LinkContentPreview");
+        let rows = menus && contexts && (reloadable || selection::row_menus(plan));
+        sources.swift(rows, "swift/RowPreview");
+        swift_sources! { out;
+            self.accessibility_actions && chrome => [include_str!("../../../accessibility/BarActions.swift")];
+            rows && !self.appearance => ["extension SessionView { func independentPaint(_ id: UInt32) -> CALayer? { nil } }\n"];
+        }
+    }
+
     pub(in super::super) fn select_menus(
         &mut self,
         out: &mut String,
@@ -102,8 +148,9 @@ impl SwiftHooks {
             chrome && !menus => ["@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n@MainActor @inline(__always) func barMenuFlag(_ host: SessionView, _ id: UInt32) -> UInt32 { 0 }\n"];
             menus => ["@MainActor @inline(__always) func menuHitHook(_ view: UIView, _ hit: UIView?) -> UIView? { menuHit(view, hit) }\n"];
             menus && self.scroll_touch => ["extension ControlMenuButton: SceneTapTarget {}\n"];
-            menus && self.images => [include_str!("../../../swift/MenuSymbol.swift")];
-            menus && !self.images => ["@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32, render: Bool) -> (key: String?, image: UIImage?) { (nil, nil) }\n"];
+            menus => [include_str!("../../../scene/MenuLabels.swift")];
+            menus && self.images => [include_str!("../../../scene/MenuImage.swift"), include_str!("../../../swift/MenuSymbol.swift")];
+            menus && !self.images => ["@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32, render: Bool) -> (key: String?, image: UIImage?, alternative: String) { (nil, nil, \"\") }\n@inline(__always) func preferMenuImage(_ item: UIMenuElement) {}\n"];
             !menus => ["@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n@inline(__always) func refreshButtonMenus(_ host: SessionView) {}\n"];
             menus && contexts && !self.hrefs => ["extension Snapshot { @inline(__always) func hrefValue(_ id: UInt32) -> String { \"\" } }\n"];
             !(menus && contexts) => ["@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n"];
@@ -207,8 +254,10 @@ impl SwiftHooks {
         self.key_releases = shared || selection::listens(plan, exact_plan::EventKind::Keyup);
         self.hover = shared || selection::listens(plan, exact_plan::EventKind::Hover);
         self.pointer_events = shared || exact_core_plan::pointer_events(plan);
+        self.pointer_samples = shared || plan.names_samples();
         self.context_events = shared || selection::context_events(plan);
         self.group_opacity = appearance
+            || own.config.box_edges
             || selection::group_opacity(plan)
             || (self.alpha_shadow && selection::emits_paint(plan));
         self.spring_links = shared || selection::spring_links(plan);
@@ -240,6 +289,8 @@ impl SwiftHooks {
                 | "tab-hints"
                 | "editor-hints"
                 | "disclosure-access"
+                | "collection-items"
+                | "system-actions"
                 | "input-labels"
                 | "access-focus"
                 | "button-value"

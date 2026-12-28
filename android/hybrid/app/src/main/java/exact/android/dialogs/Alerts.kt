@@ -13,6 +13,8 @@ import exact.android.ExactDialogHost.AlertActionSpec
 import exact.android.ExactDialogHost.Companion.destructiveButtonColorStateList
 import exact.android.ExactDialogHost.DialogSpec
 import exact.android.ExactDialogHost.PresentedDialog
+import exact.android.power.WINDOW_REQUESTS
+import exact.android.power.secureNewWindow
 import exact.android.ExactDialogHost.PreservedRestore
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -142,6 +144,7 @@ internal fun ExactDialogHost.presentAlert(spec: DialogSpec, darkMode: Boolean, p
     // has no editor yet, and the window would refuse the keyboard for good.
     promptFields?.syncPromptDialogFields(spec.node, darkMode)
     dialog.show()
+    if (WINDOW_REQUESTS) dialog.context.secureNewWindow()
     if (hasPromptField) dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
     installOutsideTouchInterceptor(dialog, record)
     if (!useList) bindAlertButtons(dialog, record)

@@ -1,4 +1,5 @@
 //! DirectWrite layout for software and device painting (LLP 1197 D3–D4).
+mod button;
 pub(crate) mod ground;
 #[cfg(feature = "quads")]
 pub mod hardware;
@@ -22,8 +23,9 @@ use display::{
 use exact_scene::{
     flag,
     text::{AxisOffer, Measurement, StyledPlatform, WhiteSpace},
-    Kind, Metrics, Text, TextStyle,
+    Kind, Metrics, TextStyle,
 };
+use exact_schema::Language;
 #[cfg(feature = "forms")]
 use exact_windows_editor::Top;
 use std::{
@@ -71,6 +73,12 @@ pub struct Style {
 }
 
 impl Style {
+    fn single(&self, text: &str, lang: Language) -> Runs {
+        let mut runs = Runs::default();
+        runs.push(text, self.space, self.face, None, lang);
+        runs.finish(self.space)
+    }
+
     fn wraps(&self) -> bool {
         !matches!(self.space, WhiteSpace::Pre | WhiteSpace::Nowrap)
     }
@@ -165,12 +173,12 @@ impl Measurer {
             factory.CreateTextLayout(&runs.chars, &format, width.max(1.), height.max(1.))?
         };
         runs.apply(self, &layout, &style.face)?;
-        let mut metrics = space_lines(&layout, style.height)?;
+        let (mut metrics, gap) = space_lines(&layout, style.height)?;
         if style.balance && style.wraps() {
             runs::balance(&layout)?;
         }
         if style.clamp > 0 && style.wraps() {
-            metrics.height = runs::clamp(factory, &layout, style.clamp)?.ceil();
+            metrics.height = (runs::clamp(factory, &layout, style.clamp)? - gap).ceil();
         }
         Ok((layout, metrics))
     }
@@ -189,9 +197,8 @@ impl Measurer {
             space: paragraph.white_space,
             break_words,
             clamp: paragraph.line_clamp,
-            balance: paragraph.text_wrap_style as u8 != 0
-                && matches!(request.width, AxisOffer::Definite(_)),
-            height: lead.line_height.filter(|&h| h > 0.),
+            balance: paragraph.balances_lines() && matches!(request.width, AxisOffer::Definite(_)),
+            height: lead.line_height.filter(|&h| h != 0.),
         };
         let width = match request.width {
             AxisOffer::MinContent => 1.,
@@ -236,7 +243,8 @@ pub(crate) fn line_box(
 }
 
 // Split extra leading equally above and below the natural line.
-fn space_lines(layout: &IDWriteTextLayout, height: Option<f32>) -> Result<Metrics> {
+fn space_lines(layout: &IDWriteTextLayout, height: Option<f32>) -> Result<(Metrics, f32)> {
+    let (height, gap) = height.map_or((None, 0.), exact_core::style_ir::named::line_and_room);
     let mut m = DWRITE_TEXT_METRICS::default();
     unsafe {
         layout.GetMetrics(&mut m)?;
@@ -244,12 +252,17 @@ fn space_lines(layout: &IDWriteTextLayout, height: Option<f32>) -> Result<Metric
         layout.GetLineMetrics(Some(&mut lines), &mut m.lineCount)?;
         let line = lines.first().copied().unwrap_or_default();
         let mut baseline = line.baseline;
-        if let Some(h) = height {
+        if height.is_some() || gap > 0. {
+            let h = height.unwrap_or(line.height);
             baseline += (h - line.height) / 2.;
-            layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, h, baseline)?;
+            layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, h + gap, baseline)?;
             layout.GetMetrics(&mut m)?;
         }
-        Ok(Metrics::new(m.width.ceil(), m.height.ceil(), baseline))
+        // DirectWrite counts a full advance for the final line too.
+        Ok((
+            Metrics::new(m.width.ceil(), (m.height - gap).ceil(), baseline),
+            gap,
+        ))
     }
 }
 
@@ -277,7 +290,13 @@ const TILE_HEIGHT: i32 = 64;
 const TILES: i32 = 16;
 /// A page keeps more layouts than it shows while it scrolls.
 const LAYOUTS: usize = 512;
-type Shape = (Style, i32, i32, bool, u32, bool);
+fn language(view: &View<'_>, id: u32) -> Language {
+    view.snapshot
+        .row::<exact_scene::TextLanguage>(id)
+        .map_or_else(Language::default, |(_, tag)| Language::parse(tag))
+}
+
+type Shape = (Style, i32, i32, bool, u32, bool, Language);
 
 /// One label's layout, and the last frame that drew it.
 struct Laid {
@@ -287,7 +306,7 @@ struct Laid {
     frame: u64,
 }
 
-fn hash(text: &str, (style, w, h, single, alignment, ellipsis): &Shape) -> u64 {
+fn hash(text: &str, (style, w, h, single, alignment, ellipsis, lang): &Shape) -> u64 {
     let mut hasher = DefaultHasher::new();
     let face = &style.face;
     let real = [face.size, face.spacing, style.height.unwrap_or(-1.)].map(f32::to_bits);
@@ -305,7 +324,10 @@ fn hash(text: &str, (style, w, h, single, alignment, ellipsis): &Shape) -> u64 {
         face.tabular,
         face.decoration,
     );
-    (text, real, words, drawn, w, h, single, alignment, ellipsis).hash(&mut hasher);
+    (
+        text, real, words, drawn, w, h, single, alignment, ellipsis, lang,
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -403,12 +425,7 @@ impl Labels {
             return Ok(None);
         }
         let snapshot = view.snapshot;
-        let own = match snapshot.item(label.id) {
-            // A button's caption can follow a symbol.
-            Some(item) if label.button => caption(view, item.children.as_slice()),
-            _ => None,
-        };
-        let id = own.unwrap_or(label.id);
+        let id = if label.button { label.face } else { label.id };
         let meta = view.companion.node(id);
         let facts = meta.and_then(|m| m.paragraph).unwrap_or_default();
         let face = match &nested {
@@ -420,9 +437,11 @@ impl Labels {
             [] => Some(facts),
             _ => view.companion.node(label.face).and_then(|m| m.paragraph),
         };
-        // Only a paragraph follows these. A caption stays on its one line.
+        // Only a paragraph can balance or clamp its lines.
         let body = !label.button && !label.field(view);
-        let height = lead.and_then(|p| p.line_height).filter(|&h| h > 0.);
+        let height = lead
+            .and_then(|p| p.line_height)
+            .filter(|&h| h > 0. || body && h < 0.);
         // Only a field of several lines keeps its spaces and still wraps.
         #[cfg(feature = "forms")]
         let (label, scrolled) = match label.field(view) && label.white_space == WhiteSpace::PreWrap
@@ -464,7 +483,7 @@ impl Labels {
             ..label.rect
         };
         let alignment = if label.button {
-            2
+            view.caption_alignment(label.id)
         } else if label.field(view) {
             // An input does not inherit an alignment, and its editor has none.
             0
@@ -472,7 +491,8 @@ impl Labels {
             snapshot.row::<TextStyle>(id).map_or(0, |s| s.0.alignment)
         };
         let ellipsis = meta.is_some_and(|m| m.text_overflow == 1) && !style.wraps();
-        let key = (style, rect.w, rect.h, !body, alignment, ellipsis);
+        let lang = language(view, label.face);
+        let key = (style, rect.w, rect.h, !body, alignment, ellipsis, lang);
         // The same layout may still be in a displayed text layer. Set its
         // alignments only on a miss. Every paint recomputes origin and clip.
         let plain = nested.as_ref().is_none_or(Runs::plain);
@@ -498,9 +518,7 @@ impl Labels {
             let runs = if let Some(runs) = &nested {
                 runs
             } else {
-                let mut runs = Runs::default();
-                runs.push(label.text, style.space, face, None);
-                own = runs.finish(style.space);
+                own = style.single(label.text, lang);
                 &own
             };
             let size = (rect.w as f32, rect.h as f32);
@@ -513,7 +531,9 @@ impl Labels {
             unsafe {
                 if alignment == 2 {
                     layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                } else if matches!(alignment, 1 | 3) && (alignment == 3) != style.rtl {
+                } else if alignment == 6
+                    || matches!(alignment, 1 | 3) && (alignment == 3) != style.rtl
+                {
                     layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
                 }
                 if label.field(view) {
@@ -973,15 +993,8 @@ fn heading(view: &View<'_>, id: u32, text: &str) -> (Runs, Style) {
         height: None,
     };
     let mut runs = Runs::default();
-    runs.push(text, style.space, style.face, None);
+    runs.push(text, style.space, style.face, None, language(view, id));
     (runs.finish(style.space), style)
-}
-
-/// The one text among a button's children.
-fn caption(view: &View<'_>, children: &[u32]) -> Option<u32> {
-    let has_text = |id: &&u32| view.snapshot.row::<Text>(**id).is_some();
-    let mut texts = children.iter().filter(has_text);
-    texts.next().filter(|_| texts.next().is_none()).copied()
 }
 
 impl Native for Labels {
@@ -1011,6 +1024,12 @@ impl Native for Labels {
         label: Label<'_>,
         batch: &mut Option<&mut Vec<Quad>>,
     ) -> bool {
+        if label.button {
+            if let Err(e) = self.button(view, frame, label, batch) {
+                self.measure.failure.set(Some(e.code()));
+            }
+            return true;
+        }
         let nested = (!label.runs.is_empty()).then(|| Runs::joined(view, label));
         if let Err(e) = self.draw(view, frame, label, nested, batch) {
             self.measure.failure.set(Some(e.code()));
@@ -1051,22 +1070,9 @@ impl Native for Labels {
 
     #[cfg(feature = "artwork")]
     fn caption_size(&self, view: &View<'_>, button: u32, text: &str) -> (f32, f32) {
-        let item = view.snapshot.item(button);
-        let own = item.and_then(|item| caption(view, item.children.as_slice()));
-        let style = Style {
-            face: Face::of(view, own.unwrap_or(button)),
-            rtl: false,
-            space: WhiteSpace::Nowrap,
-            clamp: 0,
-            balance: false,
-            break_words: false,
-            height: None,
-        };
-        let mut runs = Runs::default();
-        runs.push(text, style.space, style.face, None);
-        let runs = runs.finish(style.space);
-        match self.measure.layout(&runs, &style, (1e6, 1e6)) {
-            Ok((_, metrics)) => (metrics.width, metrics.height),
+        let node = view.captions(button).next().map_or(button, |(id, _)| id);
+        match self.caption_metrics(view, node, text, WhiteSpace::Nowrap, 1e6) {
+            Ok(metrics) => (metrics.width, metrics.height),
             Err(e) => {
                 self.measure.failure.set(Some(e.code()));
                 (0., 0.)
@@ -1093,3 +1099,6 @@ impl Native for Labels {
 #[cfg(test)]
 #[path = "../tests/labels/cache.rs"]
 mod cache;
+#[cfg(test)]
+#[path = "../tests/labels/ligatures.rs"]
+mod ligatures;

@@ -960,6 +960,10 @@ pub(super) fn lower_ops(
                     if !transactional && !statements.is_empty() {
                         return Err("resource action has several writes".into());
                     }
+                    let value = match slot.persist {
+                        true => crate::web_persist::forget(plan, &ops[at + 1..], state()?, value),
+                        false => value,
+                    };
                     let store = match transactional {
                         _ if plan
                             .conditional_mutations()

@@ -119,3 +119,30 @@ final class PageTabController: UITabBarController {
   let shape = (mask as? CAShapeLayer)?.path?.boundingBoxOfPath ?? mask.bounds
   return !shape.contains(mask.convert(whole, from: view.layer))
 }
+
+extension SessionView {
+  // UIKit tests earlier elements first, and the page comes before the bar that covers its rows.
+  @available(iOS 18.0, *)
+  override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
+    let found = super.accessibilityHitTest(point, event: event)
+    guard found != nil, let touched = hitTest(point, with: event),
+      let bar = tabBarAccessibleViews().first(where: { touched.isDescendant(of: $0) })
+    else { return found }
+    return bar.accessibilityHitTest(convert(point, to: bar), event: event) ?? found
+  }
+}
+
+extension TabBarHost {
+  func fitPage(_ page: UIView, in container: UIView) {
+    var frame = container.bounds
+    frame.size.height = max(0, frame.height - underKeyboard)
+    guard page.frame != frame else { return }
+    // Core Animation can start an animation outside the window twice and end it once. A UI test
+    // then waits for it before every step.
+    if page.window != nil {
+      page.frame = frame
+      return
+    }
+    UIView.performWithoutAnimation { page.frame = frame }
+  }
+}

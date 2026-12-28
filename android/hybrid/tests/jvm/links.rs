@@ -36,6 +36,14 @@ fn open_url_and_haptics_across_jni() {
                 .arg(std::env::join_paths([&android_jar, &stdlib]).unwrap())
                 .arg(host.join("haptics/Haptics.kt"))
                 .arg(host.join("SoundsStub.kt"))
+                .args(
+                    [
+                        "LaunchQueueStub.kt",
+                        "SharePicturesStub.kt",
+                        "ShowFileStub.kt",
+                    ]
+                    .map(|stub| host.join(stub)),
+                )
                 .args(readers.iter().map(|reader| host.join(reader)))
                 .args(only_shares.then_some(&share_grants))
                 .args(sources.iter().filter(|source| {
@@ -60,7 +68,7 @@ fn open_url_and_haptics_across_jni() {
         );
         assert_eq!(class.contains("Method openUrlScheme:"), opens, "{suite}");
         assert_eq!(class.contains("ShareKt.share:"), shares, "{suite}");
-        assert!(!class.contains("ShareStubKt."));
+        assert!(!class.contains("ShareStubKt.") && !class.contains("ShowFile"));
     }
     let cues = exact_plan::HAPTIC_KINDS
         .map(|kind| format!(r#"    haptic("{kind}")"#))

@@ -5,17 +5,34 @@ use crate::{convert as cv, *};
 use ash::vk;
 
 impl Preflight<'_> {
+    /// Refuses the storage formats that need `shaderStorageImageExtendedFormats`.
+    pub(super) fn writable(&self, format: Option<Format>) -> Result<(), String> {
+        if !self.cx.extended_storage && matches!(format, Some(Format::R8Unorm | Format::Rg16Float))
+        {
+            return Err("Vulkan shaderStorageImageExtendedFormats unavailable; fix: choose a wider storage format".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn texture(&self, d: &TextureDesc, levels: u32) -> Result<(), String> {
+        self.writable(
+            d.usage
+                .contains(TextureUsage::STORAGE_BINDING)
+                .then_some(d.format),
+        )?;
         check_transient_texture(d, levels, self.cx.profile.transient_attachments)?;
         let usage = cv::texture_usage(d, self.cx.platform().is_some());
         let format = cv::format(d.format);
-        let limits = self.formats.images.get(&(format, usage)).ok_or(
-            "Vulkan image format and usage unsupported; fix: choose another format or usage",
-        )?;
+        let limits = match cv::image_type(d) {
+            vk::ImageType::TYPE_2D => self.formats.images.get(&(format, usage)).copied(),
+            volume => self.cx.image_limits(format, usage, volume).ok(),
+        }
+        .ok_or("Vulkan image format and usage unsupported; fix: choose another format or usage")?;
         if d.size.width > limits.max_extent.width
             || d.size.height > limits.max_extent.height
             || levels > limits.max_mip_levels
-            || d.layers.max(1) > limits.max_array_layers
+            || d.array_layers() > limits.max_array_layers
+            || d.depth(0) > limits.max_extent.depth
             || !limits.sample_counts.contains(cv::samples(d.samples))
         {
             return Err(
@@ -24,7 +41,7 @@ impl Preflight<'_> {
             );
         }
         // Texel bytes over every level, layer and sample, before any allocation padding.
-        let layers = u64::from(d.layers.max(1)) * u64::from(cv::samples(d.samples).as_raw());
+        let samples = u64::from(cv::samples(d.samples).as_raw());
         let bytes = (0..levels.min(32)).try_fold(0u64, |sum, level| {
             let (w, h) = (
                 (d.size.width >> level).max(1),
@@ -32,7 +49,9 @@ impl Preflight<'_> {
             );
             d.format
                 .row_bytes(w)
-                .checked_mul(u64::from(d.format.block_rows(h)) * layers)
+                .checked_mul(
+                    u64::from(d.format.block_rows(h)) * u64::from(d.slices(level)) * samples,
+                )
                 .and_then(|n| n.checked_add(sum))
         });
         if bytes.is_none_or(|n| n > limits.max_resource_size) {
@@ -211,6 +230,24 @@ impl Preflight<'_> {
             "Vulkan compute shader missing OpExecutionMode LocalSize; fix: rebake compute shader",
         )?;
         check_compute_workgroup_size(local_size, limits)?;
+        // Validate the same module that staging will submit, including its
+        // reflected buffer sizes. The portable dispatch still defines the grid.
+        let position = if let Some(replacement) = self
+            .cx
+            .mesh_selection()
+            .and_then(|s| s.producer(shader.artifact.reflection.key, name))
+        {
+            let i = reflected
+                .iter()
+                .position(|e| e.stage == Stages::Compute && e.name.as_bytes() == replacement)
+                .ok_or("missing replacement compute shader")?;
+            if shader.local_sizes[i] != Some(local_size) {
+                return Err("mesh producer workgroup size differs from the portable entry".into());
+            }
+            i
+        } else {
+            position
+        };
         let entry = &reflected[position];
         let groups = view.layout(&desc.layout)?;
         for b in &entry.bindings {

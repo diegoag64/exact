@@ -129,7 +129,7 @@ fn android_fingerprint_tracks_the_remapping_wrapper() {
             &root.join("target"),
             Path::new("clang"),
             &root.join("hello.plan"),
-            false,
+            &[],
         )
         .unwrap()
     };

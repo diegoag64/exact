@@ -15,6 +15,7 @@ pub(crate) fn is_host_asset(entry: &str) -> bool {
         HYBRID_LAUNCH_EXLS,
         HYBRID_FONT_STACKS,
         STREAMS_ASSET,
+        collection::ASSET,
         WORLD_NAME_ASSET,
         ORIGIN_ASSET,
         INVENTORY,
@@ -27,6 +28,7 @@ pub(crate) fn is_host_asset(entry: &str) -> bool {
     own.iter().any(|name| name.eq_ignore_ascii_case(&entry))
         || entry == folder
         || entry.starts_with(BUNDLED_ASSET_PREFIX)
+        || entry.starts_with(widgets::PLANS)
         || entry.ends_with(".shaders")
         || entry.ends_with(".assets")
 }
@@ -55,6 +57,42 @@ pub fn check_videos(app: &Path, plan: &exact_plan::Plan) -> Result<()> {
                 "The videos up to {name} take {} MiB, and an APK holds up to {clips} MiB of videos. {repair}", size(total));
         }
     }
+    Ok(())
+}
+
+// Video and font payloads have independent per-entry and total budgets in MiB. A sound has none:
+// `sound` clips are at most 10 s, and an `audio` streams its file from the APK.
+pub(crate) fn check_media(item: &verify::Entry, [video, audio, font]: &mut [u64; 3]) -> Result<()> {
+    let name = item.name;
+    if is_bundled_asset(name, &BUNDLED_IMAGE_EXTS) {
+        reject_if!(item.data.is_empty() || item.uncompressed_len == 0 =>
+            "bundled image asset {name} is empty");
+        return Ok(());
+    }
+    let len = item.data.len() as u64;
+    let (any, [clip, clips]) = (u64::MAX / MIB, VIDEO_MIB);
+    let (kind, unit, extensions, per_file, combined, total): (_, _, &[&str], _, _, _) =
+        if is_bundled_asset(name, &BUNDLED_VIDEO_EXTS) {
+            ("video", "clip", &BUNDLED_VIDEO_EXTS, clip, clips, video)
+        } else if is_bundled_asset(name, &BUNDLED_AUDIO_EXTS) {
+            ("audio", "clip", &BUNDLED_AUDIO_EXTS, any, any, audio)
+        } else if is_bundled_asset(name, &BUNDLED_FONT_EXTS) {
+            // One face for Chinese, Japanese or Korean takes 9 to 24 MiB.
+            ("font", "file", &BUNDLED_FONT_EXTS, 32, 128, font)
+        } else {
+            bail!("unexpected hybrid APK entry {name}; remove v1 META-INF or unallowlisted assets");
+        };
+    reject_if!(item.method != 0 =>
+        "bundled {kind} asset {name} must be stored uncompressed (aapt2 -0 {})", extensions.join(" -0 "));
+    reject_if!(item.data.is_empty() || item.uncompressed_len == 0 =>
+        "bundled {kind} asset {name} is empty");
+    let single = per_file * MIB;
+    reject_if!(len > single =>
+        "bundled {kind} asset {name} ({len} bytes) exceeds per-{unit} limit ({single} bytes)");
+    *total = total.saturating_add(len);
+    let limit = combined * MIB;
+    reject_if!(*total > limit =>
+        "bundled {kind} assets total ({total} bytes) exceeds limit ({limit} bytes)");
     Ok(())
 }
 

@@ -1,8 +1,9 @@
 #!/bin/sh
 set -eu
 
-# Build a release ARM64 Android APK for any Exact Contract app using the hybrid HWUI host.
-# Usage: ./android/hybrid/build.sh <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>] [--steps] [--all-features]
+# Build a release ARM Android APK for any Exact Contract app using the hybrid HWUI host.
+# Usage: ./android/hybrid/build.sh <app-dir> [--abis <list>] [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--offline] [--allow-cleartext] [--origin <from>=<to>] [--steps] [--all-features]
+# `--offline` omits both network permissions and refuses features that require them.
 # `--all-features` builds a development host that later edits reuse. Do not share its APK.
 # `--steps` prints the steps alone, without the notes of the tools or the sizes of the APK.
 # `--origin` sends requests whose URL starts with <from> to <to> instead (a local replay server
@@ -11,7 +12,7 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 if [ $# -lt 1 ]; then
-    echo "usage: $0 <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>] [--steps] [--all-features]" >&2
+    echo "usage: $0 <app-dir> [--abis <list>] [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--offline] [--allow-cleartext] [--origin <from>=<to>] [--steps] [--all-features]" >&2
     exit 2
 fi
 
@@ -25,15 +26,18 @@ profile="web"
 use_core="0"
 force_tier2="0"
 back_to_first_tab="0"
+offline=0
 allow_cleartext="0"
 origin=""
 origin_set="0"
 report=1
 all_features=0
+unset abis
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --play-input) play_input="$2"; shift 2 ;;
+        --abis) abis=${2-}; shift; [ $# -eq 0 ] || shift ;;
         --out) out_apk="$2"; shift 2 ;;
         --pkg) pkg="$2"; shift 2 ;;
         --name) app_name="$2"; shift 2 ;;
@@ -41,6 +45,7 @@ while [ $# -gt 0 ]; do
         --core) use_core="1"; shift ;;
         --back-to-first-tab) back_to_first_tab="1"; shift ;;
         --tier2) force_tier2="1"; shift ;;
+        --offline) offline=1; shift ;;
         --allow-cleartext) allow_cleartext="1"; shift ;;
         --steps) report=0; shift ;;
         --all-features) all_features=1; shift ;;
@@ -77,6 +82,7 @@ if [ -d "$root/android/hosts" ]; then
     fi
 fi
 . "$root/android/hybrid/delivery.sh"
+. "$root/android/hybrid/offline.sh"
 # The steps have a descriptor of their own. R8 and other tools print notes to standard output.
 exec 3>&1
 [ "$report" = 1 ] || exec > /dev/null
@@ -113,12 +119,13 @@ mkdir -p "$out_dir" "$storage"
 format=apk
 if [ -n "$play_input" ]; then format=play; fi
 settings=$(host_tool exact-android-tool hybrid-manifest "$app_dir" "$format")
-IFS=: read -r app_id version_code version_name rest <<EOF
+IFS=: read -r app_abis app_id version_code version_name rest <<EOF
 $settings
 EOF
+. "$root/android/hybrid/abis.sh"
 pkg_override=$pkg
 pkg=$(printf '%s' "${pkg:-$app_id}" | tr '-' '_')
-app_name="${app_name:-${settings#*:*:*:}}"
+app_name="${app_name:-${settings#*:*:*:*:}}"
 
 android_recipe() {
     # An app with sounds has a second library beside the first.
@@ -170,7 +177,7 @@ out_apk="$out_dir/$(basename -- "$out_apk")"
 stage=$(mktemp -d "$out_dir/.exact-stage.XXXXXX")
 nv_stage=""
 trap 'rm -rf "$stage" ${nv_stage:+"$nv_stage"}' EXIT
-mkdir -p "$stage/assets" "$stage/lib/arm64-v8a" "$stage/unstripped" "$stage/classes" "$stage/dex"
+mkdir -p "$stage/assets" "$stage/unstripped" "$stage/classes" "$stage/dex"
 
 if [ -n "$play_input" ] && [ -e "$play_input" ]; then
     echo "Remove $play_input before you export Play inputs to it" >&2
@@ -258,44 +265,8 @@ strip_bin="$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/llvm-strip"
 ar_bin="$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/llvm-ar"
 
 . "$root/android/hybrid/kotlin.sh"
-# Packaging always needs these three tools. A host DEX built without R8 also needs d8.
-require_build_tools() {
-    for sdk_tool in aapt2 zipalign apksigner "$@"; do
-        [ -x "$build_tools/$sdk_tool" ] && continue
-        echo "Missing $sdk_tool in $sdk/build-tools. Run sdkmanager 'build-tools;37.0.0'" >&2
-        exit 2
-    done
-}
-require_ndk() {
-    [ -x "$clang" ] && return
-    echo "The Android NDK lacks aarch64-linux-android$api_level-clang. Set host.android.minSdkVersion to a supported API or install an NDK for API $api_level." >&2
-    if [ "$api_level" -le 35 ]; then
-        echo "Run sdkmanager 'ndk;27.1.12297006'" >&2
-    fi
-    exit 2
-}
 require_build_tools
 require_kotlin
-
-# Fail-closed single-"world" app.json parsing + per-app world-table crate generation (LLP 1225.001 D2).
-host_tool exact-android-tool \
-    gen-world-table "$app_dir" "$stage/world-table" > "$stage/world-table.meta"
-
-world_crate=$(awk -F= '$1=="world_package"{print $2}' "$stage/world-table.meta")
-world_game=$(awk -F= '$1=="world_stem"{print $2}' "$stage/world-table.meta")
-has_surfaces=$(awk -F= '$1=="surfaces"{print $2}' "$stage/world-table.meta")
-# What libexact_surface.so draws. Most apps have no such library.
-drawn=""
-if [ "$has_surfaces" = 1 ]; then
-    drawn="the app's surfaces"
-elif [ -n "$world_game" ]; then
-    drawn="world=$world_game ($world_crate)"
-fi
-world_cfgs=$(awk -F= '$1=="world_multi_touch" && $2==1{print " --cfg exact_game_two_contacts --cfg exact_game_multi_touch"}' "$stage/world-table.meta")
-if [ -n "$export_kit" ] && [ "$use_core:$drawn:$play_input:${CARGO_TARGET_DIR:-}" != "1:::" ]; then
-    echo "Export a core APK without worlds, surfaces or Cargo target directory overrides." >&2
-    exit 2
-fi
 
 r8_jar="${R8_JAR:-/Applications/Android Studio.app/Contents/plugins/android/lib/r8.jar}"
 if [ ! -f "$r8_jar" ] && [ -f "$sdk/cmdline-tools/latest/lib/r8.jar" ]; then
@@ -311,55 +282,53 @@ if ! host_tool contract \
     cat "$stage/contract.json" >&2
     exit 1
 fi
+# The crate of the one world of app.json (LLP 1225.001 D2), or of the app's surfaces and shader
+# canvases (LLP 1009, LLP 1181).
+host_tool exact-android-tool \
+    gen-world-table "$app_dir" "$stage/assets/app.plan" "$stage/world-table" > "$stage/world-table.meta"
+
+world_crate=$(awk -F= '$1=="world_package"{print $2}' "$stage/world-table.meta")
+world_game=$(awk -F= '$1=="world_stem"{print $2}' "$stage/world-table.meta")
+has_surfaces=$(awk -F= '$1=="surfaces"{print $2}' "$stage/world-table.meta")
+vulkan_optional=$(awk -F= '$1=="vulkan_optional"{print $2}' "$stage/world-table.meta")
+has_uniform=$(awk -F= '$1=="uniform"{print $2}' "$stage/world-table.meta")
+# What libexact_surface.so draws. Most apps have no such library.
+drawn=""
+if [ "$has_surfaces" = 1 ]; then
+    drawn="the app's surfaces"
+elif [ -n "$world_game" ]; then
+    drawn="world=$world_game ($world_crate)"
+fi
+world_cfgs=$(awk -F= '$1=="world_multi_touch" && $2==1{print " --cfg exact_game_two_contacts --cfg exact_game_multi_touch"}' "$stage/world-table.meta")
+if [ -n "$export_kit" ] && [ "$use_core:$drawn:$play_input:${CARGO_TARGET_DIR:-}" != "1:::" ]; then
+    echo "Export a core APK without worlds, surfaces or Cargo target directory overrides." >&2
+    exit 2
+fi
+
 if [ "$origin_set" = "1" ]; then
     printf '%s\n%s\n' "$origin_from" "$origin_to" > "$stage/assets/exact-origin.txt"
 fi
-# The rows of `event_streams` in `app.json`. The APK carries them, so one host serves every app with
-# the same features.
-EXACT_EVENT_STREAMS=$(host_tool exact-android-tool event-streams "$stage/assets/app.plan" "$app_dir")
-has_event_streams=0
-if [ -n "$EXACT_EVENT_STREAMS" ]; then
-    has_event_streams=1
-    printf '%s' "$EXACT_EVENT_STREAMS" > "$stage/assets/event-streams"
-fi
-has_socket_streams=0
-if printf '%s\n' "$EXACT_EVENT_STREAMS" | grep -q ' socket$'; then has_socket_streams=1; fi
+stage_event_streams
 host_tool exact-android-tool \
     gen-launch-exls "$stage/assets/app.plan" "$stage/assets/launch.exls" "$EXACT_EVENT_STREAMS" >/dev/null
 
+# A `collection` compiles to a second asset, which names its records beside the plan.
+if [ -f "$stage/assets/app.collection" ]; then has_collection=1; else has_collection=0; fi
+
 nv_stage=$(mktemp -d "${TMPDIR:-/tmp}/.exact-nv-stage.XXXXXX")
 nv_stage=$(CDPATH= cd -P -- "$nv_stage" && pwd)
-# A Play worker adds its own icon.
-icon_res="$nv_stage/icon"
-if [ -z "$play_input" ]; then
-    host_tool exact-android-tool stage-icon "$app_dir" "$icon_res"
-    if [ -d "$icon_res" ]; then export EXACT_ANDROID_ICON="$icon_res"; fi
-fi
+. "$root/android/hybrid/icons.sh"
+. "$root/android/hybrid/widgets.sh"
 set -- "$stage/assets/app.plan" "$app_dir" "$nv_stage/src"
 # With all plain HTTP permitted, the bytecode has nothing to add.
 if [ "$allow_cleartext" = 0 ] && [ -s "$stage/assets/app.ibc" ]; then set -- "$@" "$stage/assets/app.ibc"; fi
+if [ "$offline" = 1 ]; then set -- "$@" --offline; fi
 EXACT_AAPT2="$build_tools/aapt2" EXACT_ANDROID_JAR="$android_jar" EXACT_ANDROID_PACKAGE="$pkg" \
     R8_JAR="$r8_jar" KOTLIN_STDLIB="$kotlin_stdlib" host_tool exact-android-tool \
     stage-native-views "$@" > "$stage/providers.meta"
-provider_flag() {
-    value=$(sed -n "s/^$1=//p" "$stage/providers.meta")
-    case "$value" in
-        0|1) echo "$value" ;;
-        *) echo "Update exact-android-tool to report $1 as 0 or 1." >&2; exit 1 ;;
-    esac
-}
-has_inputs=$(provider_flag single_line_inputs)
-has_keyboard=$(provider_flag keyboard)
-has_image_data=$(provider_flag image_data)
-for name in child_order material_backdrop text_root tap_positions gestures bound_shapes \
-    bound_dashes bound_outlines vector_loops field_length viewport_scheme shared_streams
-do
-    eval "$name=\$(provider_flag $name)"
-done
-api_level=$(sed -n 's/^min_sdk=//p' "$stage/providers.meta")
-: "${api_level:?Update exact-android-tool to report the app minimum API}"
-clang="$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android${api_level}-clang"
-[ "$installed" = 1 ] || require_ndk
+. "$root/android/hybrid/provider-flags.sh"
+check_compilers
+
 for name in ExactModules.json ExactResources.json ExactNotices.txt ExactKeep.json; do
     if [ -f "$nv_stage/src/$name" ]; then
         cp "$nv_stage/src/$name" "$stage/assets/"
@@ -368,19 +337,23 @@ done
 # The file of each row is there when the modules of the app have that part.
 for row in \
     has_open_url:url/OpenUrlGrants.kt \
+    has_quiet_push:quiet-push \
+    has_share_pictures:SharedPngs.kt \
+    has_show_file:ShownFiles.kt \
     has_canvas_capture:capture/CaptureGrants.kt \
     has_local_calls:calls.kt \
     has_launch:launch.kt \
     has_clipboard_html:WriteHtml.kt \
     has_clipboard_png:WritePng.kt \
+    has_live_updates:activities/Declared.kt \
     has_audio_level:PlaybackLevel.kt \
     has_native_views:nv_entry.kt
 do
     if [ -f "$nv_stage/src/${row#*:}" ]; then eval "${row%%:*}=1"; else eval "${row%%:*}=0"; fi
 done
 
-echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..." >&3
 . "$root/android/hybrid/plan-features.sh"
+. "$root/android/hybrid/rust-queries.sh"
 app_ibc=$has_ibc app_vectors=$has_vectors
 dev_host=0
 # An edit of a development build compiles no host for a feature that the last build lacked
@@ -444,23 +417,23 @@ has_scene_admission=0
 if [ "$has_color_scheme" = "1" ] || [ "$has_accent_color" = "1" ] || [ "$has_caret_color" = "1" ] || [ "$has_head" = "1" ]; then
     has_scene_admission=1
 fi
-if [ "$has_fonts" != "1" ] && [ -d "$app_dir/assets/fonts" ] && [ ! -L "$app_dir/assets/fonts" ]; then
-    if find "$app_dir/assets/fonts" -maxdepth 4 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -print -quit 2>/dev/null | grep -q .; then
-        has_fonts="1"
-    fi
-fi
 if [ "$has_fonts" = "1" ]; then
     host_tool exact-core-link \
         --font-stacks "$stage/assets/app.plan" "$stage/assets/font-stacks.json" >/dev/null
 fi
-if [ "$force_tier2" = "1" ]; then
+if [ "$force_tier2" = 1 ] || [ "$has_uniform" = 1 ]; then
     has_tier2="1"
 fi
 delivery_assets
 exclude_libs=" -C link-arg=-Wl,--exclude-libs,ALL"
 # That option would hide the sanitizer's entry points, which a dependency defines.
 [ "$has_clipboard_html$has_clipboard_png" = 00 ] || exclude_libs=""
-rustflags="--cfg exact_android_canvas --cfg exact_native -C force-unwind-tables=no -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,--no-eh-frame-hdr -C link-arg=-Wl,--pack-dyn-relocs=android+relr -C link-arg=-Wl,--use-android-relr-tags$exclude_libs -C link-arg=-Wl,-z,max-page-size=16384"
+rustflags="--cfg exact_android_canvas --cfg exact_native"
+if [ "$has_quiet_push" = 1 ]; then
+    rustflags="--cfg exact_quiet_push $rustflags"
+fi
+query_flags
+rustflags="$rustflags -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all$frame_flags -C link-arg=-Wl,--pack-dyn-relocs=android+relr -C link-arg=-Wl,--use-android-relr-tags$exclude_libs -C link-arg=-Wl,-z,max-page-size=16384"
 if [ "$material_backdrop" = 1 ]; then
     rustflags="--cfg exact_material_backdrop $rustflags"
 fi
@@ -494,6 +467,7 @@ if [ "$has_text_language" = 1 ]; then
     scene_cfg="$scene_cfg --cfg exact_text_language"
 fi
 if [ "$has_scroll_clip" = 1 ]; then scene_cfg="$scene_cfg --cfg exact_scroll_clip"; fi
+if [ "$has_text_line_ink" = 1 ]; then scene_cfg="$scene_cfg --cfg exact_text_line_ink"; fi
 rustflags="$rustflags$scene_cfg"
 # A pill stands among styled runs, and its icon can be a picture that only the running app names.
 if [ "$has_atoms" = 1 ]; then
@@ -544,8 +518,14 @@ for option in \
     "$has_event_streams:--cfg exact_event_streams --cfg exact_packaged_streams" \
     "$has_socket_streams:--cfg exact_socket_streams" \
     "$has_page:--cfg exact_page" \
+    "$has_live_updates:--cfg exact_activities" \
+    "$has_delivery_refusals:--cfg exact_update_refusals" \
+    "$has_collection:--cfg exact_collection" \
+    "$has_frame_counts:--cfg exact_frame_counts" \
     "$has_reduced_motion:--cfg exact_reduced_motion" \
     "$has_display_corner:--cfg exact_display_corner" \
+    "$has_screen_turn:--cfg exact_screen_turn" \
+    "$has_pointers:--cfg exact_pointers" \
     "$has_resize:--cfg exact_geometry_observers" \
     "$has_video_policy:--cfg exact_video_policy" \
     "$has_video_alpha:--cfg exact_video_alpha" \
@@ -558,13 +538,20 @@ for option in \
     "$has_media_seek:--cfg exact_media_seek" \
     "$has_video_picture:--cfg exact_video_picture" \
     "$has_canvas_capture:--cfg exact_canvas_capture" \
+    "$has_show_file:--cfg exact_show_file" \
+    "$has_file_input:--cfg exact_file_input --cfg exact_file_cancel --cfg exact_file_error" \
+    "$has_show_picker:--cfg exact_show_picker" \
     "$has_motion_transaction:--cfg exact_motion_transaction" \
     "$has_audio_level:--cfg exact_audio_level" \
     "$has_field_commands:--cfg exact_field_commands" \
+    "$has_markdown_field:--cfg exact_markdown_field" \
     "$has_event_facts:--cfg exact_event_facts" \
     "$has_focus_pairs:--cfg exact_focus_pairs" \
     "$has_list_reveals:--cfg exact_list_reveals" \
     "$has_reveal_results:--cfg exact_reveal_results" \
+    "$has_scroll_metrics:--cfg exact_scroll_metrics" \
+    "$has_point_reads:--cfg exact_point_reads" \
+    "$has_page_scroll:--cfg exact_page_scroll" \
     "$has_interest:--cfg exact_interest" \
     "$has_invokers:--cfg exact_invokers" \
     "$has_key_routes:--cfg exact_key_routes" \
@@ -578,9 +565,11 @@ for option in \
     "$has_tile_reorder:--cfg exact_tile_reorder" \
     "$has_snap_changes:--cfg exact_snap_changes" \
     "$has_pinch:--cfg exact_pinch" \
+    "$has_load_sizes:--cfg exact_load_sizes" \
     "$has_pointer_events:--cfg exact_pointer_events" \
     "$has_pull_refresh:--cfg exact_pull_refresh" \
     "$has_scroll_zoom:--cfg exact_scroll_zoom" \
+    "$has_image_fade:--cfg exact_image_fade" \
     "$has_select:--cfg exact_select_control" \
     "$has_live_options:--cfg exact_live_options" \
     "$has_option_groups:--cfg exact_option_groups" \
@@ -594,6 +583,8 @@ for option in \
     "$has_sizing_titles:--cfg exact_sizing_titles" \
     "$has_popover_anchor:--cfg exact_popover_anchor" \
     "$has_dialog_backdrop:--cfg exact_dialog_backdrop" \
+    "$has_full_size_sheets:--cfg exact_full_size_sheets" \
+    "$has_page_keyframes:--cfg exact_page_keyframes" \
     "$has_context:--cfg exact_context_events"
 do
     if [ "${option%:*}" = 1 ]; then
@@ -644,13 +635,17 @@ for option in \
     "$has_delivery:android_delivery" \
     "$has_orientationlock:orientationlock" \
     "$has_share:android_share" \
+    "$has_share_pictures:android_share_pictures" \
     "$has_shared_elements:shared_elements" \
     "$has_sounds:sounds" \
+    "$has_restoration_state:restoration_state" \
     "$has_root_settings:root_settings" \
     "$has_shared_settings:shared_settings" \
     "$has_swipe_rows:swipe_rows" \
     "$has_swipe_toggles:swipe_toggles" \
     "$has_wakelock:wakelock" \
+    "$has_window_requests:window_requests" \
+    "$has_widgets:widget_values" \
     "$has_transforms:transforms" \
     "$has_gradients:gradients" \
     "$has_background_layers:background_layers" \
@@ -700,6 +695,9 @@ if [ "$back_to_first_tab" = "1" ]; then
 fi
 if [ "$has_native_views$has_local_calls$has_event_streams" != 000 ]; then
     cargo_feature_flags="$cargo_feature_flags --features app-modules"
+    if [ "$profile" != host-dev ] && [ "$lossless_changes" = 0 ]; then
+        rustflags="--cfg exact_no_lossless_changes $rustflags"
+    fi
     if [ "$profile" != host-dev ] && [ "$shared_streams" = 0 ]; then
         rustflags="--cfg exact_no_shared_streams $rustflags"
     fi
@@ -720,6 +718,7 @@ for option in \
     "$has_hit_slop:hit-slop" \
     "$has_image_blur:image-blur" \
     "$has_press:press" \
+    "$has_uniform:uniform" \
     "$has_select:select" \
     "$has_toggles:toggles"; do
     if [ "${option%:*}" = 1 ]; then
@@ -735,6 +734,9 @@ if [ "$has_haptics" = 1 ]; then
 fi
 if [ "$has_surfaces" = 1 ]; then
     rustflags="--cfg exact_android_surfaces $rustflags"
+    if [ -n "$surface_features" ]; then
+        rustflags="--cfg exact_android_surface_ime $rustflags"
+    fi
 fi
 if [ "$has_set_scheme" = 1 ]; then
     rustflags="--cfg exact_app_scheme $rustflags"
@@ -743,10 +745,13 @@ fi
 jni_exports="Java_exact_android_Native_*; Java_exact_android_WindowScheme_*;"
 for option in \
     "$has_dialogs:dialogs:Java_exact_android_DialogNative_*;" \
+    "$has_quiet_push:quiet-push:Java_exact_android_QuietPush_matches;" \
     "$has_popovers:popovers:Java_exact_android_PopoverNative_dismissPopover;" \
     "$has_keyframes:keyframes:Java_exact_android_KeyframesNative_*;" \
     "$has_layout_motion:layout:Java_exact_android_LayoutNative_*;" \
     "$has_exit_motion:exit:Java_exact_android_ExitNative_*;" \
+    "$has_page_keyframes:page-keyframes:Java_exact_android_PageKeyframesNative_sample;" \
+    "$rust_queries:queries:Java_exact_android_RustSources_*;" \
     "$has_ibc:ibc:Java_exact_android_IbexNative_*;" \
     "$has_colour_roles:colours:Java_exact_android_DynamicPaletteNative_*;" \
     "$has_hrefs:hrefs:Java_exact_android_HrefNative_*;" \
@@ -759,25 +764,35 @@ for option in \
     "$has_clipboard_png:png:Java_exact_modules_exact_1clipboard_ExactClipboardSanitizer_sanitizePng;" \
     "$has_root_settings:settings:Java_exact_android_SettingsNative_createApp;" \
     "$has_delivery:delivery:Java_exact_android_ExactDelivery_bindRelease;" \
+    "$((has_delivery * has_delivery_refusals)):refusals:Java_exact_android_RefusalNative_*;" \
     "$has_orientationlock:orientation:Java_exact_android_orientation_OrientationNative_observe;" \
     "$has_wakelock:wake:Java_exact_android_power_WakeNative_takeDelta;" \
+    "$has_window_requests:window:Java_exact_android_power_WindowNative_*;" \
     "$has_event_streams:streams:Java_exact_android_StreamNative_*;" \
     "$has_wall_clock:wall-clock:Java_exact_android_WallClockNative_*;" \
     "$has_page:page:Java_exact_android_PageNative_set;" \
+    "$has_live_updates:activities:Java_exact_android_LiveUpdateNative_*;" \
+    "$has_uniform:uniform:Java_exact_android_UniformScenes_join;" \
+    "$has_collection:collection:Java_exact_android_CollectionNative_bind;" \
+    "$has_frame_counts:frame-counts:Java_exact_android_FrameCountNative_*;" \
     "$has_player_events:player:Java_exact_android_PlayerNative_report;" \
     "$has_video_picture:picture:Java_exact_android_PictureNative_unavailable;" \
     "$has_reduced_motion:motion:Java_exact_android_MotionNative_set;" \
     "$has_display_corner:corner:Java_exact_android_CornerNative_set;" \
+    "$has_screen_turn:turn:Java_exact_android_ScreenTurnNative_set;" \
+    "$has_pointers:pointers:Java_exact_android_PointersNative_set;" \
     "$has_set_scheme:scheme:Java_exact_android_SchemeNative_take;" \
     "$has_composition:composition:Java_exact_android_CompositionNative_report;" \
     "$has_atoms:atoms:Java_exact_android_AtomNative_tokens;" \
+    "$has_markdown_field:markdown:Java_exact_android_MarkdownNative_*;" \
     "$has_key_routes:keys:Java_exact_android_KeyNative_send;" \
     "$has_image_sizes:images:Java_exact_android_images_ImageNative_report;" \
     "$has_placement:placement:Java_exact_android_PlacementNative_*;" \
     "$has_open_url:url:Java_exact_android_OpenUrlNative_take;" \
     "$has_surfaces:surfaces:Java_exact_android_SurfaceNative_*;" \
     "$has_haptics:haptics:Java_exact_android_HapticNative_take;" \
-    "$has_sounds:sounds:Java_exact_android_SoundNative_*;"
+    "$has_sounds:sounds:Java_exact_android_SoundNative_*;" \
+    "$has_widgets:widgets:Java_exact_android_WidgetValuesNative_*;"
 do
     if [ "${option%%:*}" = 1 ]; then
         option=${option#*:}
@@ -825,7 +840,7 @@ if [ "$has_colour_roles" != "1" ]; then
     link_cfg="$link_cfg --cfg exact_no_scene_colours"
 fi
 link_cfg="$link_cfg$scene_cfg"
-selection="${has_images}-${has_vectors}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}-${has_text_language}-${has_scroll_clip}-${has_hover_look}-${has_placement}"
+selection="${has_images}-${has_vectors}-${has_tier2}-${has_fonts}-${has_font_typography}-${has_scene_admission}-${has_colour_roles}-${has_text_language}-${has_scroll_clip}-${has_text_line_ink}-${has_hover_look}-${has_placement}"
 if [ "$has_open_url" = 1 ]; then
     link_cfg="$link_cfg --cfg exact_android_open_url"
     selection="$selection-url"
@@ -851,11 +866,11 @@ else
         host_tool exact-core-link "$stage/assets/app.plan" "$stage/core-links.rs" $link_extra_flags
     )
 fi
-# Published module previews read layout through the dynamic engine. So does an app with
-# signed updates, because an update brings another plan.
+# Published module previews read layout through the dynamic engine. So does an app with signed
+# updates, which bring another plan, or with a collection, whose engine adds records to the plan.
 links=""
 stub_gestures=0
-if [ "$use_core" = 1 ] && [ "$dev_host$has_delivery" = 00 ] && {
+if [ "$use_core" = 1 ] && [ "$dev_host$has_delivery$has_collection" = 000 ] && {
     [ "$profile" != host-dev ] || [ "$has_native_views$has_local_calls" = "00" ] ||
         { [ -z "$export_kit" ] && [ "$installed" = 0 ]; }
 }; then
@@ -872,9 +887,10 @@ if [ "$use_core" = 1 ] && [ "$dev_host$has_delivery" = 00 ] && {
     fi
 else
     # The general engine sends the root field in every dialog row, even without routed sheets.
-    # It also retains layout pans and viewport readers for a later plan.
-    has_pan=1
+    # It also retains layout pans, viewport readers and the keyboard's focus for a later plan.
+    has_pan=1 has_focus_stops=1
     has_route_sheets=1
+    has_full_size_sheets=1
     viewport_scheme=1
 fi
 # A development host can receive another plan. Typography publishes TextStyle
@@ -921,321 +937,103 @@ if [ "$installed" = 0 ] && [ ! -e "$compiled" ]; then
 elif [ "$installed" = 0 ] && [ -n "$links" ] && ! cmp -s "$links" "$storage/core-links.rs"; then
     echo "Compiling part of the Android host again, because the edit changed the code that this app links." >&3
 fi
-if [ "$installed" = 1 ]; then
-    if ! select_android_library "$root/android/hosts/$key" "$stage/unstripped/libexact_android.so"; then
-        echo "No verified Android library for selection $selection ($profile, minimum API $api_level) and these native links. Select a toolchain release with this host." >&2
-        exit 1
-    fi
-elif [ "$profile" = "web" ] && [ -n "$sysroot" ] && [ -d "$sysroot/lib/rustlib/src/rust/library/std" ]; then
-    # Subshell prevents POSIX sh function-prefix assignments from leaking RUSTFLAGS into later cargo steps.
-    (
-        # shellcheck disable=SC2086
-        export RUSTC_BOOTSTRAP=1 \
-            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang" \
-            CC_aarch64_linux_android="$clang" \
-            AR_aarch64_linux_android="$ar_bin" \
-            RUSTFLAGS="$rustflags -Zunstable-options -C panic=immediate-abort"
-        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
-            cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
-            --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
-            --target aarch64-linux-android --message-format=json-render-diagnostics \
-            -Z build-std=std,panic_abort
-    )
-else
-    (
-        # shellcheck disable=SC2086
-        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang" \
-            CC_aarch64_linux_android="$clang" \
-            AR_aarch64_linux_android="$ar_bin" \
-            RUSTFLAGS="$rustflags"
-        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
-            cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
-            --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
-            --target aarch64-linux-android --message-format=json-render-diagnostics
-    )
-fi
-[ "$installed" = 1 ] || { : > "$compiled" && cp "$stage/features" "$storage/features"; }
-strip_library android
-
-delivery_library
-sound_library
-if [ -f "$nv_stage/src/RustModule.kt" ]; then
-    . "$root/android/hybrid/rust-modules.sh"
+if [ "$abis" != arm64-v8a ] && { [ -f "$nv_stage/src/RustModule.kt" ] || [ -d "$nv_stage/src/jni" ]; }; then
+    echo "Native modules with arm64-v8a libraries require host.android.abis set to [\"arm64-v8a\"] or --abis arm64-v8a." >&2
+    exit 2
 fi
 if [ -n "$drawn" ]; then
-    echo "[2b/6] Baking Vulkan shaders and building per-app libexact_surface.so for $drawn..." >&3
-    require_ndk
-    if [ -z "${EXACT_SPIRV_VAL:-}" ] && command -v bun >/dev/null 2>&1; then
+    if [ "$(uname -s)" = Linux ] && [ -z "${EXACT_SPIRV_VAL:-}" ] && command -v bun >/dev/null 2>&1; then
         eval "$(bun "$root/gpu/scripts/vulkan-environment.mjs")"
     fi
     if [ "$has_surfaces" = 1 ]; then
-        echo "On Android, a surface follows its canvas. It gets no touches or keys yet." >&3
         EXACT_VULKAN_MANIFEST_SHA256=$(host_tool exact-android-tool bake-surfaces "$app_dir" \
             "$stage/assets/app.plan" "$stage/world-table" "$root/target/android/world-target-$pkg")
         export EXACT_VULKAN_MANIFEST_SHA256
     else
         . "$root/android/hybrid/bake-world.sh"
     fi
-    world_lock="$root/target/android/world-target-$pkg.lock"
-    (
-        export CARGO_TARGET_DIR="$root/target/android/world-target-$pkg"
-        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
-        export CC_aarch64_linux_android="$clang"
-        # `-z defs` refuses a direct call to a platform function newer than the app's minimum API.
-        export RUSTFLAGS="--cfg exact_baked_shaders$world_cfgs -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,defs"
-        run_locked_cdylib_build "$world_lock" "$stage/unstripped/libexact_surface.so" "" "" \
-            cargo build --offline --manifest-path "$stage/world-table/Cargo.toml" \
-            --release --target aarch64-linux-android \
-            --message-format=json-render-diagnostics \
-            --config "$root/toolchain/device/release.toml" \
-            --config 'profile.release.overflow-checks=true' \
-            --config 'profile.release.panic="unwind"'
-    )
-    if [ -x "$strip_bin" ]; then
-        "$strip_bin" --strip-all -o "$stage/lib/arm64-v8a/libexact_surface.so" "$stage/unstripped/libexact_surface.so"
-    else
-        cp "$stage/unstripped/libexact_surface.so" "$stage/lib/arm64-v8a/libexact_surface.so"
-    fi
 fi
+common_flags=$rustflags
+for abi in $(printf '%s' "$abis" | tr ',' ' '); do
+    mkdir -p "$stage/lib/$abi"
+    select_target
+    echo "[2/6] Building libexact_android.so ($rust_target, profile=$profile)..." >&3
+    if [ "$installed" = 1 ]; then
+        if ! select_android_library "$root/android/hosts/$key" "$stage/unstripped/libexact_android.so"; then
+            echo "No verified Android library for selection $selection ($profile, minimum API $api_level) and these native links. Select a toolchain release with this host." >&2
+            exit 1
+        fi
+    elif [ "$rust_queries" = 1 ]; then
+        query_library
+    elif [ "$profile" = "web" ] && [ -n "$sysroot" ] && [ -d "$sysroot/lib/rustlib/src/rust/library/std" ]; then
+        # Subshell prevents POSIX sh function-prefix assignments from leaking RUSTFLAGS into later cargo steps.
+        (
+            # shellcheck disable=SC2086
+            export RUSTC_BOOTSTRAP=1 \
+                RUSTFLAGS="$rustflags -Zunstable-options -C panic=immediate-abort"
+            run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
+                cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
+                --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
+                --target "$rust_target" --message-format=json-render-diagnostics \
+                -Z build-std=std,panic_abort
+        )
+    else
+        (
+            # shellcheck disable=SC2086
+            export RUSTFLAGS="$rustflags"
+            run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
+                cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
+                --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
+                --target "$rust_target" --message-format=json-render-diagnostics
+        )
+    fi
+    [ "$installed" = 1 ] || { : > "$compiled" && cp "$stage/features" "$storage/features"; }
+    strip_library android
+
+    delivery_library
+    sound_library
+    widget_library
+    if [ -f "$nv_stage/src/RustModule.kt" ]; then
+        . "$root/android/hybrid/rust-modules.sh"
+    fi
+    if [ "$has_uniform" = 1 ]; then
+        . "$root/android/hybrid/uniform.sh"
+    fi
+    if [ -n "$drawn" ]; then
+        echo "[2b/6] Building per-app libexact_surface.so for $drawn..." >&3
+        require_ndk
+        world_lock="$root/target/android/world-target-$pkg.lock"
+        (
+            export CARGO_TARGET_DIR="$root/target/android/world-target-$pkg"
+            # `-z defs` refuses a direct call to a platform function newer than the app's minimum API.
+            export RUSTFLAGS="--cfg exact_baked_shaders$world_cfgs -C link-arg=-Wl,-z,max-page-size=${page_size:-16384} -C link-arg=-Wl,-z,defs"
+            run_locked_cdylib_build "$world_lock" "$stage/unstripped/libexact_surface.so" "" "" \
+                cargo build --offline --manifest-path "$stage/world-table/Cargo.toml" ${surface_features:-} \
+                --release --target "$rust_target" \
+                --message-format=json-render-diagnostics \
+                --config "$root/toolchain/device/release.toml" \
+                --config 'profile.release.overflow-checks=true' \
+                --config 'profile.release.panic="unwind"'
+        )
+        if [ -x "$strip_bin" ]; then
+            "$strip_bin" --strip-all -o "$stage/lib/$abi/libexact_surface.so" "$stage/unstripped/libexact_surface.so"
+        else
+            cp "$stage/unstripped/libexact_surface.so" "$stage/lib/$abi/libexact_surface.so"
+        fi
+    fi
+
+    if [ "$abis" != "$abi" ]; then
+        mkdir "$stage/unstripped/$abi"
+        mv "$stage/unstripped/"*.so "$stage/unstripped/$abi/"
+    fi
+done
 
 echo "[3/6] Compiling Kotlin/Java sources..." >&3
+widget_painters
 has_ibc=$app_ibc has_app_http=$app_http has_app_upload=$app_upload has_app_download=$app_download
 set --
 host_dir="$root/android/hybrid/app/src/main/java/exact/android"
-for f in "$host_dir"/*.kt; do
-    base=$(basename "$f")
-    if [ "$base" = HapticsStub.kt ] && [ "$has_haptics" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/haptics/Haptics.kt"
-    fi
-    if [ "$base" = ShareStub.kt ] && [ "$has_share" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/url/Share.kt"
-    fi
-    if [ "$base" = OpenUrlStub.kt ] && [ "$has_open_url" = 1 ]; then
-        set -- "$@" "$nv_stage/src/url/OpenUrlGrants.kt"
-        f="$root/android/hybrid/app/src/main/java/exact/android/url/OpenUrl.kt"
-    fi
-    if [ "$base" = CanvasCaptureStub.kt ] && [ "$has_canvas_capture" = 1 ]; then
-        set -- "$@" "$nv_stage/src/capture/CaptureGrants.kt"
-        [ "$has_images$has_video$has_audio$has_app_upload" != 0000 ] || set -- "$@" "$host_dir/images/AppFiles.kt"
-        f="$host_dir/capture/CanvasCapture.kt"
-    fi
-    case "$base" in
-        FieldCommandsStub.kt) [ "$has_field_commands" = 0 ] || f="$host_dir/fields/FieldCommands.kt" ;;
-        DisclosureStub.kt) [ "$has_disclosures" = 0 ] || f="$host_dir/fields/Disclosure.kt" ;;
-        FocusPairsStub.kt) [ "$has_focus_pairs" = 0 ] || f="$host_dir/fields/FocusPairs.kt" ;;
-        CompositionStub.kt) [ "$has_composition" = 0 ] || f="$host_dir/fields/Composition.kt" ;;
-        CaretStub.kt) [ "$has_caret_color" = 0 ] || f="$host_dir/fields/Caret.kt" ;;
-        WindowSchemeStub.kt) [ "$viewport_scheme" = 0 ] || f="$host_dir/scheme/WindowScheme.kt" ;;
-        ExactDocumentActivityStub.kt) [ ! -f "$nv_stage/src/document-activity" ] || f="$host_dir/window/ExactDocumentActivity.kt" ;;
-        GestureController.kt) [ "$stub_gestures" = 0 ] || f="$host_dir/gestures/GestureControllerStub.kt" ;;
-        TapPositionsStub.kt) [ "$tap_positions" = 0 ] || f="$host_dir/gestures/TapPositions.kt" ;;
-        KeySurfaceStub.kt) [ "$has_key_routes" = 0 ] || f="$host_dir/keyboard/KeySurface.kt" ;;
-        FocusStopsStub.kt) [ "$has_key_routes$has_slider" = 00 ] || f="$host_dir/keyboard/FocusStops.kt" ;;
-        ShortcutsStub.kt) [ "$has_key_shortcuts" = 0 ] || f="$host_dir/keyboard/Shortcuts.kt" ;;
-        KeyboardDismissalStub.kt) [ "$has_keyboard_dismissal" = 0 ] || f="$host_dir/keyboard/KeyboardDismissal.kt" ;;
-        KeyboardMotionStub.kt) [ "$has_keyboard" = 0 ] || f="$host_dir/keyboard/KeyboardMotion.kt" ;;
-        DisplayCornerStub.kt) [ "$has_display_corner" = 0 ] || f="$host_dir/window/DisplayCorner.kt" ;;
-        StatusBarStub.kt) [ "$has_status_bar" = 0 ] || f="$host_dir/window/StatusBar.kt" ;;
-        BorderPatternStub.kt) [ "$has_border_patterns" = 0 ] || f="$host_dir/paint/BorderPattern.kt" ;;
-        ImageBlurStub.kt) [ "$has_image_blur" = 0 ] || f="$host_dir/paint/ImageBlur.kt" ;;
-        BoxShadowStub.kt) [ "$has_shadows" = 0 ] || f="$host_dir/paint/BoxShadow.kt" ;;
-        ContextPressStub.kt) [ "$has_context" = 0 ] || f="$host_dir/press/ContextPress.kt" ;;
-        EventFactsStub.kt) [ "$has_event_facts" = 0 ] || f="$host_dir/press/EventFacts.kt" ;;
-        PressDetailStub.kt) [ "$has_press_detail" = 0 ] || f="$host_dir/press/PressDetail.kt" ;;
-        HoverLookStub.kt) [ "$has_hover_look" = 0 ] || f="$host_dir/hover/HoverLook.kt" ;;
-        PressFeedbackStub.kt) [ "$has_press" = 0 ] || f="$host_dir/press/PressFeedback.kt" ;;
-        LineRoomStub.kt) [ "$has_line_room" = 0 ] || f="$host_dir/text/LineRoom.kt" ;;
-        TextBoxStub.kt) [ "$has_text_box" = 0 ] || f="$host_dir/text/TextBox.kt" ;;
-        DialPaintsStub.kt) [ "$has_dials" = 0 ] || f="$host_dir/text/DialPaints.kt" ;;
-        AtomsStub.kt) [ "$has_atoms$has_markdown" != 01 ] || f="$host_dir/atoms/MarkdownLabels.kt" ;;
-        TextDecorationStub.kt) [ "$has_text_decoration" = 0 ] || f="$host_dir/text/TextDecoration.kt" ;;
-        ScrollClipStub.kt) [ "$has_scroll_clip" = 0 ] || f="$host_dir/scroll/ScrollClip.kt" ;;
-        TextLanguageStub.kt) [ "$has_text_language" = 0 ] || f="$host_dir/text/TextLanguage.kt" ;;
-        TextGroupsStub.kt) [ "$has_text_groups" = 0 ] || f="$host_dir/text/TextGroups.kt" ;;
-        TextSelectionStub.kt) [ "$has_text_selection" = 0 ] || f="$host_dir/text/TextSelection.kt" ;;
-        SelectionEventsStub.kt) [ "$has_selection_events" = 0 ] || f="$host_dir/text/SelectionEvents.kt" ;;
-        ShapedSelectionStub.kt) [ "$has_text_selection$has_tier2" != 11 ] || f="$host_dir/text/ShapedSelection.kt" ;;
-        WheelScrollStub.kt)
-            [ "$profile" != host-dev ] && [ "$has_scene_overflow" = 0 ] || f="$host_dir/scroll/WheelScroll.kt"
-            ;;
-        ScrollDragsStub.kt) [ "$has_scroll_drags" = 0 ] || f="$host_dir/scroll/ScrollDrags.kt" ;;
-        SwipeRowsStub.kt) [ "$has_swipe_rows" = 0 ] || f="$host_dir/scroll/SwipeRows.kt" ;;
-        TileReorderStub.kt) [ "$has_tile_reorder" = 0 ] || f="$host_dir/gestures/TileReorder.kt" ;;
-        PullRefreshStub.kt) [ "$has_pull_refresh" = 0 ] || f="$host_dir/scroll/PullRefresh.kt" ;;
-        PointerInputStub.kt) [ "$has_pointer_events" = 0 ] || f="$host_dir/press/PointerInput.kt" ;;
-        SnapChangesStub.kt) [ "$has_snap_changes" = 0 ] || f="$host_dir/scroll/SnapChanges.kt" ;;
-        PinchesStub.kt) [ "$has_pinch" = 0 ] || f="$host_dir/gestures/Pinches.kt" ;;
-        ScrollZoomStub.kt) [ "$has_scroll_zoom" = 0 ] || f="$host_dir/scroll/ScrollZoom.kt" ;;
-        RevealResultsStub.kt) [ "$has_reveal_results" = 0 ] || f="$host_dir/lists/RevealResults.kt" ;;
-        ScrollSnapStub.kt) [ "$has_scroll_snap" = 0 ] || f="$host_dir/scroll/ScrollSnap.kt" ;;
-        PopoverAnchorStub.kt) [ "$has_popover_anchor" = 0 ] || f="$host_dir/dialogs/PopoverAnchor.kt" ;;
-        DialogBackdropStub.kt) [ "$has_dialog_backdrop" = 0 ] || f="$host_dir/dialogs/DialogBackdrop.kt" ;;
-        PopoverStub.kt) [ "$has_popovers" = 0 ] || f="$host_dir/dialogs/Popover.kt" ;;
-        RouteSheetsStub.kt) [ "$has_route_sheets" = 0 ] || f="$host_dir/dialogs/RouteSheets.kt" ;;
-        SharedElementsStub.kt) [ "$has_shared_elements" = 0 ] || f="$host_dir/motion/SharedElements.kt" ;;
-        ExitMotionStub.kt)
-            [ "$has_exit_motion" = 0 ] || f="$host_dir/motion/ExitMotion.kt"
-            [ "$has_exit_motion$has_shared_elements" = 00 ] || set -- "$@" "$host_dir/motion/InView.kt"
-            ;;
-        RouteZoomStub.kt) [ "$has_route_zoom" = 0 ] || f="$host_dir/motion/RouteZoom.kt" ;;
-        SoundsStub.kt) [ "$has_sounds" = 0 ] || { set -- "$@" "$stage/SoundSession.kt" "$host_dir/sounds/SoundOutput.kt"; f="$host_dir/sounds/Sounds.kt"; } ;;
-        AccessSetsStub.kt) [ "$has_access_sets" = 0 ] || f="$host_dir/controls/AccessSets.kt" ;;
-        ButtonValueStub.kt) [ "$has_button_value" = 0 ] || f="$host_dir/controls/ButtonValue.kt" ;;
-        InterestStub.kt) [ "$has_interest" = 0 ] || f="$host_dir/controls/Interest.kt" ;;
-        DescriptionStub.kt) [ "$has_descriptions" = 0 ] || f="$host_dir/controls/Description.kt" ;;
-        ElementActionsStub.kt) [ "$has_access_actions" = 0 ] || f="$host_dir/press/ElementActions.kt" ;;
-        NodeViewsStub.kt) [ "$has_keyboard$has_frames" = 00 ] || f="$host_dir/order/NodeViews.kt" ;;
-        LinkRoleStub.kt) [ "$has_link_role" = 0 ] || f="$host_dir/links/LinkRole.kt" ;;
-        GestureController.kt) [ "$stub_gestures" = 0 ] || f="$host_dir/gestures/GestureControllerStub.kt" ;;
-        ProgressStub.kt) [ "$has_progress" = 0 ] || f="$host_dir/controls/Progress.kt" ;;
-        StateWordsStub.kt) [ "$has_two_states" = 0 ] || f="$host_dir/controls/StateWords.kt" ;;
-        TogglesStub.kt) [ "$has_toggles" = 0 ] || f="$host_dir/controls/Toggles.kt" ;;
-        SliderStub.kt) [ "$has_slider" = 0 ] || f="$host_dir/controls/Slider.kt" ;;
-        SpinbuttonStub.kt) [ "$has_own_spinbutton" = 0 ] || f="$host_dir/controls/Spinbutton.kt" ;;
-        MaterialBackdropStub.kt) [ "$material_backdrop" = 0 ] || f="$host_dir/glass/MaterialBackdrop.kt" ;;
-        BoundShapesStub.kt) [ "$bound_shapes" = 0 ] || f="$host_dir/vectors/BoundShapes.kt" ;;
-        BoundDashesStub.kt) [ "$bound_dashes" = 0 ] || f="$host_dir/vectors/BoundDashes.kt" ;;
-        VectorLoopsStub.kt) [ "$vector_loops" = 0 ] || f="$host_dir/vectors/VectorLoops.kt" ;;
-        ExactPickerHostStub.kt) [ "$has_date_picker" != 1 ] || f="$host_dir/pickers/ExactPickerHost.kt" ;;
-        TimePickerStub.kt) [ "$has_time_picker" != 1 ] || f="$host_dir/pickers/TimePicker.kt" ;;
-        SelectMenuStub.kt)
-            if [ "$has_select" = 1 ]; then
-                groups=OptionGroupsStub lines=OptionLinesStub
-                [ "$has_option_groups" != 1 ] || groups=OptionGroups
-                [ "$has_option_lines" != 1 ] || lines=OptionLines
-                set -- "$@" "$host_dir/pickers/$groups.kt" "$host_dir/pickers/$lines.kt"
-                f="$host_dir/pickers/SelectMenu.kt"
-            fi
-            ;;
-        InputEditText.kt) [ "$has_inputs" != 0 ] || f="$host_dir/fields/InputEditTextStub.kt" ;;
-    esac
-    if [ "$base" = ChildOrderStub.kt ] && [ "$child_order" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/order/ChildOrder.kt"
-    fi
-    if [ "$base" = SceneOverflowStub.kt ] && [ "$has_native_views$has_scene_overflow" != "00" ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/scroll/SceneOverflow.kt"
-    fi
-    if [ "$base" = ListRevealsStub.kt ] && [ "$has_list_reveals" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/lists/ListReveals.kt"
-    fi
-    if [ "$base" = PlacementStub.kt ] && [ "$has_placement" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/placement/ListPlacement.kt"
-    fi
-    if [ "$base" = MotionPreferenceStub.kt ] && [ "$has_reduced_motion" = 1 ]; then
-        f="$host_dir/motion/MotionPreference.kt"
-    fi
-    if [ "$base" = LayoutPanStub.kt ] && [ "$has_pan" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/pan/LayoutPan.kt"
-    fi
-    if [ "$base" = SettingsStub.kt ] && [ "$has_root_settings" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/settings/Settings.kt"
-    fi
-    if [ "$base" = WakeActivityStub.kt ] && [ "$has_wakelock" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/power/WakeActivity.kt"
-    fi
-    if [ "$base" = OrientationActivityStub.kt ] && [ "$has_orientationlock" = 1 ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/orientation/OrientationActivity.kt"
-    fi
-    if [ "$base" = ScreenActivityStub.kt ] && [ -f "$nv_stage/src/natural-orientation" ]; then
-        f="$root/android/hybrid/app/src/main/java/exact/android/orientation/ScreenActivity.kt"
-    fi
-    if [ -n "$drawn" ] && [ "$base" = "ExactWorldHostStub.kt" ]; then
-        continue
-    fi
-    # The host of an app's own surfaces has its own queue.
-    if [ "$has_surfaces" = 1 ] && [ "$base" = ExactWorldPostQueue.kt ]; then
-        continue
-    fi
-    if [ "$base" = "WindowFont.kt" ] && [ "$material_sp" != 0 ]; then
-        f="$stage/WindowFont.kt"
-    fi
-    if [ "$has_paragraphs" = 1 ] && [ "$base" = ParagraphStub.kt ]; then
-        f="$host_dir/paragraph/Paragraph.kt"
-    fi
-    if [ "$has_inline_controls" = 1 ] && [ "$base" = InlineControlsStub.kt ]; then
-        f="$host_dir/paragraph/InlineControls.kt"
-    fi
-    if [ "$has_rounded_clips" = 1 ] && [ "$base" = RoundedClipsStub.kt ]; then
-        f="$host_dir/scroll/RoundedClips.kt"
-    fi
-    if [ "$base" = VirtualHitTestStub.kt ] &&
-        [ "$has_inline_controls$has_native_views$has_rounded_clips$has_transforms:$stub_gestures" != 0000:1 ]; then
-        f="$host_dir/geometry/VirtualHitTest.kt"
-    fi
-    if [ "$has_tier2" = "1" ] && [ "$base" = "Tier2HostStub.kt" ]; then
-        continue
-    fi
-    if [ "$has_tier2" != "1" ] && [ "$base" = "Tier2Shaper.kt" ]; then
-        continue
-    fi
-    if [ "$has_clock" = "1" ] && [ "$base" = "DeadlineWakeStub.kt" ]; then
-        f="$host_dir/clock/DeadlineWake.kt"
-    fi
-    if [ "$has_page" = "1" ] && [ "$base" = "ExactPageStub.kt" ]; then
-        f="$host_dir/page/ExactPage.kt"
-    fi
-    if [ "$has_layout_motion" = "1" ] && [ "$base" = "LayoutMotionStub.kt" ]; then
-        f="$host_dir/layout/LayoutMotion.kt"
-    fi
-    if [ "$has_field_sizing" = "1" ] && [ "$base" = "GrowingFieldStub.kt" ]; then
-        f="$host_dir/fields/GrowingField.kt"
-    fi
-    if [ "$has_fonts" = "1" ] && [ "$base" = "ExactFontRegistryStub.kt" ]; then
-        f="$host_dir/fonts/ExactFontRegistry.kt"
-    fi
-    if [ -f "$nv_stage/src/ExactProtocol.kt" ] && [ "$base" = ExactProtocolStub.kt ]; then
-        continue
-    fi
-    # The sources added after this loop replace these stubs. An entry with a folder is the replacement.
-    for option in \
-        "$has_images:ExactSymbolStub.kt" \
-        "$has_images:ImageStoreStub.kt" \
-        "$has_image_events:ImageEventsStub.kt" \
-        "$has_image_sizes:ImageSizesStub.kt" \
-        "$has_wall_clock:ExactWallClockStub.kt" \
-        "$has_vectors:ExactVectorRendererStub.kt" \
-        "$has_colour_roles:ExactDynamicPaletteStub.kt" \
-        "$has_clipboard:ExactClipboardWriterStub.kt" \
-        "$has_hit_slop:geometry/HitSlop.kt" \
-        "$has_keyframes:keyframes/Keyframes.kt" \
-        "$has_transforms:transforms/ExactTransforms.kt" \
-        "$has_gradients:gradients/ExactGradients.kt" \
-        "$has_atoms:atoms/Atoms.kt" \
-        "$has_backdrop_blur:backdrop/ExactBackdropBlur.kt" \
-        "$field_scheme:fields/FieldScheme.kt" \
-        "$field_length:fields/FieldLength.kt" \
-        "$has_field_decorations:fields/FieldDecorations.kt" \
-        "$has_vertical_input:fields/VerticalInput.kt" \
-        "$has_set_scheme:scheme/AppScheme.kt" \
-        "$has_hrefs:ExactExternalLinkStub.kt" \
-        "$has_ibc:ExactIbexBootStub.kt" \
-        "$has_app_http:ibex/AppHttp.kt" \
-        "$has_event_streams:streams/EventStreams.kt" \
-        "$has_frames:ExactFrameHostStub.kt" \
-        "$has_video:ExactVideoHostStub.kt" \
-        "$has_audio:ExactAudioHostStub.kt" \
-        "$has_player_events:media/PlayerReports.kt" \
-        "$has_media_seek:media/MediaSeek.kt" \
-        "$has_motion_transaction:motion/MotionTransaction.kt" \
-        "$has_audio_level:audio/PlaybackLevel.kt" \
-        "$has_video_alpha:video/VideoAlpha.kt" \
-        "$has_video_part:video/VideoPart.kt" \
-        "$has_video_picture:video/VideoPicture.kt" \
-        "$has_video_poster:video/VideoPoster.kt" \
-        "$has_dialogs:ExactDialogHostStub.kt" \
-        "$has_routes:ExactPredictiveBackStub.kt" \
-        "$has_local_calls:ExactLocalCallsStub.kt" \
-        "$has_launch:launch/LaunchingApplication.kt" \
-        "$has_native_views:ExactNativeViewHostStub.kt" \
-        "$has_delivery:DeliveryStub.kt"
-    do
-        case $option in
-            "1:$base") continue 2 ;;
-            1:*/"${base%Stub.kt}.kt") f="$host_dir/${option#1:}" ;;
-        esac
-    done
-    set -- "$@" "$f"
-done
+. "$root/android/hybrid/host-sources.sh"
 if [ "$has_video_part" = 1 ]; then
     [ "$profile" = host-dev ] && diagnostics=true || diagnostics=false
     printf 'package exact.android\ninternal const val VIDEO_PART_DIAGNOSTICS = %s\n' "$diagnostics" > "$stage/VideoDiagnostics.kt"
@@ -1263,6 +1061,12 @@ if [ "$has_wall_clock" = "1" ]; then
         1) set -- "$@" "$host_dir/clock/OffsetWake.kt" ;;
         0) set -- "$@" "$host_dir/clock/OffsetWakeStub.kt" ;;
         *) echo "Update exact-android-tool to report the offset wake." >&2; exit 1 ;;
+    esac
+    # An edit of a development build can add the first read of the hours.
+    case $dev_host$(sed -n 's/^chosen_hours=//p' "$stage/providers.meta") in
+        10 | ?1) set -- "$@" "$host_dir/clock/ChosenHours.kt" ;;
+        00) set -- "$@" "$host_dir/clock/ChosenHoursStub.kt" ;;
+        *) echo "Update exact-android-tool to report the chosen hours." >&2; exit 1 ;;
     esac
     set -- "$@" "$host_dir/clock/ExactWallClock.kt" "$host_dir/$version_source" "$host_dir/$languages_source"
 fi
@@ -1345,7 +1149,7 @@ fi
 if [ "$has_routes" = "1" ]; then
     set -- "$@" "$host_dir"/predictiveback/*.kt
 fi
-[ "$has_delivery" = 0 ] || set -- "$@" "$host_dir"/delivery/*.kt
+[ "$has_delivery" = 0 ] || set -- "$@" "$host_dir"/delivery/*.kt "$host_dir/delivery/refusals/$refusals_source"
 if [ "$has_local_calls" = 1 ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/localcalls/ExactLocalCalls.kt"
     if [ "$has_native_views" = 0 ]; then
@@ -1355,8 +1159,10 @@ fi
 if [ "$has_native_views" = "1" ]; then
     set -- "$@" "$host_dir"/nativeviews/*.kt
 fi
+if [ "$has_symbols" = 1 ]; then
+    set -- "$@" "$host_dir/symbols/ExactSymbolRenderer.kt"
+fi
 if [ "$has_images" = "1" ]; then
-    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/symbols/ExactSymbolRenderer.kt"
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
         if [ "$has_image_sizes" != "1" ] && [ "${imf##*/}" = ImageSizes.kt ]; then
             continue
@@ -1379,23 +1185,18 @@ fi
 if [ "$has_tier2" = "1" ]; then
     set -- "$@" "$host_dir"/tier2/*.kt
 fi
-if [ -n "$drawn" ]; then
-    printf '%s\0' \
-        "$root/android/shell/java/dev/exact/shell/ExactWorldSurface.java" \
-        "$root/android/shell/java/dev/exact/shell/ExactWorldGlyphs.java" > "$stage/java-sources.list"
-fi
 if [ -n "$world_game" ]; then
     set -- "$@" "$host_dir/world/ExactWorldHost.kt"
 elif [ "$has_surfaces" = 1 ]; then
-    set -- "$@" "$host_dir/world/ExactSurfaceHost.kt" "$host_dir/world/SurfaceNative.kt"
-    printf '%s\0' "$root/android/shell/java/dev/exact/shell/ExactAppSurface.java" >> "$stage/java-sources.list"
+    set -- "$@" "$host_dir/world/$surface_keyboard" "$host_dir/world/ExactSurfaceHost.kt" "$host_dir/world/SurfaceNative.kt"
 fi
-if [ -f "$nv_stage/src/ExactProtocol.kt" ]; then
-    if [ "$has_native_views$has_local_calls" = "00" ]; then
-        set -- "$@" "$nv_stage/src/ExactProtocol.kt"
-    else
-        set -- "$@" "$root/android/hybrid/compile/ExactProtocol.kt"
-    fi
+[ "$has_quiet_push" = 0 ] || set -- "$@" "$host_dir/push/QuietPush.kt"
+if [ "$has_native_views$has_local_calls" = 00 ]; then
+    for name in ExactProtocol LauncherIcons; do
+        [ ! -f "$nv_stage/src/$name.kt" ] || set -- "$@" "$nv_stage/src/$name.kt"
+    done
+elif [ -f "$nv_stage/src/ExactProtocol.kt" ]; then
+    set -- "$@" "$root/android/hybrid/compile/ExactProtocol.kt"
 fi
 printf '%s\0' "$@" > "$stage/kt-sources.list"
 
@@ -1414,7 +1215,7 @@ else
         compile_host "$@"
     fi
 
-    if [ "$has_native_views$has_local_calls$has_frame_tabs" != "000" ]; then
+    if [ "$has_native_views$has_local_calls$has_frame_tabs$has_share_pictures$has_show_file" != "00000" ]; then
         mkdir -p "$stage/app-module-classes"
         app_module_cp="$android_jar:$kotlin_stdlib"
         for lib in "$nv_stage/exact-native-api.jar" "$nv_stage"/src/*.jar; do
@@ -1424,34 +1225,33 @@ else
         set --
         for nvf in "$nv_stage"/src/*.kt "$nv_stage"/src/provider_*/; do
             [ -e "$nvf" ] || continue
-            # The host compiled the routes itself when it has no provider API.
-            case "$has_native_views$has_local_calls/${nvf##*/}" in 00/ExactProtocol.kt) continue ;; esac
+            # The host compiled these itself when it has no provider API.
+            case "$has_native_views$has_local_calls/${nvf##*/}" in 00/ExactProtocol.kt | 00/LauncherIcons.kt) continue ;; esac
             set -- "$@" "$nvf"
         done
         compile_kotlin app_java -module-name exact-app-modules \
             -classpath "$app_module_cp" -d "$stage/app-module-classes" "$@"
     fi
 
-    has_app_modules_jar=0
+    set -- "$stage/app-classes.jar"
     if [ -d "$stage/app-module-classes" ]; then
         (cd "$stage/app-module-classes" && zip -q -r "$stage/app-modules.jar" .)
         if [ -d "$nv_stage/src/META-INF/services" ]; then
             (cd "$nv_stage/src" && zip -q "$stage/app-modules.jar" META-INF/services/*)
         fi
-        has_app_modules_jar=1
+        set -- "$@" "$stage/app-modules.jar"
+        for lib in "$nv_stage"/src/*.jar; do
+            [ ! -f "$lib" ] || set -- "$@" "$lib"
+        done
     fi
     if [ -f "$r8_jar" ]; then
         set -- --release --min-api "$api_level" --lib "$android_jar" \
-            --pg-conf "$root/android/hybrid/app/proguard-rules.pro"
-        if [ "$has_ibc" = "1" ]; then
-            set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-ibex.pro"
-        fi
-        if [ "$has_hrefs" = "1" ]; then
-            set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-hrefs.pro"
-        fi
-        if [ "$has_delivery" = 1 ]; then
-            set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-delivery.pro"
-        fi
+            --pg-conf "$root/android/hybrid/app/proguard-rules.pro" --output "$stage/dex" "$@"
+        for option in "$has_ibc:ibex" "$has_hrefs:hrefs" "$has_delivery:delivery" "$has_widgets:widgets"; do
+            if [ "${option%%:*}" = 1 ]; then
+                set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-${option#*:}.pro"
+            fi
+        done
         if [ -f "$nv_stage/src/consumer-marker" ]; then
             python3 -I "$root/android/hybrid/consumer_rules.py" "$nv_stage/src" \
                 "$stage/app-modules.jar" "$kotlin_stdlib"
@@ -1463,24 +1263,8 @@ else
         if [ -n "$play_input" ]; then
             set -- "$@" --pg-map-output "$stage/unstripped/mapping.txt"
         fi
-        set -- "$@" --output "$stage/dex" "$stage/app-classes.jar"
-        if [ "$has_app_modules_jar" = "1" ]; then
-            set -- "$@" "$stage/app-modules.jar"
-            for lib in "$nv_stage"/src/*.jar; do
-                [ -f "$lib" ] || continue
-                set -- "$@" "$lib"
-            done
-        fi
         app_java -cp "$r8_jar" com.android.tools.r8.R8 "$@" "$kotlin_stdlib"
     else
-        set -- "$stage/app-classes.jar"
-        if [ "$has_app_modules_jar" = "1" ]; then
-            set -- "$@" "$stage/app-modules.jar"
-            for lib in "$nv_stage"/src/*.jar; do
-                [ -f "$lib" ] || continue
-                set -- "$@" "$lib"
-            done
-        fi
         "$build_tools/d8" \
             --release \
             --min-api "$api_level" \

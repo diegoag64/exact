@@ -68,12 +68,6 @@ fn android_selects_the_presenters_its_actions_use() {
             reveals || fields
         );
     }
-    let relative = NESTED.replace(
-        r#"scrollIntoView("item", block="nearest")"#,
-        r#"scrollBy("outer", 0, 16)"#,
-    );
-    let error = exact_core_link::emit(&contract::compile(&relative).unwrap()).unwrap_err();
-    assert!(error.contains("command.scrollBy"), "{error}");
     let answered = SEARCH.replace(
         r#"setSelectionRange("query", 2, 5)"#,
         r#"setSelectionRange("query", 2, 5, then=moved)"#,
@@ -129,6 +123,197 @@ fn a_press_reveals_an_offscreen_element_in_a_plain_scroll() {
         ]
     );
     assert!(session.take_delta().is_none());
+}
+
+#[cfg(all(exact_android_canvas, exact_list_reveals))]
+#[test]
+fn a_press_moves_a_named_scroller_and_the_page_in_front() {
+    let app = |document: &str| {
+        format!(
+            r#"component App:
+  action named:
+    scrollBy("inner", 16, -200.5)
+  action page:
+    scrollBy(0, 200)
+  view:
+    column width=320 height=300:
+      button "Named" press=named testId="named"
+      button "Page" press=page testId="page"
+      scroll {document} id="outer" testId="outer" height=100:
+        scroll id="inner" testId="inner" height=50 flex-shrink=0:
+          column height=400
+        column height=900 flex-shrink=0
+"#
+        )
+    };
+    let (mut session, mut scene) = mount(&app("document"));
+    let [outer, inner] = ["outer", "inner"].map(|id| scene.by_test_id(id).unwrap());
+    let mut act = |name: &str| {
+        press(&mut session, &scene, name);
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        std::mem::take(&mut scene.reveals)
+    };
+    let bits = f32::to_bits;
+    assert_eq!(act("named"), [[inner, 17, bits(16.), bits(-200.5), 0, 0]]);
+    assert_eq!(act("page"), [[outer, 17, 0, bits(200.), 0, 0]]);
+
+    // In a loop, `document` can depend on the row.
+    let looped = r#"component App:
+  action page:
+    scrollBy(0, 200)
+  view:
+    column width=320 height=300:
+      button "Page" press=page testId="page"
+      for n in [1, 2] key=n:
+        scroll document=(n == 1) testId=`outer-${n}` height=100:
+          column height=900
+"#;
+    let (mut session, mut scene) = mount(looped);
+    let first = scene.by_test_id("outer-1").unwrap();
+    press(&mut session, &scene, "page");
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(scene.reveals, [[first, 17, 0, bits(200.), 0, 0]]);
+
+    // A page without a document scroller moves nothing.
+    let (mut session, scene) = mount(&app(""));
+    press(&mut session, &scene, "page");
+    assert!(session.take_delta().is_none());
+}
+
+/// The host writes its development log to stderr off device, so the press runs in a process of
+/// its own.
+#[cfg(all(exact_android_canvas, exact_list_reveals, exact_android_diagnostics))]
+#[test]
+fn a_page_without_a_document_scroller_is_named_in_the_log() {
+    let test = "a_press_moves_a_named_scroller_and_the_page_in_front";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{log}");
+    let named = log.matches(exact_core_engine::NO_DOCUMENT_SCROLLER);
+    assert_eq!(named.count(), 1, "{log}");
+}
+
+#[cfg(all(exact_android_canvas, exact_list_reveals, exact_scroll_metrics))]
+#[test]
+fn scroll_metrics_equal_the_record_of_the_last_scroll_event() {
+    let numbers = |m: &str| {
+        format!("${{{m}.scrollLeft}},${{{m}.scrollTop}} ${{{m}.scrollWidth}}x${{{m}.scrollHeight}} ${{{m}.clientWidth}}x${{{m}.clientHeight}}")
+    };
+    let source = format!(
+        r#"component App:
+  state rows = 1
+  state heard = ""
+  state seen = ""
+  action moved(x: number, y: number, e: ScrollEvent):
+    heard = `{}`
+  action grow:
+    rows = 2
+  action look:
+    seen = (match scrollMetrics("feed") {{ case some(m) => `{}`, case none => "none" }})
+  view:
+    column width=320 height=300:
+      button "Grow" press=grow testId="grow"
+      button "Look" press=look testId="look"
+      text heard testId="heard"
+      text seen testId="seen"
+      scroll id="feed" scroll=moved testId="feed" height=100:
+        for i in range(rows) key=i:
+          column height=500 flex-shrink=0
+"#,
+        numbers("e"),
+        numbers("m"),
+    );
+    let (mut session, mut scene) = mount(&source);
+    let feed = scene.by_test_id("feed").unwrap();
+    let settle = |session: &mut Session, scene: &mut wire::Mirror| {
+        while let Some(delta) = session.take_and_acknowledge_delta() {
+            scene.apply(&delta);
+        }
+    };
+    let text = |scene: &wire::Mirror, id: &str| {
+        let node = scene.by_test_id(id).unwrap();
+        scene.nodes[&node].text.clone()
+    };
+    press(&mut session, &scene, "look");
+    settle(&mut session, &mut scene);
+    assert_eq!(text(&scene, "seen"), "0,0 320x500 320x100");
+    press(&mut session, &scene, "grow");
+    settle(&mut session, &mut scene);
+    press(&mut session, &scene, "look");
+    settle(&mut session, &mut scene);
+    assert_eq!(text(&scene, "seen"), "0,0 320x1000 320x100");
+    assert!(session.scroll(feed, 120., 2));
+    settle(&mut session, &mut scene);
+    assert_eq!(text(&scene, "heard"), "0,120 320x1000 320x100");
+    press(&mut session, &scene, "look");
+    settle(&mut session, &mut scene);
+    assert_eq!(text(&scene, "seen"), text(&scene, "heard"));
+}
+
+#[cfg(all(exact_android_canvas, exact_list_reveals, exact_point_reads))]
+#[test]
+fn an_action_finds_what_shows_under_a_point() {
+    let (mut session, mut scene) = mount(
+        r#"component App:
+  state seen = ""
+  action look(id: string, x: number, y: number):
+    let at = frame(id)
+    let one = (match elementFromPoint(at.x + x, at.y + y) { case some(id) => id, case none => "none" })
+    seen = `${one}: ${elementsFromPoint(at.x + x, at.y + y).join(" ")}`
+  action ask:
+    showModal("ask")
+  view:
+    column width=320 height=600:
+      view position="relative" height=40 id="pile":
+        view id="high" z-index=2 position="absolute" top=0 left=0 width=50 height=40
+        view id="low" position="absolute" top=0 left=0 width=50 height=40
+        view id="glass" pointer-events="none" z-index=3 position="absolute" top=0 left=0 width=50 height=40
+      scroll id="feed" testId="feed" height=100:
+        column id="first" height=80 flex-shrink=0
+        column id="second" height=500 flex-shrink=0
+      scroll id="rail" testId="rail" overflow-x="auto" overflow-y="auto" height=20:
+        row width=1000 height=20 flex-shrink=0:
+          column id="left" width=200 height=20 flex-shrink=0
+          column id="right" width=800 height=20 flex-shrink=0
+      button "Pile" press=look("pile", 5, 5) testId="pile"
+      button "Feed" press=look("feed", 5, 5) testId="top"
+      button "Rail" press=look("rail", 5, 5) testId="along"
+      button "Past" press=look("feed", 60, -5) testId="past"
+      button "Ask" press=ask testId="ask"
+      text seen testId="seen"
+      dialog id="ask" aria-label="Ask" width=200 height=100:
+        button "Behind" press=look("pile", 5, 5) testId="behind"
+"#,
+    );
+    let [feed, rail] = ["feed", "rail"].map(|name| scene.by_test_id(name).unwrap());
+    assert!(scene.nodes[&rail].reports_scroll_x && !scene.nodes[&feed].reports_scroll_x);
+    let mut look = |session: &mut Session, name: &str| {
+        // A dialog is not reachable from the page.
+        let id = scene.any_by_test_id(name)[0];
+        assert!(
+            session.press(scene.revision, id, scene.nodes[&id].generation, 1),
+            "{name}"
+        );
+        while let Some(delta) = session.take_and_acknowledge_delta() {
+            scene.apply(&delta);
+        }
+        scene.nodes[&scene.by_test_id("seen").unwrap()].text.clone()
+    };
+    assert_eq!(look(&mut session, "pile"), "high: high low pile");
+    assert_eq!(look(&mut session, "past"), "pile: pile");
+    assert_eq!(look(&mut session, "top"), "first: first feed");
+    // Kotlin reports a scroller that nothing hears only outside its quiet interval.
+    let scrollers = [feed, rail].map(|id| session.quiet_interval(id));
+    assert_eq!(scrollers, [None; 2]);
+    assert!(session.scroll(feed, 120., 2));
+    assert_eq!(look(&mut session, "top"), "second: second feed");
+    assert!(session.scroll(rail, 300., 3));
+    assert_eq!(look(&mut session, "along"), "right: right rail");
+    look(&mut session, "ask");
+    assert_eq!(look(&mut session, "behind"), "ask: ask");
 }
 
 #[cfg(not(exact_list_reveals))]
@@ -702,4 +887,40 @@ fn the_canvas_answers_each_ticket_once() {
     assert!(ran);
     assert_eq!(log, "absent removed, five arrived, ");
     assert_eq!(answer(&mut session, &mut scene, &arrived), (false, log));
+}
+
+#[cfg(all(exact_android_canvas, exact_list_reveals, exact_dialogs))]
+#[test]
+fn scroll_by_after_show_modal_waits_for_the_dialog_and_never_runs_twice() {
+    let source = r#"component App:
+  action open:
+    showModal("sheet")
+    scrollBy("rows", 0, 40)
+  view:
+    column:
+      button "Open" press=open testId="open"
+      dialog id="sheet" testId="sheet":
+        scroll id="rows" testId="rows" height=100:
+          column height=500
+"#;
+    for refused in [false, true] {
+        let (mut session, mut scene) = mount(source);
+        press(&mut session, &scene, "open");
+        scene.apply(session.take_delta().unwrap());
+        assert!(scene.reveals.is_empty(), "the dialog has no window yet");
+        if refused {
+            refuse_delivery(&mut session);
+        } else {
+            assert!(session.acknowledge_in_flight());
+        }
+        let mut moved = Vec::new();
+        while let Some(delta) = session.take_and_acknowledge_delta() {
+            scene.apply(&delta);
+            let open = scene.dialogs.as_ref().unwrap().open_stack.len();
+            moved.extend(scene.reveals.iter().map(|r| (r[0], r[1], open)));
+        }
+        let rows = scene.any_by_test_id("rows")[0];
+        let once = [(rows, 17, 1)];
+        assert_eq!(moved, if refused { &[][..] } else { &once[..] });
+    }
 }

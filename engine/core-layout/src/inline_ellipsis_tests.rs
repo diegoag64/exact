@@ -115,6 +115,9 @@ fn an_ellipsis_ends_within_the_box_after_spaced_and_larger_glyphs() {
             let em = req.font.size();
             DeterministicShaper { em }.shape(req)
         }
+        fn primary(&mut self, style: &FontStyle) -> FontId {
+            FontId(style.weight.into()).at_size(style.size)
+        }
         fn metrics(&mut self, font: FontId) -> FontMetrics {
             self.0.metrics(font)
         }
@@ -178,7 +181,11 @@ fn an_ellipsis_ends_within_the_box_after_spaced_and_larger_glyphs() {
                 "{padding} {}",
                 doc.source_text
             );
-            assert_eq!(f32::from_bits(last.size_bits), 16.);
+            // The marker is in the face that the shaper has for the style.
+            assert_eq!(
+                (last.face_index, f32::from_bits(last.size_bits)),
+                (400, 16.)
+            );
         }
     }
 }

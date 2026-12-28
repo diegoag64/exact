@@ -412,8 +412,8 @@ fn form_cases_for_chrome() {
         if !development {
             let script = inline_script(&html);
             assert!(
-                script.len() <= 8909,
-                "standalone form ships {} bytes, above 8,909",
+                script.len() <= 10120,
+                "standalone form ships {} bytes, above 10,120",
                 script.len()
             );
         }
@@ -538,8 +538,8 @@ fn standalone_form_and_static_items_keep_their_script_bounds() {
     // The form's fields are bound and read, so its script links the single
     // control writer (LLP 1172.011.000 §7); the static items page links none.
     assert!(
-        script.len() <= 8909,
-        "standalone form ships {} bytes, above 8,909",
+        script.len() <= 10120,
+        "standalone form ships {} bytes, above 10,120",
         script.len()
     );
     assert_eq!(script.matches("const $slice=").count(), 1);

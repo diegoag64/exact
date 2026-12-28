@@ -668,6 +668,15 @@ component App:
         ("busy", "busy", generic),
         ("invalidArgument", "invalidArgument", generic),
         ("PermissionDenied", "PermissionDenied", generic),
+        ("Cancelled", "Cancelled", generic),
+        ("MissingEntitlement", "MissingEntitlement", generic),
+        ("AccountUnavailable", "AccountUnavailable", generic),
+        #[cfg(feature = "clipboard-html")]
+        ("INVALID_PNG", "INVALID_PNG", generic),
+        #[cfg(feature = "clipboard-html")]
+        ("PAYLOAD_TOO_LARGE", "PAYLOAD_TOO_LARGE", generic),
+        ("INVALID_PNG: private", "error", generic),
+        ("MissingEntitlement: private", "error", generic),
         ("busy: private", "error", generic),
         ("unsafeInteger", "error", generic),
         ("unsafeInteger\0Field rows[].id", "error", "Field rows[].id"),

@@ -43,7 +43,7 @@ component App:
     )
     .unwrap();
     let hooks = std::collections::BTreeMap::from(
-        guarded_turn(&crate::plan::Plan::new(&plan), false).unwrap(),
+        guarded_turn(&crate::plan::Plan::new(&plan), false, "").unwrap(),
     );
     for (hook, notes) in [("guard", 4), ("hold", 3)] {
         let restored = &hooks[format!("/*{hook}.restore*/").as_str()];

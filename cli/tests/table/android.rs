@@ -391,7 +391,7 @@ fn route_detent_refusal_gives_a_working_android_repair() {
     assert!(finding(&ios, key)
         .unwrap()
         .message
-        .contains("declare `detents`"));
+        .contains("declare the heights of a sheet route"));
     assert!(run_app("exact check web", &source).findings.is_empty());
 }
 
@@ -572,19 +572,43 @@ fn android_and_preview_admit_open_url_without_a_reply() {
 }
 
 #[test]
-fn android_points_each_scroll_refusal_at_its_own_call() {
+fn windows_names_what_works_instead_of_reading_and_moving_a_scroller() {
+    let read =
+        r#"top = (match scrollMetrics("feed") { case some(m) => m.scrollTop, case none => 0 })"#;
+    for (call, name, instead) in [
+        (
+            "scrollBy(\"feed\", 0, 200)",
+            "`scrollBy`",
+            "`scrollIntoView(id)`",
+        ),
+        ("scrollBy(0, 200)", "`scrollBy`", "`scrollIntoView(id)`"),
+        (read, "scrollMetrics", "`reachend`"),
+    ] {
+        let source = format!(
+            "component App:\n  state top = 0\n  action go:\n    {call}\n  view:\n    scroll id=\"feed\" height=200:\n      button \"Go\" press=go\n      text `${{top}}`\n"
+        );
+        let out = run_app("exact check windows", &source);
+        let said = format!("{:?}", out.findings);
+        assert!(said.contains(name) && said.contains(instead), "{said}");
+    }
+}
+
+#[test]
+fn ios_points_a_scroll_refusal_at_its_own_call() {
     let (page, element) = ("scrollBy(0, 200)", "scrollBy(\"feed\", 0, 200)");
-    for (first, second, lines) in [(page, element, [3, 4]), (element, page, [4, 3])] {
+    for (first, second, line) in [(page, element, 3), (element, page, 4)] {
         let source = format!(
             "component App:\n  action go:\n    {first}\n    {second}\n  view:\n    scroll id=\"feed\" height=200:\n      button \"Go\" press=go\n"
         );
-        let out = run_app("exact check android", &source);
-        assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
-        for (key, line) in ["command.scrollBy.page", "command.scrollBy"]
-            .into_iter()
-            .zip(lines)
-        {
-            assert_eq!(finding_sites(&out, key), [("app.contract", line)], "{key}");
+        let out = run_app("exact check ios", &source);
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let key = "command.scrollBy.page";
+        assert_eq!(finding_sites(&out, key), [("app.contract", line)]);
+        let said = &finding(&out, key).unwrap().message;
+        assert!(said.contains("`scrollBy(id, x, y)`"), "{said}");
+        for host in ["android", "linux"] {
+            let out = run_app(&format!("exact check {host}"), &source);
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
         }
     }
 }
@@ -620,26 +644,24 @@ export function save() { return fetch("https://api.example.test", "POST"); }"#,
 }
 
 #[test]
-fn check_accepts_initial_end_only_on_the_standalone_host() {
+fn check_accepts_a_list_that_opens_at_its_end_with_and_without_a_collection() {
     let source =
         include_bytes!("../../../android/hybrid/tests/fixtures/list-placement/app.contract");
     let (checked, _) = run("exact check android", &[("app.contract", source)]);
     assert_eq!(checked.exit_code, 0, "{:?}", checked.findings);
     let origin = include_str!("../../../contract/corpus/origin-collection.contract")
         .replace("virtualized=true", "virtualized=true scroll-start=\"end\"");
-    let (refused, _) = run(
+    let (kept, _) = run(
         "exact check android",
-        &[("app.contract", origin.as_bytes())],
+        &[
+            ("app.contract", origin.as_bytes()),
+            (
+                "app.json",
+                br#"{"app":{"id":"com.example.notes","name":"Notes"}}"#,
+            ),
+        ],
     );
-    assert!(
-        refused.exit_code != 0
-            && refused
-                .findings
-                .iter()
-                .any(|d| d.message.contains("lower-collection-port")),
-        "{:?}",
-        refused.findings
-    );
+    assert_eq!(kept.exit_code, 0, "{:?}", kept.findings);
 }
 
 #[test]
@@ -689,7 +711,7 @@ fn inactive_dialog_cannot_mask_an_ordinary_popover() {
     main:
       button "Go" press=go
       if show:
-        dialog id="m":
+        dialog id="m" aria-label="Dialog":
           text "Dialog"
       else:
         column id="m" popover="auto":
@@ -911,8 +933,8 @@ fn mobile_paragraphs_admit_text_runs_and_locate_a_non_text_arm() {
 "#;
     let bad = format!(
         r#"{source}        else:
-          image "https://example.com/icon.png" width=16 height=16
-          image "https://example.com/flag.png" width=16 height=16
+          image "https://example.com/icon.png" alt="" width=16 height=16
+          image "https://example.com/flag.png" alt="" width=16 height=16
 "#
     );
     for command in ["exact check ios", "exact check android"] {
@@ -939,7 +961,7 @@ fn a_refused_paragraph_run_keeps_the_sibling_region_binding_error() {
     column:
       text:
         if on:
-          image "https://example.com/icon.png" width=16 height=16
+          image "https://example.com/icon.png" alt="" width=16 height=16
       if on:
         text "Lake" filter=(on ? "none" : "blur(65px)")
 "#;
@@ -952,6 +974,97 @@ fn a_refused_paragraph_run_keeps_the_sibling_region_binding_error() {
         finding(&out, "regions.style-binding.computed").is_some(),
         "{out:?}"
     );
+}
+
+#[test]
+fn android_text_shadow_needs_a_label_with_visible_overflow() {
+    for command in [
+        "exact check android --strict",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let check = |node: &str| {
+            let source = format!(
+                r##"component App:
+  view:
+    {node} text-shadow="0 1px 3px #000000CC"
+"##
+            );
+            run(command, &[("app.contract", source.as_bytes())]).0
+        };
+        let out = check(r#"text "78" font-size=26"#);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        for (node, key) in [
+            ("column", "value.style.text_shadow"),
+            (r#"text "78" overflow="hidden""#, "value.style.shadow_clip"),
+        ] {
+            let out = check(node);
+            assert_eq!(finding_sites(&out, key), [("app.contract", 3)], "{out:?}");
+            assert!(finding(&out, key)
+                .unwrap()
+                .message
+                .contains("visible overflow"));
+        }
+    }
+}
+
+#[test]
+fn a_line_colour_is_admitted_or_refused_by_host() {
+    for line in [
+        r##"text-decoration="#245c46 underline""##,
+        r##"text-decoration-line="underline" text-decoration-color=(on ? "#245c46" : "currentcolor")"##,
+    ] {
+        let source =
+            format!("component App:\n  state on = false\n  view:\n    text \"Sale\" {line}\n");
+        for host in ["web", "android", "linux"] {
+            let out = run_app(&format!("exact check {host}"), &source);
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        }
+        for host in ["ios", "macos", "windows"] {
+            let out = run_app(&format!("exact check {host}"), &source);
+            assert_ne!(out.exit_code, 0, "{host}");
+            let repair = "the line in the text's own colour";
+            assert!(
+                (out.findings.iter()).any(|f| format!("{f:?}").contains(repair)),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
+}
+
+#[test]
+fn a_line_colour_token_cannot_change_while_a_native_app_runs() {
+    let check = |host: &str, token: &str| {
+        let source = format!(
+            "component App:\n  view:\n    text \"Sale\" color=\"plain\" text-decoration=\"underline {token}\"\n"
+        );
+        let design = "forma lines\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime\n\naxes\n  dark-style = black | dim  under scheme=dark\n\ntheme\n  plain = light-dark(#245c46, #7fd1ae)\n  moded = light-dark(#245c46, #7fd1ae)\n    when dark-style=dim: light-dark(#245c46, #40a0ff)\n  dialled = light-dark(oklch(0.5 0.1 hue), #7fd1ae)\n";
+        run(
+            &format!("exact check {host}"),
+            &[
+                ("app.contract", source.as_bytes()),
+                ("app.forma", design.as_bytes()),
+                (
+                    "app.json",
+                    br#"{"app":{"id":"org.exact.test","name":"Test"}}"#,
+                ),
+            ],
+        )
+        .0
+    };
+    for host in ["android", "linux", "web"] {
+        let fixed = check(host, "plain");
+        assert_eq!(fixed.exit_code, 0, "{host}: {:?}", fixed.findings);
+        for token in ["moded", "dialled"] {
+            let out = check(host, token);
+            if host == "web" {
+                assert_eq!(out.exit_code, 0, "{token}: {:?}", out.findings);
+                continue;
+            }
+            let sites = finding_sites(&out, "value.style.text_decoration_color");
+            assert_eq!(sites, [("app.contract", 3)], "{host} {token}");
+        }
+    }
 }
 
 #[test]
@@ -1107,9 +1220,7 @@ fn a_check_names_each_widget_attribute_that_its_screen_reader_does_not_get() {
     };
     let readonly = (3, "aria-readonly");
     let numbers = [(3, "aria-rowcount"), (4, "aria-rowindex")];
-    let mut mac = warned("macos");
-    mac.sort();
-    assert_eq!(mac, named(&[readonly, numbers[0], numbers[1]]));
+    assert_eq!(warned("macos"), named(&[readonly]));
     assert_eq!(warned("android"), named(&[readonly]));
     assert_eq!(warned("linux"), named(&numbers));
 }
@@ -1238,5 +1349,28 @@ fn linux_locates_independent_refusals_beside_a_video() {
         ("handlers.event.compositionend", 12),
     ] {
         assert_eq!(finding_sites(&out, key), [("app.contract", line)]);
+    }
+}
+
+#[test]
+fn android_abis_require_a_direct_source_build() {
+    for args in [
+        "ios --abis arm64-v8a",
+        "android --abis x86",
+        "android --abis arm64-v8a,arm64-v8a",
+        "android --abis armeabi-v7a --store-input module",
+        "android --abis armeabi-v7a --expect digest",
+        "android --abis armeabi-v7a --profile play",
+    ] {
+        let (out, _) = run(&format!("exact build {args} --plan"), &[]);
+        assert!(
+            out.exit_code != 0
+                && out
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains("--abis") || d.message.contains("Android ABIs")),
+            "{args}: {:?}",
+            out.findings
+        );
     }
 }

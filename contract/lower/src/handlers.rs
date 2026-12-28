@@ -93,6 +93,13 @@ impl Lowerer<'_> {
             args.len(),
             action_param_tys,
         );
+        if !valid && event == "cancel" && a.written == crate::IMPLIED {
+            return err(
+                "lower-alertdialog",
+                format!("The Cancel button also runs `{name}` on Escape or Back, which supply no press event. Give the button an action that takes no parameter."),
+                a.span,
+            );
+        }
         if !valid {
             let params: Vec<(String, Ty)> = if ai < self.root.actions.len() {
                 (self.root.actions[ai].params.iter())

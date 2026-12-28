@@ -2,14 +2,14 @@ use super::*;
 #[test]
 fn seeded_image_api_hooks_refuse_missing_and_duplicate_declarations() {
     let source = SESSION_HEADER;
-    image_api_from(source, true, true).unwrap();
+    image_api_from(source, true, true, false).unwrap();
     let anchor = "void *exact_snapshot_create(void);";
     assert_eq!(source.matches(anchor).count(), 1);
     for seed in [
         source.replace(anchor, ""),
         source.replace(anchor, &anchor.repeat(2)),
     ] {
-        assert!(image_api_from(&seed, true, true)
+        assert!(image_api_from(&seed, true, true, false)
             .unwrap_err()
             .to_string()
             .contains("restore exactly one"));
@@ -42,7 +42,8 @@ fn image_snapshot_exports_follow_scene_admission() {
 fn image_snapshot_visitors_are_c_callbacks() {
     let dir = tempfile::tempdir().unwrap();
     let (scene, _) = scene_headers::scene_headers(true, false, true, true, true, false);
-    let (header, swift) = image_api(true, false).unwrap();
+    let (mut header, mut swift) = image_api_from(SESSION_HEADER, true, false, true).unwrap();
+    scroll_clip::emit(true, &mut header, &mut swift);
     fs::write(dir.path().join("Scene.h"), scene).unwrap();
     fs::write(
         dir.path().join("Bridge.h"),
@@ -50,6 +51,9 @@ fn image_snapshot_visitors_are_c_callbacks() {
     )
     .unwrap();
     let callbacks = "
+import CoreGraphics
+struct Snapshot { let raw: UnsafeRawPointer }
+let readMargin: (UnsafeRawPointer?, UInt32) -> UnsafePointer<ExactScrollClip>? = exact_images_snapshot_scroll_clip
 let reorder: ExactReorderVisit = exact_snapshot_visit_reorders
 let titles: @convention(c) (
   UnsafeRawPointer?, UnsafeMutableRawPointer?, ExactVisitTitleEmit?
@@ -240,4 +244,41 @@ fn remote_tab_icons_follow_the_plan_and_reloadable_hosts() {
     assert_eq!(select(&remote, true, false, false), (false, false));
     assert_eq!(select(&remote, false, false, true), (false, false));
     assert_eq!(select(local, false, false, true), (true, false));
+}
+
+#[test]
+fn symbol_effects_and_values_link_only_for_images_that_request_them() {
+    for effect in [
+        "",
+        " -exact-symbol-value=0",
+        r#" -exact-symbol-effect="none""#,
+        r#" -exact-symbol-effect="replace""#,
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    image \"symbol:play-fill\"{effect}\n"
+        ))
+        .unwrap();
+        for (reloadable, button) in [(false, false), (false, true), (true, true)] {
+            let mut hooks = swift_hooks::SwiftHooks {
+                images: true,
+                button,
+                ..Default::default()
+            };
+            hooks.select_image_readers(&plan, reloadable);
+            let mut links = String::new();
+            hooks.emit(&mut links);
+            assert_eq!(
+                links.contains("variableValue:"),
+                reloadable || effect.contains("symbol-value")
+            );
+            assert_eq!(
+                links.contains("setSymbolImage("),
+                reloadable || effect.contains("replace")
+            );
+            assert_eq!(
+                links.contains("func buttonReplacement("),
+                button && (reloadable || effect.contains("replace"))
+            );
+        }
+    }
 }

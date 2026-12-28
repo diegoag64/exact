@@ -83,6 +83,16 @@ struct MacWritingSettings: Equatable {
   view.applySurfacePaint(paint, dark: dark)
 }
 
+let macFieldSamples = MainActor.assumeIsolated {
+  (UInt32(1)...5).map { raw in
+    let field = NSTextField()
+    field.controlSize = macControlSize(raw)
+    let points = NSFont.systemFontSize(for: field.controlSize)
+    field.font = .systemFont(ofSize: points)
+    return MacControlSample(inset: 0, height: field.fittingSize.height, font: points)
+  }
+}
+
 private let macAreaInset = NSSize(width: 6, height: 6)
 private let macLinePadding: CGFloat = 5
 
@@ -438,6 +448,7 @@ extension MacSingleLine {
     composition.stop()
     let range = editor.selectedRange()
     validateEditing()
+    paintMacLine(self, clear: true)
     interruptedSelection = range
     forgetSecret()
   }
@@ -453,6 +464,7 @@ extension MacSingleLine {
     // Undo takes back what was typed in one visit, not in an earlier one.
     activeEditor?.breakUndoCoalescing()
     composition.focus(self, activeEditor)
+    paintMacLine(self)
     selectionWatch.focus(host, nodeId, self, activeEditor)
     watchMacChoices(self)
     host?.deliverFieldFocus(nodeId: nodeId, focused: true)
@@ -476,9 +488,9 @@ extension MacSingleLine {
     selectionWatch.reset()
     writingValue = true
     if let editor = activeEditor {
-      let (selection, length) = (editor.selectedRange(), editor.utf16TextLength)
+      let (selection, old) = (editor.selectedRange(), editor.string)
       editor.string = value
-      editor.restoreSelection(selection, of: length)
+      editor.restoreSelection(selection, in: old)
     } else {
       stringValue = value
     }
@@ -500,6 +512,7 @@ extension MacSingleLine {
   func lineEnded() {
     stopChoices()
     confirmMarkedText(currentEditor() as? NSTextView)
+    paintMacLine(self, clear: true)
     leavingFocus = true
     finishDraft(stringValue)
     leavingFocus = false
@@ -776,14 +789,14 @@ class SceneTextAreaView: NSTextView {
   func applyControlledValue(_ value: String) {
     guard acceptValue(value, isComposing: hasMarkedText()) else { return }
     if macSameUTF8(editSource, value) { return syncPlaceholderVisibility() }
-    let (prev, length) = (selectedRange(), utf16TextLength)
+    let (prev, old) = (selectedRange(), string)
     // A reused editor can now represent a different note. A normal edit echo returned above.
     breakUndoCoalescing()
     editorUndo.removeAllActions()
     writingValue = true
     editSource = value
     selectionWatch.reset()
-    restoreSelection(prev, of: length)
+    restoreSelection(prev, in: old)
     writingValue = false
     macTextChanged(self)
     syncPlaceholderVisibility()
@@ -842,12 +855,18 @@ extension NSTextView {
     setSelectedRange(range)
   }
 
-  // A caret at the end stays at the end, so the next insertion follows the text the app added.
-  func restoreSelection(_ range: NSRange, of old: Int) {
-    let length = utf16TextLength
-    let atEnd = range.location == old && (old > 0 || window?.firstResponder === self)
-    let start = atEnd ? length : min(range.location, length)
-    setSelectedRange(NSRange(start..<max(start, min(NSMaxRange(range), length))))
+  /// An edge keeps its distance from the end if the text after it stayed, and otherwise from the
+  /// start. A caret at the end thus follows the text the app added.
+  func restoreSelection(_ range: NSRange, in old: String) {
+    let (old, new) = (old as NSString, string as NSString)
+    func place(_ offset: Int) -> Int {
+      let end = new.length - (old.length - offset)
+      let stayed = end >= 0 && old.substring(from: offset) == new.substring(from: end)
+      return stayed && (old.length > 0 || window?.firstResponder === self)
+        ? end : min(offset, new.length)
+    }
+    let start = place(range.location)
+    setSelectedRange(NSRange(start..<max(start, place(NSMaxRange(range)))))
   }
 
   func finishMacComposition() {

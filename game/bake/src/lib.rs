@@ -47,15 +47,16 @@ pub enum TargetKind {
 }
 
 impl TargetKind {
-    /// Parse a built-in CLI target name (`vulkan`, `macos`, `ios`, `ios-sim`).
+    /// Parse a built-in CLI target name (`vulkan`, `gles`, `macos`, `ios`, `ios-sim`).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "vulkan" => Ok(Self::Vulkan),
+            "gles" => Ok(Self::Platform(&exact_gpu_bake::Gles)),
             "macos" => Ok(Self::MetalMacOs),
             "ios" => Ok(Self::MetalIos),
             "ios-sim" => Ok(Self::MetalIosSimulator),
             other => Err(format!(
-                "unsupported shader bake target `{other}`; use vulkan, macos, ios, or ios-sim, or bake with a platform package's own command, which passes TargetKind::Platform"
+                "unsupported shader bake target `{other}`; use vulkan, gles, macos, ios, or ios-sim, or bake with a platform package's own command, which passes TargetKind::Platform"
             )),
         }
     }

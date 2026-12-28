@@ -7,6 +7,11 @@ use exact_scene::motion::{WireAnim, WireEasing, WireStop};
 
 fn easing(wire: &WireEasing) -> Easing {
     match wire {
+        &WireEasing::Steps { count, position } => Easing::Steps {
+            count,
+            position: exact_motion::StepPosition::from_wire(position)
+                .expect("validated step position"),
+        },
         WireEasing::Linear => Easing::Linear,
         WireEasing::Ease => Easing::Ease,
         WireEasing::EaseIn => Easing::EaseIn,

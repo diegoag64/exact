@@ -1,7 +1,7 @@
 //! A single STA owns the document. No borrow crosses a call to a TSF sink.
 mod binding;
 mod conversion;
-pub use conversion::CompositionEvent;
+pub use conversion::{CompositionEvent, Update};
 mod edge;
 mod face;
 mod format;
@@ -143,10 +143,12 @@ mod object {
         pub(super) input_scope: InputScope,
         pub(super) pending_scope: Cell<Option<bool>>,
         pub(super) before: Cell<(TS_SELECTIONSTYLE, bool, Option<Reveal>)>,
-        pub(super) rejecting: Cell<bool>,
+        pub(super) correcting: Cell<bool>,
         pub(super) target: RefCell<Option<Range<usize>>>,
         pub(super) composition_events: RefCell<Option<Vec<CompositionEvent>>>,
-        pub(super) edits: RefCell<Vec<Edit>>,
+        pub(super) edits: RefCell<Vec<Update>>,
+        pub(super) predictions: Cell<bool>,
+        pub(super) pending_predictions: Cell<Option<bool>>,
         pub(super) spans: RefCell<Vec<std::rc::Weak<span::TrackedSpan>>>,
         pub(super) history: RefCell<Option<History>>,
         pub(super) words: RefCell<Option<word::Words>>,
@@ -264,10 +266,12 @@ impl Store {
             input_scope: scope.unwrap_or(if multiline { IS_TEXT } else { IS_DEFAULT }),
             pending_scope: Cell::default(),
             before: Cell::new((caret(), false, None)),
-            rejecting: Cell::default(),
+            correcting: Cell::default(),
             target: RefCell::default(),
             composition_events: RefCell::default(),
             edits: RefCell::default(),
+            predictions: Cell::default(),
+            pending_predictions: Cell::default(),
             spans: RefCell::default(),
             history: RefCell::default(),
             words: RefCell::default(),
@@ -344,10 +348,39 @@ impl Store {
         if result.is_ok() || upgrade {
             self.deferred.set(0);
         }
-        if upgrade {
-            self.grant(sink, TS_LF_READWRITE.0).ok()?;
+        let upgraded = upgrade.then(|| self.grant(sink, TS_LF_READWRITE.0).ok());
+        if let Some(enabled) = self.pending_predictions.take() {
+            self.set_writing_suggestions(enabled)?;
         }
+        upgraded.transpose()?;
         Ok(result)
+    }
+
+    pub fn set_writing_suggestions(&self, enabled: bool) -> Result<()> {
+        let next = enabled && !self.read_only;
+        // OnStatusChange can synchronously request a fresh read lock.
+        self.pending_predictions.set(Some(next));
+        if self.lock.get() != 0 {
+            return Ok(());
+        }
+        if self.predictions.get() == next {
+            self.pending_predictions.take();
+            return Ok(());
+        }
+        // Reporting text can grant a lock and consume or replace the request.
+        let reported = self.finish_appends();
+        let pending = self.pending_predictions.take();
+        reported?;
+        if let Some(enabled) = pending {
+            self.predictions.set(enabled);
+            if let Some(sink) = self
+                .subscription()
+                .filter(|s| s.mask & TS_AS_STATUS_CHANGE != 0)
+            {
+                unsafe { sink.callback.OnStatusChange(TS_SD_TKBPREDICTIONENABLE)? };
+            }
+        }
+        Ok(())
     }
 
     pub fn set_limit(&self, units: usize) {
@@ -485,7 +518,7 @@ impl Store {
     ) -> Result<bool> {
         if self.read_only
             || self.append_start.get().is_some()
-            || self.rejecting.get()
+            || self.correcting.get()
             || text.contains(['\0', '\r'])
             || (!self.multiline && text.contains('\n'))
         {
@@ -596,6 +629,16 @@ impl Store {
     }
 
     pub fn take_edits(&self) -> Vec<Edit> {
+        self.take_updates()
+            .into_iter()
+            .filter_map(|update| match update {
+                Update::Start => None,
+                Update::Edit(edit) => Some(edit),
+            })
+            .collect()
+    }
+
+    pub fn take_updates(&self) -> Vec<Update> {
         self.edits.take()
     }
 
@@ -654,7 +697,7 @@ impl Store {
                 callback()
             };
             self.lock.set(0);
-            if self.rejecting.replace(false) {
+            if self.correcting.replace(false) {
                 self.finish_composition()?;
             }
             result
@@ -673,7 +716,7 @@ impl Store {
 
     fn replace(&self, at: Range<usize>, text: &str, kind: Kind) -> Result<Option<TS_TEXTCHANGE>> {
         self.require_writable()?;
-        require(!self.rejecting.get())?;
+        require(!self.correcting.get())?;
         self.check_line_breaks(text)?;
         let mut doc = self.document.borrow_mut();
         let before = self
@@ -881,6 +924,13 @@ impl Store {
         else {
             return Ok(false);
         };
+        if !self
+            .document
+            .borrow()
+            .fits(edit.at.len(), edit.text.encode_utf16().count())
+        {
+            return Ok(false);
+        }
         let mut change = None;
         self.with_service_history(|| {
             change = self.replace(edit.at, &edit.text, Kind::Atomic)?;
@@ -1030,7 +1080,13 @@ impl ITextStoreACP_Impl for Store_Impl {
 
     fn GetStatus(&self) -> Result<TS_STATUS> {
         Ok(TS_STATUS {
-            dwDynamicFlags: if self.read_only { TS_SD_READONLY } else { 0 },
+            dwDynamicFlags: if self.read_only {
+                TS_SD_READONLY
+            } else if self.predictions.get() {
+                TS_SD_TKBPREDICTIONENABLE
+            } else {
+                0
+            },
             dwStaticFlags: TS_SS_NOHIDDENTEXT,
         })
     }
@@ -1048,7 +1104,9 @@ impl ITextStoreACP_Impl for Store_Impl {
         let at = range(start, end)?;
         let doc = self.document.borrow();
         doc.chars(&at).map_err(position)?;
-        if self.rejecting.get() || !doc.fits(at.len(), units as usize) {
+        // QueryInsert has only a count. A service with text asks for the
+        // precise endpoint through InsertTextAtSelection.
+        if self.correcting.get() || (units != 0 && doc.available(at.len()) == 0) {
             return Err(E_FAIL.into());
         }
         unsafe {
@@ -1171,20 +1229,25 @@ impl ITextStoreACP_Impl for Store_Impl {
                 && (query || !change.is_null()),
         )?;
         let at = self.document.borrow().selection();
-        require(!self.rejecting.get())?;
+        require(!self.correcting.get())?;
         let first = at.start as i32;
         unsafe {
             let text = decode(*text, n, self.typeface().is_some())?;
-            let n = text.encode_utf16().count();
-            require(self.document.borrow().fits(at.len(), n))?;
-            if query {
+            let last = if query {
                 self.check_line_breaks(&text)?;
+                let (_, units) = self
+                    .document
+                    .borrow()
+                    .fitting(at.len(), &text)
+                    .map_err(position)?;
+                first + units as i32
             } else {
                 *change = self.replace(at, &text, Kind::Atomic)?.ok_or(E_INVALIDARG)?;
-            }
+                (*change).acpNewEnd
+            };
             if flags != TS_IAS_NOQUERY {
                 *start = first;
-                *end = first + n as i32;
+                *end = last;
             }
         }
         Ok(())
@@ -1337,6 +1400,7 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
             return Ok(false.into());
         }
         self.OnUpdateComposition(view, windows_core::Ref::default())?;
+        self.edits.borrow_mut().push(Update::Start);
         if let Some(history) = self.history.borrow_mut().as_mut() {
             history.begin(State::capture(self, &self.document.borrow()));
         }
@@ -1374,9 +1438,9 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
     }
     fn OnEndComposition(&self, _: Ref<ITfCompositionView>) -> Result<()> {
         // The picker can still set its final caret or read its text in
-        // this lock. Restore text and selection together after it returns.
-        if self.lock.get() != 0 && self.document.borrow().rejects_commit() {
-            self.rejecting.set(true);
+        // this lock. Correct text and selection together after it returns.
+        if self.lock.get() != 0 && self.document.borrow().correction().is_some() {
+            self.correcting.set(true);
             return Ok(());
         }
         self.finish_composition()
@@ -1387,23 +1451,33 @@ impl Store {
     fn finish_composition(&self) -> Result<()> {
         self.target.take();
         let final_text = self.final_text()?;
+        let restore = matches!(
+            self.document.borrow().correction(),
+            Some(crate::Correction::Restore)
+        );
         let edit = self.document.borrow_mut().mark(None).map_err(position)?;
+        if edit.is_some() {
+            if restore {
+                let (style, trailing, reveal) = self.before.get();
+                self.reveal.set(reveal.unwrap_or(Reveal::Caret));
+                self.style.set(style);
+                self.trailing.set(trailing);
+                self.column.take();
+            } else {
+                self.place_caret(caret());
+            }
+        }
         if let Some(text) = final_text {
             self.report(CompositionEvent::Finalized(text));
         }
         if let Some(history) = self.history.borrow_mut().as_mut() {
             let state = State::capture(self, &self.document.borrow());
-            history.commit(state, edit.is_some());
+            history.commit(state, restore);
         }
         self.service_paint();
         if let Some(edit) = edit {
             let end = edit.replaced.start + edit.inserted.encode_utf16().count();
             let change = self.record_edit(edit, end);
-            self.column.take();
-            let (style, trailing, reveal) = self.before.get();
-            self.reveal.set(reveal.unwrap_or(Reveal::Caret));
-            self.style.set(style);
-            self.trailing.set(trailing);
             self.notify(Some(change), true)?;
         }
         Ok(())

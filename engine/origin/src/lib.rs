@@ -69,6 +69,7 @@ mod served_outcome_tests;
 mod served_tests;
 #[cfg(test)]
 mod set_places_tests;
+mod settle;
 mod styled;
 
 /// Adapt a plain [`Platform`] text measurer to [`StyledPlatform`] for [`CoreEngine`].
@@ -517,17 +518,7 @@ impl Collecting {
         }
         let before = self.engine.next_turn_index();
         let verdict = report(&mut self.engine);
-        self.after_turns(before);
-        let height = self.engine.viewport_height();
-        if height != self.viewport.height {
-            self.viewport.height = height;
-            if let Some(hook_rc) = self.hook.as_ref() {
-                let mut hook = hook_rc.borrow_mut();
-                let due = hook.state.set_viewport(height as f64);
-                hook.due |= due;
-            }
-        }
-        self.publish_owed();
+        self.settle(before);
         verdict
     }
 
@@ -991,6 +982,11 @@ impl Collecting {
                 window_answer(Ok((runner_head(window.head), rows)))
             }
         })
+    }
+
+    /// Restore the installation's saved answers before the collection publishes its first rows.
+    pub fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
+        self.open_selected_with(url, |engine, url| engine.open_kept(url, kept))
     }
 
     /// Open with account-keyed `keep` answers (`LLP 1172.009` step 3) without linking any auth crate.

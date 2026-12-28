@@ -301,7 +301,7 @@ no entries. If no modules qualify, the table is empty.
 | `web.rust-bake-reply` | Answer each query with exactly one plan value. Arguments and replies are bounded at 16 MiB. |
 | `web.rust-bake-history` | Answer the same query with the same reply every time. The build asks a fresh instance and a retained one and refuses when their replies differ. |
 | `web.usage` | Use `exact --static-web build APP --out DIRECTORY`. Start fragment ids with an ASCII letter or `_`, then use ASCII letters, digits, `_` or `-`. |
-| `web.route-not-separate` | A route in `web_routes.separate` is still in another page. Remove what the message says blocks the split, draw the route in its own `if top(nav).name == "…"`, or remove it from the list. A page behind a route guard carries the view of every route, because the guard can open another page. An app with a guard on one route therefore cannot list another. |
+| `web.route-not-separate` | A route in `web_routes.separate` is still in another page. Remove what the message says blocks the split, draw the route in its own `if top(nav).name == "…"`, or remove it from the list. An app with route guards can list a route unless a rule in the message blocks the split. Cookie sign-in, browser sign-in and server-driven views are such rules. |
 | `web.region-fallback` (warning) | The build published the full route session. To publish active regions, fix the reason given for refusing the region build. |
 | `web.share-target-get` (warning) | The static site receives shares by GET. Use distinct query parameter names for the shared title, text and URL. The web manifest omits file fields. |
 | `web.motion-ignored` (warning) | The browser skips an exit when it cannot copy the element faithfully, and moves a `dialog` or a popover immediately. The warning identifies the declaration. See [elements and styles](ELEMENTS-AND-STYLES.md). |
@@ -330,13 +330,17 @@ reads its neutral metrics for `inset-grouped`, `grouped` and `plain`. Authored
 styles take precedence.
 
 To get a trailing forward chevron automatically, give a `link` row an
-`href` and a single `text` child for its title. You can put a `symbol:`
-image before the title, even inside an `if`. A leading checkmark or
-forward chevron suppresses the automatic chevron.
+`href` and either a single `text` child for its title or a `dl` with one
+`dt` and one `dd`. You can put a `symbol:` image before the title or
+`dl`, even inside an `if`. A leading checkmark or forward chevron
+suppresses the automatic chevron.
 
 Exact checks the row at build time. It ignores children with a literal
-`display="none"`. An extra child, such as a subtitle or your own trailing
-chevron, prevents the automatic chevron even when an `if` hides it.
+`display="none"`. A [`Count`](../docs/site/pages/interactions.md#show-a-count-on-a-link)
+at the end of the row (including inside an `if` or `match`) keeps the
+automatic chevron. Any other child after the title or `dl`, such as a
+subtitle or your own trailing chevron, prevents the automatic chevron
+even when an `if` hides it.
 
 On an `inset-grouped` list, set `cardInset` to a nonnegative number literal
 to fix both side margins of each card. Header and footer padding defaults
@@ -454,7 +458,9 @@ Keep the default route documents when each link should show its own markup
 before JavaScript arrives. With `"web_routes": {"client_shell": true}` in
 `app.json`, client routes share the root page's initial markup. A URL with
 its own document for a page head or a `web_entries` entry keeps that document
-and shares the scripts.
+and shares the scripts. A `render=request` route opens in the client from the
+published files, and a server can [render it](#request-rendering) into the same document.
+The shell refuses `render=build` routes.
 
 On eligible release builds, the shell requests the linked view and the
 shared runtime together. A stack can also load views for earlier visits.
@@ -603,7 +609,9 @@ fetches none of those answers again until a `refresh`.
 - An interactive document holds each whole reply, with the fields that the page does not show. Call only sources whose reply any visitor may read. A successful answer over 512 KiB stays out: the browser fetches it, and `answer.left_out` names the resource for your development log. An answer that a guard waits for is always in the document. The browser stores the answer of a `keep` resource as if it had fetched it, unless your `Upstream` headers say `Cache-Control: no-store` or `Vary: *`.
 - If a reply fails, does not decode or has another shape, the interactive document holds only its status or the kind of failure. It adds `code` and `reason` when the app reads `failure(resource)`. The browser has a `message` only for an HTTP status.
 - Send each interactive document only for the address it was rendered for. At another address the browser starts a client page, and a guarded page stays out of sight until its guard is asked there.
-- Serve the published files of the same build beside interactive documents. Preparation also refuses paginated resources, live replies and a client shell for them. `None` also means that the app has no HTTP data, so the published page is complete.
+- An interactive page with a paginated resource holds its first page, and the browser asks for the next one when the list needs it. A `live` resource shows its answer, and the browser asks again a second later. If the reply had an `ETag`, that request sends it. In an app with `web_routes.client_shell`, a route with `render=request` starts from the shell's document, with its own markup.
+- The browser preloads up to two images that the rendered page shows with `fetchpriority="high"`. Their sources can come from the answers.
+- Serve the published files of the same build beside interactive documents. `None` also means that the app has no HTTP data, so the published page is complete.
 - Documents from `render_compiled` contain no activation script. If a page with a script can open the route without loading a document, they carry about 100 bytes for Back after a reload. Use ordinary links. A view with button handlers needs `render_interactive`. A guard that reads persisted state or an account runs in the browser. The renderer refuses an app with app calls or account data even when the page does not display them, and `render_compiled` also one with persisted state, timers, viewport or clock reads.
 - `render_interactive` cannot know the reader's window, time zone or stored state. The document shows their first values, as a `render=build` page does, and the browser settles them. It also fetches a resource whose arguments, `for` list or `when` read `exactViewport()`, `exactTime()` or `exactPage()`. `answer.left_out` names it if the first view asks for it.
 - Handle an unavailable answer on the page you send with `failed(first) ? "Unavailable" : first.value` to keep the page status. For details, match `failure(first)` and read its `code` and `reason` fields. If only a covered page or an unselected tab handles the failure, the server returns 502.
@@ -700,7 +708,34 @@ component App:
 
 Browser Back and Forward play the same 280 ms slide when they remove or add one visit. A new navigation can interrupt it. The browser suspends pointer hits on the captured page during the slide. Turning on reduced motion ends a running slide and skips new ones. Browsers without typed view transitions change pages immediately.
 
-Use one standalone client stack without tabs, splits or modal routes. Document loads, links and actions that also change other state keep their usual behavior. Omit `transition` for native targets or to publish without the slide script and CSS.
+A route can say how it enters and leaves with [`::view-transition-new` and `::view-transition-old`](../docs/site/pages/motion.md#choose-how-a-screen-opens-and-closes), with or without `transition`. Its blocks win over the slide. They need the same stack and the same direct press as the slide, and without `"transition": "slide"` they also play on pages with `navigationPresentation="fullscreen"`. Elsewhere the page changes at once, and `exact check web` accepts it.
+
+Use one standalone client stack without tabs, splits or modal routes. Document loads, links and actions that also change other state keep their usual behavior. Other hosts ignore `transition`. Without it or route blocks, the publication has no slide script or CSS.
+
+An element with the same `sharedElement` name on both pages [moves from one place to the other](../docs/site/pages/motion.md#move-an-element-on-the-web) during the slide.
+
+### Fade between pages in one document
+
+To fade each page out while the next one fades in, set `transition` to `"fade"` in the web app’s `app.json`.
+
+```json
+{
+  "app": {"id": "dev.exact.pages", "name": "Pages"},
+  "web_routes": {"client_shell": true, "transition": "fade"}
+}
+```
+
+The fade needs no change to the views. It takes 200 ms and plays for:
+
+- `push`, `replace`, `back`, `go` and `select` from a press, also if the action changes other state
+- links, also with their own `press`, and the browser’s Back and Forward buttons
+- pages in tabs and splits, and `modal` and `fullscreen` pages
+
+Scroll and focus are in place when the new page starts to show, and the new page takes clicks at once. A click or another visit ends the fade. If a page’s view has still to load, the fade starts once it is there. A `replace` that changes only the query keeps the page, so nothing fades, unless the value is marked `identity`.
+
+The page changes at once with reduced motion on and in a browser without [typed view transitions](https://developer.mozilla.org/en-US/docs/Web/CSS/:active-view-transition-type). It also does if the action runs a command, sends a mutation or takes a value from the press event, and if no press started the visit, as with a timer. A press on an action that a component received as a prop can change it at once too, because that action can differ at each use of the component.
+
+In an app with one stack, a route’s own [`::view-transition-new` and `::view-transition-old`](../docs/site/pages/motion.md#choose-how-a-screen-opens-and-closes) win over the fade when a visit opens or closes one page. A `replace` fades. Other hosts ignore `transition`. An app that does not set it to `"fade"` publishes no code for the fade. A `sharedElement` needs the [slide](#slide-between-pages-in-one-document).
 
 ## Elements and input
 
@@ -1011,7 +1046,9 @@ A standalone document can read `width`, `height`, `pointer`, `devicePosture`,
 `hover: string` and `anyHover: string` follow the `(hover: hover)` and `(any-hover: hover)`
 media queries, and `anyPointer: string[]` lists the `any-pointer` keywords that match.
 `visualViewport` is a record of `width`, `height`, `offsetLeft`, `offsetTop` and `scale`, read
-from `window.visualViewport` at most once a frame. A page with no read adds no listener.
+from `window.visualViewport` at most once a frame. `orientationType: string` and
+`orientationAngle: number` are `screen.orientation.type` and `.angle`, and follow its `change`
+event in the same update as the new `width` and `height`. A page with no read adds no listener.
 `accessibilityTextSize: bool` is always false. Browsers have no native text size categories.
 `arrangementAvailable: bool` is false. Use the authored pane layout in a browser.
 `differentiateWithoutColor: bool` and `showBorders: bool` are false. Browsers have no such

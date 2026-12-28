@@ -2,25 +2,28 @@ package exact.android
 
 // A press, a scroll report and a gesture reach the session on its owner thread.
 
+/** Opens the picker of an input, for a press or `showPicker`. Returns whether [node] has one. */
+internal fun ExactActivity.openPicker(rev: Long, node: Int, gen: Int): Boolean {
+    if (FILE_INPUTS && chooseFiles(node, gen)) return true
+    val commit = { value: String ->
+        checkInputFrame()
+        owner.execute {
+            val h = sessionHandle
+            if (h == 0L) return@execute
+            Native.text(h, rev, node, gen, value, false, nowMs())
+            drainOwner()
+        }
+    }
+    if (DATE_PICKERS && scene.showPicker(this, node, gen, darkMode, commit)) return true
+    if (!SELECT_MENUS) return false
+    val canvas = scene.nodes[node]?.let(dialogHost::sheetCanvasFor) ?: canvasView
+    return scene.showMenu(this, node, gen, darkMode, canvas, commit)
+}
+
 internal fun ExactActivity.dispatchPressOnOwner(rev: Long, node: Int, gen: Int) {
     endComposition()
     checkInputFrame()
-    if (DATE_PICKERS || SELECT_MENUS) {
-        val commit = { value: String ->
-            checkInputFrame()
-            owner.execute {
-                val h = sessionHandle
-                if (h == 0L) return@execute
-                Native.text(h, rev, node, gen, value, false, nowMs())
-                drainOwner()
-            }
-        }
-        if (DATE_PICKERS && scene.showPicker(this, node, gen, darkMode, commit)) return
-        if (SELECT_MENUS) {
-            val canvas = scene.nodes[node]?.let(dialogHost::sheetCanvasFor) ?: canvasView
-            if (scene.showMenu(this, node, gen, darkMode, canvas, commit)) return
-        }
-    }
+    if ((DATE_PICKERS || SELECT_MENUS || FILE_INPUTS) && openPicker(rev, node, gen)) return
     owner.execute {
         val h = sessionHandle; if (h == 0L) return@execute
         externalLink.dispatchPress(this, appHandle, h, rev, node, gen, nowMs())

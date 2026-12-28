@@ -578,7 +578,9 @@ impl ObservedNode {
                 (epoch, run)
             });
         let same_epoch = epoch == caller.epoch;
-        let same_run = run == caller.run && (same_epoch || caller.joined);
+        // Under a serial shared since before the box changed, an old question may no longer count.
+        // The record starts again, and as an earlier run's questions are gone, it is incomplete.
+        let same_run = run == caller.run && same_epoch;
         // A record with standing questions has no pending run.
         let questions = match pending {
             _ if !same_run && !same_epoch => 0,
@@ -591,7 +593,7 @@ impl ObservedNode {
             same_run,
             replaced: caller.joined
                 && !same_run
-                && (caller.earlier || run == 0 || run > caller.run),
+                && (caller.earlier || run == 0 || run >= caller.run),
         }
     }
     fn miss(&mut self, stands: bool) {
@@ -600,6 +602,13 @@ impl ObservedNode {
             _ if stands => Missed::Standing,
             _ => Missed::Asked,
         };
+    }
+    /// Whether the parent has asked for layouts at different widths.
+    pub(super) fn asked_at_several_widths(&self, arena: &FragmentArena) -> bool {
+        let width = |q: &ObservedEntry| Some(q.space(arena)?.available[0]);
+        let mut widths = self.questions.iter().filter_map(width);
+        self.questions.len() > 1
+            && (widths.next()).is_some_and(|first| widths.any(|other| other != first))
     }
     /// Whether `run_serial` made `layout`.
     fn made(&self, layout: FragmentId) -> bool {
@@ -652,10 +661,10 @@ pub(crate) fn parent_summary_eq(style: &BoxStyle, a: &Fragment, b: &Fragment) ->
             && style.overflow[1] == Overflow::Visible)
         || a.break_token.is_some()
         || b.break_token.is_some();
-    // A flex column adds the captions of a table to its flex basis or height. One that changes
-    // in content of the same height moves the rows, or itself.
-    let captions_observable =
-        style.display == Display::Table && !(style.flex_basis.is_auto() && style.size[1].is_auto());
+    // A flex column adds the captions of a table to its flex basis, its height or the height by
+    // its ratio. One that changes in content of the same height moves the rows, or itself.
+    let captions_observable = style.display == Display::Table
+        && !(style.flex_basis.is_auto() && style.size[1].is_auto() && style.aspect_ratio.is_none());
     fn offsets(f: &Fragment) -> impl Iterator<Item = LayoutPoint> + '_ {
         f.children.iter().map(|child| child.offset)
     }
@@ -684,8 +693,39 @@ impl crate::job::JobState {
         if let Some(mark) = self.bookmarks.get(&node).filter(|m| m.fragment == layout) {
             return Some(mark.serial);
         }
+        if let Some(run) = self.txn.recorded_at_once(layout) {
+            return Some(run);
+        }
         let &serial = self.txn.isolated.get(&node)?;
-        (self.arena.with(layout, |f| f.key.1) == tree.epoch(node)).then_some(serial)
+        let made = self.arena.with(layout, |f| f.key.1) == tree.epoch(node);
+        #[cfg(debug_assertions)]
+        if made {
+            self.assert_below(node, layout, serial);
+        }
+        made.then_some(serial)
+    }
+
+    /// Each child recorded for `run` was asked what its layout in `layout` answers. It may have
+    /// answered that twice.
+    #[cfg(debug_assertions)]
+    fn assert_below(&self, node: NodeKey, layout: FragmentId, run: u64) {
+        let children: Vec<_> = self.arena.with(layout, |f| {
+            f.children.iter().map(|child| child.fragment).collect()
+        });
+        let answer = |id| self.arena.with_space(id, |f, space| (f.size, *space));
+        for id in children {
+            let child = self.arena.with(id, |f| f.node);
+            let Some(obs) = self.caches.observation(&child) else {
+                continue;
+            };
+            assert!(
+                obs.parent() != Some(node)
+                    || obs.parent_run != run
+                    || obs.missed != Missed::Nothing
+                    || obs.layouts().any(|asked| answer(asked) == answer(id)),
+                "{node:?} takes a run that asked {child:?} for another layout"
+            );
+        }
     }
     /// The serial a layout run of `node` for `caller` shares with the runs whose layouts
     /// `caller` still holds: the records of the children then cover them all.
@@ -778,6 +818,11 @@ impl crate::job::JobState {
             };
             // Nobody reads the boxes inside a measure.
             let measure = kind == CacheKind::Measure;
+            // Where only a layout run asked those for it, they lose that at the next run. From the
+            // cache, it would be taken for a measure of its own, which they hold on to.
+            if measure && !self.holds_measured(node, asked) {
+                continue;
+            }
             let answer = if asked == old || measure {
                 let answer = if asked == old { new } else { asked };
                 arena.retain(answer);
@@ -807,6 +852,26 @@ impl crate::job::JobState {
         if let Some(mark) = self.bookmarks.get_mut(&node).filter(|m| m.fragment == old) {
             mark.fragment = new;
         }
+    }
+
+    /// Whether the children in `measure`, an answer of `node`, hold what the run that made it
+    /// asked. What stands in them can be of another width.
+    fn holds_measured(&self, node: NodeKey, measure: FragmentId) -> bool {
+        let arena = &self.arena;
+        arena.with(measure, |f| {
+            f.children.iter().all(|placed| {
+                let (child, space) = arena.with(placed.fragment, |f| (f.node, f.key.0));
+                let asked = |entry: &ObservedEntry| {
+                    matches!(*entry, ObservedEntry::Box(_, _, asked, id) if asked.space(arena, id) == space)
+                };
+                let obs = self.caches.observation(&child);
+                child.is_anonymous_text()
+                    || obs.filter(|obs| obs.parent() == Some(node)).is_some_and(|obs| {
+                        let standing = &obs.questions.as_slice()[..obs.standing.into()];
+                        standing.iter().any(asked)
+                    })
+            })
+        })
     }
 
     /// `layout` with what each child now answers to the same question, for the caller to
@@ -892,6 +957,10 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
     ) {
         if node.is_anonymous_text() || caller.is_some_and(|c| c.node == node) {
             return;
+        }
+        #[cfg(debug_assertions)]
+        if let FrameAnswer::Layout(id) = answer {
+            self.assert_not_forgotten(node, id);
         }
         let style_ineligible = |ps: Solver, s: &BoxStyle| {
             s.display == Display::Contents
@@ -1000,13 +1069,17 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
                                                     parent_run: old_run,
                                                 });
                                             }
-                                        } else {
+                                            return;
+                                        }
+                                        // The run that waits joins this one after the turn, when
+                                        // nobody knows any more what was only asked again.
+                                        if !self.state.deferred.beside_waiting {
                                             self.state.txn.pending_obs.insert(
                                                 node,
                                                 (parent_epoch, parent_run, next as u8),
                                             );
+                                            return;
                                         }
-                                        return;
                                     } else if asked_again(
                                         &qs[..matched],
                                         last_layout(&qs[..matched]),
@@ -1035,6 +1108,10 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
             ) => Some((id, ck == CacheKind::Layout)),
             _ => None,
         };
+        // A run of the box has asked its children again.
+        if layout.is_some() && node_run.is_some() && !self.state.txn.isolated.is_empty() {
+            self.state.txn.isolated.remove(&node);
+        }
         // The run that made the layout, where it is known.
         let made = layout
             .and_then(|(id, _)| node_run.or_else(|| self.state.saved_by(self.tree, node, id)));
@@ -1227,6 +1304,7 @@ impl<T: LayoutTree> crate::job::Asking<'_, T> {
                     obs.questions.move_to(at, usize::from(obs.standing));
                     obs.standing += 1;
                     self.state.any_standing = true;
+                    self.state.stands_anew = true;
                 }
             }
         }

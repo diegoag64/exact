@@ -128,7 +128,7 @@ extension CAAnimation {
     self.owner = nil
   }
 
-  func painted(_ target: CALayer, reduced: Bool) {
+  func painted(_ target: CALayer, reduced: Bool, still: Bool = false) {
     let shape = target as? CAShapeLayer
     let end = shape == nil ? target.backgroundColor : shape?.fillColor
     defer {
@@ -155,7 +155,7 @@ extension CAAnimation {
       }
       return
     }
-    guard timing.duration + timing.delay > 0 else {
+    guard !still, timing.duration + timing.delay > 0 else {
       cancel()
       return
     }

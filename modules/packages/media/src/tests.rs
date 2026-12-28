@@ -542,6 +542,22 @@ fn step_reducer(
     reducer.step(&state, &input, &env)
 }
 
+#[test]
+fn still_photo_returns_a_private_jpeg() {
+    let (_, effects) = reply_at(&MediaReducer.initial_state(), STILL_PHOTO, 0);
+    let [ReducerEffect::Reply {
+        result: Ok(path), ..
+    }] = effects.as_slice()
+    else {
+        panic!("expected a photo");
+    };
+    let path = path.as_str().unwrap();
+    assert!(
+        path.starts_with("app:/tmp/") && path.ends_with(".jpg"),
+        "{path}"
+    );
+}
+
 fn reply_at(
     state: &ReducerState,
     operation: &str,

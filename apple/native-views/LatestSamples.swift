@@ -59,7 +59,9 @@ final class ExactLatestSamples<Element: Sendable> {
     }
   }
 
-  func deliver(_ publish: @MainActor (Data) -> Bool, encode: @Sendable (Element) throws -> Data)
+  func deliver(
+    _ publish: @MainActor (Data) async -> Bool, encode: @Sendable (Element) throws -> Data
+  )
     async throws -> Data
   {
     defer { finish(flushing: false) }
@@ -73,7 +75,7 @@ final class ExactLatestSamples<Element: Sendable> {
       let sample = try result.get()
       // A newer frame or final flush can replace a sample, never a refusal.
       if pending != nil && frame == nil { continue }
-      guard publish(sample) else { throw CancellationError() }
+      guard await publish(sample) else { throw CancellationError() }
       last = sample
     }
     try Swift.Task.checkCancellation()
@@ -83,7 +85,7 @@ final class ExactLatestSamples<Element: Sendable> {
   }
 
   func observe(
-    _ input: _Concurrency.AsyncStream<Element>, _ publish: @MainActor (Data) -> Bool,
+    _ input: _Concurrency.AsyncStream<Element>, _ publish: @MainActor (Data) async -> Bool,
     encode: @Sendable (Element) throws -> Data
   ) async throws -> Data {
     try await observe(publish, encode: encode) { try await exactSamples(input, $0) }
@@ -91,14 +93,16 @@ final class ExactLatestSamples<Element: Sendable> {
 
   func observe(
     _ input: _Concurrency.AsyncThrowingStream<Element, any Swift.Error>,
-    _ publish: @MainActor (Data) -> Bool, encode: @Sendable (Element) throws -> Data
+    _ publish: @MainActor (Data) async -> Bool, encode: @Sendable (Element) throws -> Data
   ) async throws -> Data {
     try await observe(publish, encode: encode) { try await exactSamples(input, $0) }
   }
 
   private func observe(
-    _ publish: @MainActor (Data) -> Bool, encode: @Sendable (Element) throws -> Data,
-    read: @escaping @MainActor @Sendable (@MainActor (Element) throws -> Void) async throws -> Void
+    _ publish: @MainActor (Data) async -> Bool, encode: @Sendable (Element) throws -> Data,
+    read:
+      @escaping @MainActor @Sendable (@MainActor (Element) async throws -> Void) async throws ->
+      Void
   ) async throws -> Data {
     // An unfolding stream can stay suspended after cancellation. Retire the
     // request without waiting for the provider or keeping its context alive.

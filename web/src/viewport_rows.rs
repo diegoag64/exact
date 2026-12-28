@@ -64,10 +64,15 @@ pub(crate) fn viewport_admit(
                 Some(Field::ReducedMotion | Field::ReducedTransparency | Field::Fullscreen) => {
                     (TypeKind::Bool, "bool")
                 }
-                Some(Field::ColorScheme | Field::Contrast | Field::DisplayMode) => {
-                    (TypeKind::String, "string")
+                Some(
+                    Field::ColorScheme
+                    | Field::Contrast
+                    | Field::DisplayMode
+                    | Field::OrientationType,
+                ) => (TypeKind::String, "string"),
+                Some(Field::KeyboardHeight | Field::SafeArea(..) | Field::OrientationAngle) => {
+                    (TypeKind::Number, "number")
                 }
-                Some(Field::KeyboardHeight | Field::SafeArea(..)) => (TypeKind::Number, "number"),
                 Some(Field::PixelRatio) => {
                     if ty.kind == TypeKind::Option
                         && ty
@@ -290,6 +295,24 @@ fn gate(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
 // A document has no native view hierarchy. Preserve absent readings and
 // the declared field order without issuing requests or measuring the DOM.
 fn geometry_platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    if plan.str(row.source) == "exactGeometry"
+        && plan.type_(row.ty).fields.iter().any(|id| {
+            let field = plan.field(id);
+            plan.str(field.name) == "scroll"
+                && plan
+                    .type_(field.ty)
+                    .elem
+                    .is_some_and(|ty| plan.field_index(ty, "phase").is_some())
+        })
+    {
+        return Err(
+            "Only iOS reports `scroll.phase`. Remove `phase` from this geometry shape on the web."
+                .into(),
+        );
+    }
+    if exact_core_plan::geometry_size_classes(plan, row) {
+        return Err("Only iOS reports horizontalSizeClass and verticalSizeClass. Omit these fields on the web or use a CSS container query for a size breakpoint.".into());
+    }
     let absent = exact_core_plan::unmounted_geometry(plan, row).ok_or_else(|| {
         format!("`resources.geometry-fields`: use a literal target and only fields that `{}` answers. A reading that can be absent is optional.", plan.str(row.source))
     })?;

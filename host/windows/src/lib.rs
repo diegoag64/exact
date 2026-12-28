@@ -269,6 +269,7 @@ const fn media_tables<C: Sources>(tables: NativeTables) -> NativeTables {
     #[cfg(feature = "before-unload")]
     let tables = tables.with_before_unload();
     let tables = tables
+        .with_pointer_events()
         .with_media_time(C::MEDIA_TIME)
         .with_media_seek(C::MEDIA_SEEK)
         .with_media_rate(C::MEDIA_RATE)
@@ -540,6 +541,8 @@ impl Program {
         };
         // The checks below read a sound plan, and name an unsupported construct for Windows.
         let plan = plan.into_plan();
+        #[cfg(feature = "forms")]
+        let links = links.with_windows_fields(C::FORMS);
         let admitted = Host::<C>::admit(plan.clone(), links);
         if admitted.is_err() {
             links.admit(&plan)?;
@@ -629,6 +632,8 @@ impl Program {
             ("scrollIntoView", 7) if cfg!(feature = "list-seek") => false,
             #[cfg(feature = "range-text")]
             ("setRangeText", 2 | 4 | 5) if C::INPUTS != 0 => false,
+            #[cfg(feature = "forms")]
+            ("setSelectionRange", 3 | 4) if C::FORMS => false,
             ("copyText", 1) if writer => false,
             #[cfg(feature = "outside")]
             ("openURL" | "setScheme", 1) | ("blur", 0) if C::OUTSIDE => false,
@@ -652,11 +657,14 @@ impl Program {
                 "Windows preview cannot execute the host command {command}"
             ));
         }
-        if plan.bindings.iter().any(|binding| {
-            binding.kind == exact_plan::BindingKind::Prop
-                && binding.id == exact_core_plan::vocab::PropId::Target as u16
+        let targets = |node: &exact_plan::NodesRow| {
+            use exact_core_plan::{node_bindings, vocab::PropId, BindingKey};
+            node_bindings(&plan, node).any(|b| b.is_prop(PropId::Target))
+        };
+        if (plan.nodes.iter()).any(|n| {
+            targets(&n) && !exact_core_plan::opens_browser(&plan, &n, &["https://", "http://"])
         }) {
-            return Err("Windows preview does not support link targets".into());
+            return Err("Windows preview opens only web addresses with a link target".into());
         }
         let admitted = admitted?;
         #[cfg(all(windows, feature = "tray"))]
@@ -1080,7 +1088,7 @@ impl<C: Sources> Display<C> {
     }
 
     fn read(&mut self, message: Message) -> Result<Option<Input>, String> {
-        let input = self.view.accept(&message);
+        let input = self.view.accept_for::<C>(&message);
         #[cfg(feature = "web")]
         let input = {
             let view = &mut self.view;

@@ -458,11 +458,11 @@ fn move_with_clipboard_or_world_message_drains_commands_alongside_posn() {
     //    tryDrawSimpleNode, and ExactActivity must not skip reset or early-acknowledge.
     let canvas_kt = include_str!("../app/src/main/java/exact/android/ExactCanvasView.kt");
     let draw_node_body = canvas_kt
-        .split_once("private fun drawNode(")
+        .split_once("internal fun drawNode(")
         .expect("drawNode in ExactCanvasView.kt")
         .1
-        .split_once("fun drawNodeBody(")
-        .expect("drawNodeBody after drawNode")
+        .split_once("fun drawChildren(")
+        .expect("drawChildren after drawNode")
         .0;
     assert!(
         draw_node_body.contains("tryDrawSimpleNode("),

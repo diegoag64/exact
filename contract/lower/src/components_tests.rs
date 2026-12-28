@@ -434,24 +434,18 @@ component Retry(label: string, retry: action)
         assert_eq!(lower(&src).component_uses.len(), 2, "{src}");
     }
 
-    for src in [
-        source.replace(
-            "    button press=retry",
-            r#"    column
+    // A child and a statement supply the parameters too.
+    let passed = source.replace(
+        "    button press=retry",
+        r#"    column
       Child(label=label, retry=retry)
 component Child(label: string, retry: action)
   view
     button press=retry"#,
-        ),
-        unbound(&local).replace("retry()", "retry(2)"),
-    ] {
-        let (_, census) = lower_with_census(&src, None, crate::ComponentTier::Frames, true);
-        assert_eq!(
-            census.unwrap().components[0].rejection_reason.as_deref(),
-            Some("incomplete-types-or-impure-action"),
-            "{src}"
-        );
-    }
+    );
+    assert_eq!(lower(&passed).component_uses.len(), 3);
+    let stated = unbound(&local).replace("retry()", "retry(2)");
+    assert_eq!(lower(&stated).component_uses.len(), 2);
 }
 
 // A shared body's width query read `@exact_rm` through the `Ref::Resource(u32::MAX)`
@@ -1064,6 +1058,7 @@ component Chip
         None,
         &mut Default::default(),
         &Default::default(),
+        None,
         &mut work,
     );
     assert_eq!(prepared.unwrap().defs.len(), 1);
@@ -1384,5 +1379,89 @@ component Dot(name: string, size: number):
         );
         let (plan, _) = lower_with_census(&source, None, crate::ComponentTier::Frames, false);
         assert_eq!(plan.component_uses.len(), shared, "{start} {style}");
+    }
+}
+
+#[test]
+fn publication_reuses_each_selection_and_literal_style() {
+    for (extra, expansions) in [("", 1), ("      Icon(tint=shade)", 2)] {
+        let source = format!(
+            r##"component App:
+  state shade = "red"
+  view:
+    column width=321:
+      Icon(tint="red")
+      Icon(tint="blue")
+{extra}
+      Label(flag=false)
+component Label(flag: bool):
+  view:
+    column:
+      if flag:
+        text "Discard"
+      else:
+        text "Keep"
+component Icon(tint: string):
+  view:
+    svg width=16 height=16 viewBox="0 0 24 24" color=tint:
+      path d="M2 2h20v20H2z" fill="currentColor"
+"##
+        );
+        crate::components_admit::EXPANSIONS.set(0);
+        crate::cx::STYLE_PROBES.set(0);
+        let (plan, _) = lower_with_census(&source, None, crate::ComponentTier::Frames, false);
+        assert_eq!(plan.component_uses.len(), 2);
+        assert!(!plan.strings.iter().any(|s| s == "Discard"));
+        assert_eq!(crate::components_admit::EXPANSIONS.get(), expansions);
+        // The column width and both SVG dimensions are checked once each.
+        assert_eq!(crate::cx::STYLE_PROBES.get(), 3);
+    }
+}
+
+#[test]
+fn settled_grouped_labels_keep_the_else_text() {
+    for (condition, written) in [
+        ("flag", "false"),
+        ("!enabled", "!true"),
+        (r#"name == "b""#, r#""a" == "b""#),
+    ] {
+        for tag in ["header", "footer"] {
+            let source = format!(
+                r#"component App:
+  view:
+    Labels(flag=false, enabled=true, name="a")
+component Labels(flag: bool, enabled: bool, name: string):
+  view:
+    list listStyle="inset-grouped":
+      section:
+        {tag}:
+          if {condition}:
+            text "Excluded"
+          else:
+            text "Visible"
+      section:
+        {tag}:
+          if {written}:
+            text "Other"
+          else:
+            text "Written"
+"#
+            );
+            let file = designed(&source, None);
+            let mut checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+            assert!(checked.expanded.decided_arms);
+            for publish in [false, true] {
+                checked.expanded.decided_arms = publish;
+                let analysis = contract_analyze::check(&checked).unwrap();
+                let plan = crate::lower(&checked, &analysis, None).unwrap();
+                assert!(plan.strings.iter().any(|s| s == "Written"), "{source}");
+                assert!(plan.strings.iter().any(|s| s == "Visible"), "{source}");
+                assert_eq!(
+                    plan.strings.iter().any(|s| s == "Excluded"),
+                    !publish,
+                    "{source}"
+                );
+            }
+        }
     }
 }

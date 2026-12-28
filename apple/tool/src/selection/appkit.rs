@@ -101,11 +101,10 @@ pub fn worker_font_weights(plan: &Plan) -> Vec<u32> {
 }
 
 pub fn uses_shared_editor(plan: &Plan) -> bool {
-    super::fields::inputs(plan).any(|node| {
+    super::fields::line_fields(plan).any(|node| {
         !node_props(plan, &node).any(|b| {
             let literal = || super::literal_string(plan, b.expr);
             match PropId::from_wire(b.id) {
-                Some(PropId::SemanticTag) => literal() == Some("textarea"),
                 Some(PropId::Type) => literal() == Some("password"),
                 Some(PropId::Multiple) => true,
                 _ => false,

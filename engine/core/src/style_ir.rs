@@ -25,7 +25,7 @@ mod value;
 mod wire;
 use crate::CoreFault::{self, MalformedStyle};
 use alloc::{rc::Rc, sync::Arc, vec::Vec};
-pub use face::TextFace;
+pub use face::{TextFace, TITLE_FAMILY};
 pub use language::{Language, TEXT_LANGUAGE};
 pub use presentation::TextPresentation;
 pub use typography::{apply_text_transform, TypographyRows};
@@ -138,6 +138,10 @@ impl StylePropId {
     pub const FONT_VARIANT_CAPS: Self = Self(106);
     pub const SYMBOL_VARIANT: Self = Self(107);
     pub const ALLOWS_TIGHTENING: Self = Self(108);
+    /// The largest text size category of a subtree, an index in the schema's body sizes.
+    pub const MAX_TEXT_SIZE: Self = Self(109);
+    pub const CONTENT_TRANSITION: Self = Self(111);
+    pub const TEXT_DECORATION_COLOR: Self = Self(110);
     const INLINE_MASK: u128 =
         (1u128 << Self::INSET_INLINE_END.0) - (1u128 << (Self::PAD_INLINE_START.0 - 1));
     const LAST_SHARED: Self = if cfg!(exact_item_order) {
@@ -151,7 +155,13 @@ impl StylePropId {
     };
 
     const OVERSCROLLS: bool = cfg!(any(not(exact_core_product), exact_host_appkit));
-    const LAST: Self = if cfg!(exact_face_options) {
+    const LAST: Self = if cfg!(exact_numerals) {
+        Self::CONTENT_TRANSITION
+    } else if cfg!(exact_decoration_ink) {
+        Self::TEXT_DECORATION_COLOR
+    } else if cfg!(exact_text_limit) {
+        Self::MAX_TEXT_SIZE
+    } else if cfg!(exact_face_options) {
         Self::ALLOWS_TIGHTENING
     } else if cfg!(exact_theme_modes) {
         Self::MODE
@@ -176,6 +186,9 @@ impl StylePropId {
             Self::FONT_VARIANT_CAPS | Self::SYMBOL_VARIANT | Self::ALLOWS_TIGHTENING => {
                 cfg!(exact_face_options)
             }
+            Self::MAX_TEXT_SIZE => cfg!(exact_text_limit),
+            Self::CONTENT_TRANSITION => cfg!(exact_numerals),
+            Self::TEXT_DECORATION_COLOR => cfg!(exact_decoration_ink),
             _ => self.0 >= 0x8000 || (Self::WIDTH.0..=Self::LAST_SHARED.0).contains(&self.0),
         }
     }
@@ -368,12 +381,13 @@ impl StylePropId {
             | Self::HYPHENS => {
                 matches!(v, Keyword(0..=2))
             }
-            Self::CONTROL_SIZE => matches!(v, Keyword(1..=4)),
+            Self::CONTROL_SIZE => matches!(v, Keyword(1..=5)),
             Self::CONTROL_CORNER_STYLE => matches!(v, Keyword(1..=6)),
             Self::BUTTON_STYLE => matches!(v, Keyword(1..=12)),
-            Self::TEXT_WRAP_STYLE | Self::WRITING_MODE | Self::FIELD_SIZING => {
-                matches!(v, Keyword(0..=1))
-            }
+            #[cfg(exact_numerals)]
+            Self::CONTENT_TRANSITION => matches!(v, Keyword(0..=2)),
+            Self::TEXT_WRAP_STYLE => matches!(v, Keyword(0..=2)),
+            Self::WRITING_MODE | Self::FIELD_SIZING => matches!(v, Keyword(0..=1)),
             Self::TEXT_TRANSFORM | Self::TEXT_BOX_TRIM => matches!(v, Keyword(0..=3)),
             Self::TEXT_BOX_EDGE => matches!(v, Keyword(0..=6)),
             Self::ASPECT_RATIO => match v {
@@ -390,6 +404,10 @@ impl StylePropId {
             Self::SYMBOL_VARIANT => matches!(v, Keyword(0..=1)),
             #[cfg(exact_face_options)]
             Self::ALLOWS_TIGHTENING => matches!(v, Keyword(0..=2)),
+            #[cfg(exact_text_limit)]
+            Self::MAX_TEXT_SIZE => matches!(v, Keyword(n) if named::body_at(n).is_some()),
+            #[cfg(exact_decoration_ink)]
+            Self::TEXT_DECORATION_COLOR => matches!(v, ColorPair(_)),
             #[cfg(exact_text_fit)]
             Self::TEXT_FIT => {
                 matches!(v, Factor(n) if f32::from_bits(n) > 0. && f32::from_bits(n) <= 100.)
@@ -416,7 +434,7 @@ impl StylePropId {
             {
                 true
             }
-            Self::MARGIN_TOP | Self::MARGIN_LEFT | Self::MARGIN_RIGHT
+            Self::MARGIN_TOP | Self::MARGIN_LEFT | Self::MARGIN_RIGHT | Self::PAD_TOP
                 if matches!(v, ControllerMargin(0..)) =>
             {
                 true
@@ -443,6 +461,17 @@ impl StylePropId {
             Self::COLOR => matches!(v, Color(_) | ColorPair(_) | ColorRole(1..)),
             Self::DISPLAY => matches!(v, Display(_)),
             Self::FLEX_DIRECTION => matches!(v, FlexDirection(_)),
+            // `safe` and `unsafe` positions.
+            Self::JUSTIFY | Self::ALIGN_CONTENT
+                if cfg!(exact_safe_alignment) && matches!(v, Keyword(17..=21 | 33..=37)) =>
+            {
+                true
+            }
+            Self::ALIGN_SELF | Self::JUSTIFY_ITEMS
+                if cfg!(exact_safe_alignment) && matches!(v, Keyword(18..=22 | 34..=38)) =>
+            {
+                true
+            }
             Self::JUSTIFY | Self::ALIGN_CONTENT => matches!(v, Keyword(0..=9)),
             p if p.border_width_side().is_some() => {
                 matches!(v, Hairline)
@@ -580,12 +609,19 @@ pub struct StyleIr {
 }
 impl StyleIr {
     pub fn compile(rules: &[StyleRule]) -> Result<Self, CoreFault> {
+        if cfg!(exact_text_root) {
+            if !rules.is_empty() && rules != [StyleRule::initial_content_box()] {
+                return Err(CoreFault::InvalidPlan);
+            }
+            return Ok(Self {
+                rules: copy_slice(rules)?,
+                subscriptions: Vec::new(),
+            });
+        }
         for rule in rules {
             rule.validate()?;
         }
-        let mut sorted = Vec::new();
-        sorted.try_reserve_exact(rules.len())?;
-        sorted.extend_from_slice(rules);
+        let mut sorted = copy_slice(rules)?;
         // Stable declaration order, including ties in a single declaration block.
         sorted.small_sort_by_key(|r| (r.specificity, r.order));
         let mut subscriptions = Vec::new();
@@ -838,6 +874,7 @@ impl ComputedStyle {
         matches!(self.margin[0], ControllerMargin(_))
             || matches!(self.margin[1], ControllerMargin(_))
             || matches!(self.margin[3], ControllerMargin(_))
+            || matches!(self.padding[0], ControllerMargin(_))
             || matches!(self.padding[1], ControllerPadding(..))
             || matches!(self.padding[3], ControllerPadding(..))
     }
@@ -991,6 +1028,8 @@ impl ComputedStyle {
             && self.display == other.display
             && self.font_size == other.font_size
             && self.text.precise_size == other.text.precise_size
+            // Calculations and native controls read the reader's size below this limit.
+            && self.text_limit() == other.text_limit()
             && self.system_line == other.system_line
             && self.text.weight == other.text.weight
             && self.text.face == other.text.face
@@ -1011,7 +1050,7 @@ impl ComputedStyle {
             && (self.tokens.0.as_ref().map(Arc::as_ptr) == other.tokens.0.as_ref().map(Arc::as_ptr)
                 || (self.extension(StylePropId::SAFE_AREA)
                     == other.extension(StylePropId::SAFE_AREA)
-                    && (!(cfg!(exact_button_metrics) || crate::layout_seam::BUTTON_SUBTITLES)
+                    && (!(cfg!(any(exact_host_appkit, exact_button_metrics)) || crate::layout_seam::BUTTON_SUBTITLES)
                         || (self.button_configuration() == other.button_configuration()
                             && self.control_corner_style() == other.control_corner_style()))
                     && self.extension(StylePropId::FIXED_CONTAINER)
@@ -1046,12 +1085,27 @@ impl ComputedStyle {
         })
     }
 
-    /// Whether this snap port or area has other scroll spacing than `old`.
+    /// Caption direction and scroll spacing can change without moving any box.
     #[cfg(exact_native)]
-    pub(crate) fn snap_respaced(&self, old: &Self) -> bool {
+    pub(crate) fn respaced(&self, old: &Self, kind: crate::layout_seam::LayoutKind) -> bool {
+        use crate::layout_seam::LayoutKind;
+        if matches!(kind, LayoutKind::Button | LayoutKind::ButtonBox)
+            && (self.flex_direction != old.flex_direction
+                || self.display != old.display
+                || self.written(StylePropId::DISPLAY) != old.written(StylePropId::DISPLAY)
+                || self.written(StylePropId::FLEX_DIRECTION)
+                    != old.written(StylePropId::FLEX_DIRECTION))
+        {
+            return true;
+        }
+        let document = cfg!(any(
+            exact_reader_edges,
+            all(exact_host_appkit, not(exact_core_product))
+        )) && kind == crate::layout_seam::LayoutKind::WebView;
         let spacing = [StylePropId::SCROLL_MARGIN, StylePropId::SCROLL_PADDING];
         let mut edges = spacing.as_flattened().iter();
-        self.snap() != 0 && edges.any(|&edge| self.extension(edge) != old.extension(edge))
+        (document || self.snap() != 0)
+            && edges.any(|&edge| self.extension(edge) != old.extension(edge))
     }
 
     /// Track stop changes even when the alignment and frame stay fixed.
@@ -1141,7 +1195,9 @@ impl ComputedStyle {
             self.font_size != other.font_size
                 || self.text.precise_size != other.text.precise_size
                 || self.system_line != other.system_line
-                || self.text.font() != other.text.font(),
+                || self.text.font() != other.text.font()
+                // A box with a text limit inherits the size at another body.
+                || cfg!(exact_text_limit) && self.named != other.named,
         ) << 1
             | u16::from(
                 self.direction != other.direction || self.text.directed() != other.text.directed(),
@@ -1296,6 +1352,12 @@ impl ComputedStyle {
             }
             // Explicit inheritance keeps both the parent's family and its dependency bit.
             (P::FONT_FAMILY, StyleValue::Auto) => {}
+            // It stays dependent on the parent, whose family wins.
+            (P::FONT_FAMILY, StyleValue::Keyword(TITLE_FAMILY)) => {
+                if self.text.face.family == 0 {
+                    self.text.face.family = TITLE_FAMILY;
+                }
+            }
             (P::FONT_FAMILY, StyleValue::Keyword(k)) => {
                 self.text.face.family = k;
                 self.inherits &= !(1 << 9);
@@ -1322,6 +1384,12 @@ impl ComputedStyle {
             (P::FONT_VARIANT_CAPS | P::SYMBOL_VARIANT | P::ALLOWS_TIGHTENING, v) => {
                 self.set_extension(p, v)?
             }
+            #[cfg(exact_text_limit)]
+            (P::MAX_TEXT_SIZE, v) => self.set_extension(p, v)?,
+            #[cfg(exact_numerals)]
+            (P::CONTENT_TRANSITION, v) => self.set_extension(p, v)?,
+            #[cfg(exact_decoration_ink)]
+            (P::TEXT_DECORATION_COLOR, v) => self.set_extension(p, v)?,
             #[cfg(exact_grid_rows)]
             (P::GRID_ROWS, v) => self.set_extension(p, v)?,
             #[cfg(exact_item_order)]

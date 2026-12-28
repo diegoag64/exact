@@ -298,6 +298,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-gpu-shader"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-surface",
+]
+
+[[package]]
 name = "exact-gpu-surface"
 version = "0.1.0"
 dependencies = [
@@ -320,6 +327,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "rustix",
+ "windows-sys",
 ]
 
 [[package]]
@@ -699,6 +707,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags",
+ "libc",
  "objc2",
  "objc2-core-foundation",
 ]

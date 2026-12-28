@@ -225,6 +225,7 @@ impl Pages {
         let current = prior.map_or(&self.state, |change| &change.state);
         let answered = prior.is_some_and(|change| change.answered);
         let open = match &resource.gate {
+            _ if demand == Demand::Close => false,
             None => true,
             Some(gate) => match run(gate, plan, scope).map_err(|t| t.asking(QuestionSite::Gate))? {
                 Value::Bool(open) => open,

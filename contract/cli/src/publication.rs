@@ -38,21 +38,22 @@ pub fn publish_plan_output<'a>(
     plan: Option<&'a [u8]>,
     publication: impl IntoIterator<Item = (&'a Path, Option<&'a [u8]>)>,
 ) -> Result<(), CompileError> {
-    let publication = publication
-        .into_iter()
-        .chain(plan.map(|bytes| (output, Some(bytes))));
-    publish(output, publication)
+    publish(output, plan, publication, None)
 }
 
-fn publish<'a>(
-    output: &Path,
+pub(crate) fn publish<'a>(
+    output: &'a Path,
+    plan: Option<&'a [u8]>,
     publication: impl IntoIterator<Item = (&'a Path, Option<&'a [u8]>)>,
+    collection: Option<(&'a Path, Option<&'a [u8]>)>,
 ) -> Result<(), CompileError> {
     let refuse = |error| output_error(output, error);
     let primary = absolute_file(output).map_err(refuse)?;
     let mut seen = BTreeSet::new();
-    let destinations = publication
+    let mut destinations = publication
         .into_iter()
+        .chain(collection)
+        .chain(plan.map(|bytes| (output, Some(bytes))))
         .map(|(given, bytes)| {
             let path = absolute_file(given).map_err(|error| output_error(given, error))?;
             if !seen.insert(path.clone()) {
@@ -76,6 +77,20 @@ fn publish<'a>(
         .map(|path| lock_output(path))
         .collect::<Result<Vec<_>, _>>()?;
     transaction.recover(&seen).map_err(refuse)?;
+    // Only the recovered plan and envelope, under both locks, can tell us whether
+    // the previous build owns the sibling file.
+    if let Some((path, replacement)) = collection {
+        let existing = optional(fs::symlink_metadata(path)).map_err(|e| output_error(path, e))?;
+        if existing.is_some_and(|meta| !meta.is_file() || !previous_collection(output, path)) {
+            if replacement.is_some() {
+                return Err(output_error(
+                    path,
+                    "this file does not belong to the previous plan. Move it or choose another output name",
+                ));
+            }
+            destinations.retain(|(_, (given, _))| *given != path);
+        }
+    }
     let artifacts = destinations
         .into_iter()
         .enumerate()
@@ -120,6 +135,28 @@ fn publish<'a>(
     // cleanup interrupted here without rolling it back.
     let _ = transaction.clean_committed(&journal);
     Ok(())
+}
+
+fn previous_collection(output: &Path, path: &Path) -> bool {
+    use exact_plan::collection::{Admission, CollectionPlan, MAGIC};
+
+    if !output.is_file() {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut bytes = vec![0; MAGIC.len()];
+    if file.read_exact(&mut bytes).is_err()
+        || bytes != MAGIC
+        || file.read_to_end(&mut bytes).is_err()
+    {
+        return false;
+    }
+    let Ok(old) = CollectionPlan::decode(&bytes, Admission::Open) else {
+        return false;
+    };
+    fs::read(output).is_ok_and(|plan| old.plan().encode() == plan)
 }
 
 fn publication_path(path: &Path, suffix: &str) -> PathBuf {

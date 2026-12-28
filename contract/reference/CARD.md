@@ -123,6 +123,7 @@ AnswerTile(label="Paris", status="idle", press=pick("Paris"), testId="paris")
 test steps (app.test.contract; contract/reference/docs/contract-grammar.md)
 expect refusal "saved"
 tap "id" (… contextmenu)
+tap "id" action "name"
 type "id" "text"
 type "id" key "Enter"
 expect text "id" == "…"
@@ -187,7 +188,7 @@ a timer: `every(ms, act)` repeats, `after(ms, act)` once. `vocab timers`: `wait=
   text(`${now}`)
 keeping a value: Root `state` ≤16 KB (number, string, bool, option, list). Store records in a source (`files-and-grants`).
   state units = "C" persist
-colour: Keep default accents and controls. Prefer roles to hex: `label`, `secondary-fill`.
+colour: Keep default accents, controls. Prefer roles to hex: `label`, `secondary-fill`.
   main:
     text("Total", color="-exact-secondary-label")
     view(padding=12, background-color="-exact-secondary-background"):
@@ -211,7 +212,7 @@ reading and writing data: Draw rows while `current(x)`; `match` (`Ok`, `Pending`
       text(items.join(", "))
     if failed(items):
       text("Failed")
-a dated record: `formatDay` says Today. `time.utcOffset` is now's: stored times take `time.timeZone`. Tests pin `epoch`, `time-zone`.
+a dated record: `formatDay` says Today. `time.utcOffset` is now's: stored times take `time.timeZone`.
   state days = []
   resource time = exactTime()
   action log:
@@ -223,7 +224,7 @@ a test, and verify: Tests start empty. `clock data`/`settle` land replies/transi
     clock data
     reload
     expect text "n" == "1"
-composing a screen: One main action: `buttonStyle="filled"`. Put `input(type="search")` in `header`, forms in `grouped-form`. Put an empty list's `button` in `EmptyState:`.
+composing a screen: One main action: `buttonStyle="filled"`. Put `input(type="search")` in `header`, forms in `grouped-form`, an empty list's `button` in `EmptyState:`.
   use DoneMark from "exact:content"
   column(gap=8, padding=8):
     DoneMark(caption="Mon", done=true)
@@ -251,6 +252,6 @@ component App:
 - `type T = { ... }`, `enum E = A | B`, `x with { f: v }`, `T?`, `x?.f`, `x ?? d`, `.find`/`.some`/`.every`, `elif`, `tag#id`, view `let`, `style=[...]`, `api`, `data x: T from "./f"`, `pages=…`, `assert`, `preview`.
 - `"symbol:<role>"`, or `symbol:sf/<name>` on Apple.
 - Not in Contract: abs sort reduce contains padStart parseInt.
-idioms (vocab): scroll snap rich-text loading plural choice select screen notfound modal confirm date persist form guard swipe task mutation resource source match for if let fn shape props inject derive action stepper native-stepper color-picker gradients menu search keyboard menubar icon-menu selection-menu text-range ::placeholder glass bar-buttons haptics status-bar toast titlebar share use members camera svg env safe-area var media css cache rtl data pages aria aria-actions aria-details
+idioms (vocab): scroll snap rich-text loading plural choice select screen notfound modal confirm date persist form guard swipe task mutation resource source match for if let fn shape props inject derive action stepper native-stepper color-picker gradients menu search keyboard menubar icon-menu selection-menu text-range ::placeholder glass bar-buttons haptics status-bar toast titlebar showFile share use members camera svg env safe-area var media css cache rtl data pages aria aria-actions aria-details files
 symbol roles: back close compose add microphone send search copy select-text more delete forward home person messages notifications settings repeat activity bookmark document select reorder list cart sort filter heart reply share ellipsis photo play pause skip-back-15 skip-forward-15 skip-back-30 skip-forward-30 speaker speaker-mute moon pin link checkmark forward-chevron at hashtag follow sign-out quote feeds calendar book layers lock people stop circle alert minus-circle pencil waveform info camera star minus chart sparkles refresh menu adjust chooser download install open-app download-pending package mail emoji translate bag phone smartphone article radio history; with <role>-fill: bookmark select heart home notifications person play pause stop star alert info bag
 ````

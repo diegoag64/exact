@@ -7,6 +7,9 @@ pub(crate) fn check_arrows<C: crate::Sources>(plan: &exact_plan::Plan) -> Result
     if C::ROOT_HORIZONTAL && (C::ROOT_ARROWS || C::ROOT_GRID.is_some()) {
         return Err("Choose one root arrow policy".into());
     }
+    if C::ROOT_HORIZONTAL && exact_core_plan::any_command(plan, |name, _| name == "showModal") {
+        return Err("Horizontal root arrows require a fixed navigation scope. Remove showModal or disable ROOT_HORIZONTAL".into());
+    }
     let root_arrows = C::ROOT_HORIZONTAL || C::ROOT_ARROWS;
     if C::BUTTON_KEYS && (!root_arrows || C::ROOT_GRID.is_some()) {
         return Err("BUTTON_KEYS requires ROOT_ARROWS or ROOT_HORIZONTAL without a grid".into());
@@ -62,7 +65,7 @@ impl<C: crate::Sources> Display<C> {
         if event.field.is_some() && !self.host.stale() {
             return self.sample_edits(event, pending, poll);
         }
-        let input = self.view.accept(&event);
+        let input = self.view.accept_for::<C>(&event);
         #[cfg(feature = "paired-arrows")]
         if let Some(Input::Stroke(key, held, false)) = input {
             if (C::ROOT_HORIZONTAL || C::ROOT_ARROWS || C::ROOT_GRID.is_some())
@@ -70,7 +73,7 @@ impl<C: crate::Sources> Display<C> {
             {
                 let next = || {
                     *pending = poll();
-                    match self.view.accept(pending.as_ref()?) {
+                    match self.view.accept_for::<C>(pending.as_ref()?) {
                         Some(Input::Stroke(name, modifiers, false)) if modifiers == held => {
                             Some(name)
                         }

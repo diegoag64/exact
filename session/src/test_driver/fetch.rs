@@ -4,7 +4,8 @@ use super::{call, settle, Request, TestResult};
 use crate::api::{Answer, Op, ReplySelector};
 use crate::client::Client;
 use crate::test_faults::Faults;
-use contract_syntax::Step;
+use contract_syntax::{SentFile, Step};
+use std::path::Path;
 
 pub(super) fn take_requests(
     client: &Client,
@@ -33,7 +34,11 @@ fn format_requests(issued: &[Request], labels: &[String]) -> String {
         .iter()
         .zip(labels)
         .map(|((method, url, body), fields)| {
-            format!("{method} {url}{fields} {}", String::from_utf8_lossy(body))
+            let body = match std::str::from_utf8(body) {
+                Ok(text) => text.into(),
+                Err(_) => format!("({} bytes)", body.len()),
+            };
+            format!("{method} {url}{fields} {body}")
                 .trim_end()
                 .to_string()
         })
@@ -108,6 +113,24 @@ pub(super) fn expect(
     Ok(())
 }
 
+/// The bytes of the fixture that the step expects in a body.
+fn sent_bytes(file: &SentFile, root: &Path) -> Result<Vec<u8>, String> {
+    let SentFile { path, range } = file;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let found = super::fixture(&root, path)
+        .ok_or_else(|| format!("there is no file {path:?} in the test file's directory"))?;
+    let mut bytes = std::fs::read(found).map_err(|e| format!("{path:?}: {e}"))?;
+    if let Some((start, end)) = *range {
+        let size = bytes.len();
+        if end > size as u64 {
+            return Err(format!("{path:?} has {size} bytes, not {end}"));
+        }
+        bytes.truncate(end as usize);
+        bytes.drain(..start as usize);
+    }
+    Ok(bytes)
+}
+
 /// Why the requests of one batch are not the ones the step names.
 pub(crate) fn mismatch(
     step: &Step,
@@ -117,6 +140,28 @@ pub(crate) fn mismatch(
 ) -> Result<Option<String>, String> {
     use crate::request_json::{matches_request, parse_expected};
     let (wanted, hint) = match step {
+        Step::ExpectRequest {
+            method,
+            url,
+            file: Some(file),
+            ..
+        } => {
+            let expected = sent_bytes(file, &faults.lock().fixtures)?;
+            let hint = match issued {
+                [(m, u, sent)] if m == method && u == url => {
+                    if *sent == expected {
+                        return Ok(None);
+                    }
+                    let same = sent.iter().zip(&expected).take_while(|(a, b)| a == b);
+                    format!(" (the bodies differ from byte {})", same.count())
+                }
+                [] => faults.lock().unsent(),
+                _ => String::new(),
+            };
+            let (path, size) = (&file.path, expected.len());
+            let wanted = format!("exactly one {method} {url} with {size} bytes of {path:?}");
+            (wanted, hint)
+        }
         Step::ExpectRequest {
             method, url, body, ..
         } => {
@@ -129,6 +174,9 @@ pub(crate) fn mismatch(
                 None => format!("exactly one {method} {url}"),
             };
             let hint = match (body, issued) {
+                (None, [(m, u, b)]) if m == method && u == url && std::str::from_utf8(b).is_err() => {
+                    " (request carried bytes; name the file they come from, such as `file \"photo.jpg\"`)".into()
+                }
                 (None, [(m, u, b)]) if m == method && u == url && !b.is_empty() => {
                     " (request carried a JSON body; include the expected body after the URL)".into()
                 }

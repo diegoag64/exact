@@ -3,6 +3,19 @@ use super::*;
 
 impl CoreLeaf {
     pub(super) fn set_field_padding(&mut self, style: &ComputedStyle) {
+        #[cfg(not(exact_core_no_std))]
+        if matches!(self.kind, LayoutKind::Field | LayoutKind::Select) {
+            let size = style.button_configuration()[1];
+            if size != 0 && (self.kind == LayoutKind::Select || !style.text.font()) {
+                if let Some([x, y, font]) = self.measurer.borrow().control_metrics(self.kind, size)
+                {
+                    if !style.text.font() {
+                        self.font = self.font.resized(font, style.text.start);
+                    }
+                    self.extras.get_or_insert_with(Default::default).control_fit = Some([x, y]);
+                }
+            }
+        }
         let padding = field_padding(self.kind, style);
         if padding != [0; 2] {
             self.extras
@@ -21,6 +34,12 @@ impl CoreLeaf {
     ) -> Result<Measurement, LeafFailure> {
         let multiline = self.kind == LayoutKind::TextArea;
         let [above, below] = self.extras.as_deref().map_or([0; 2], |e| e.field_padding);
+        if let Some([_, height]) = self.extras.as_ref().and_then(|e| e.control_fit) {
+            if !font.size.is_bare_field() {
+                m.baseline += (height - m.height) / 2;
+                m.height = height;
+            }
+        }
         let mut inside = [0; 2];
         if [above, below] != [0; 2] && !font.size.is_bare_field() {
             let size = font.size.without_border();

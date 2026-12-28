@@ -23,6 +23,9 @@ pub struct Selection {
     pub route_results: bool,
     pub send_keys: bool,
     pub dials: bool,
+    /// No archive has it: a prebuilt session serves Apple, which refuses these colours.
+    pub surface_colors: bool,
+    pub restoration_state: bool,
 }
 
 impl Selection {
@@ -50,6 +53,8 @@ impl Selection {
             route_results: links.contains(code_links::ROUTE_RESULTS),
             send_keys: links.contains(code_links::SEND_KEYS),
             dials: links.contains(code_links::DIALS),
+            surface_colors: links.contains(code_links::SURFACE_COLORS),
+            restoration_state: links.contains(code_links::RESTORATION_STATE),
         }
     }
 }
@@ -105,6 +110,14 @@ pub fn selected(plan: &str) -> Selection {
     if selection.dials {
         println!("cargo:rustc-cfg=exact_dials");
     }
+    println!("cargo:rustc-check-cfg=cfg(exact_surface_colors)");
+    println!("cargo:rustc-check-cfg=cfg(exact_restoration_state)");
+    if selection.restoration_state {
+        println!("cargo:rustc-cfg=exact_restoration_state");
+    }
+    if selection.surface_colors {
+        println!("cargo:rustc-cfg=exact_surface_colors");
+    }
     selection
 }
 
@@ -129,6 +142,8 @@ fn readers(plan: &str) -> Selection {
         route_results: code.route_results,
         send_keys: code.send_keys,
         dials: code.dials,
+        surface_colors: false,
+        restoration_state: false,
     };
     println!("cargo:rerun-if-env-changed=EXACT_ORIGIN_CODE");
     println!("cargo:rerun-if-env-changed=EXACT_CORE_LINKS");
@@ -171,11 +186,21 @@ fn readers(plan: &str) -> Selection {
             shared_derives: true,
             run_room: true,
             text_language: true,
+            text_size_limit: true,
+            decoration_ink: true,
+            numerals: true,
             accent_roles: true,
             theme_modes: true,
             dials: general,
         };
-        return whole(code, general);
+        return Selection {
+            surface_colors: general,
+            restoration_state: general
+                && (std::env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+                    || std::env::var_os("CARGO_CFG_EXACT_CORE_DYNAMIC").is_some()
+                    || std::env::var_os("CARGO_CFG_EXACT_RESTORATION_STATE").is_some()),
+            ..whole(code, general)
+        };
     };
     let path = std::path::Path::new(&path);
     println!("cargo:rerun-if-changed={}", path.display());
@@ -212,14 +237,26 @@ pub fn marked(flag: &str, marker: &str) -> bool {
     enabled
 }
 
+/// A plan with `position="fixed"` needs the standard library.
+#[allow(dead_code)]
+pub fn fixed_boxes() {
+    println!("cargo:rustc-check-cfg=cfg(exact_fixed_boxes)");
+    if std::env::var_os("CARGO_CFG_EXACT_CORE_NO_STD").is_none() {
+        marked("exact_fixed_boxes", code_links::FIXED_BOXES);
+    }
+}
+
 /// The cascade and the admission table must select the same properties.
 #[allow(dead_code)]
-pub fn style_readers() -> [bool; 5] {
+pub fn style_readers() -> [bool; 8] {
     [
         marked("exact_inline_sides", code_links::INLINE_SIDES),
         marked("exact_grid_rows", code_links::GRID_ROWS),
         marked("exact_item_order", code_links::ITEM_ORDER),
         marked("exact_text_fit", code_links::TEXT_FIT),
         marked("exact_face_options", code_links::FACE_OPTIONS),
+        marked("exact_text_limit", code_links::TEXT_SIZE_LIMIT),
+        marked("exact_numerals", code_links::NUMERALS),
+        marked("exact_decoration_ink", code_links::DECORATION_INK),
     ]
 }

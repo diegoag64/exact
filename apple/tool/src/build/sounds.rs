@@ -23,22 +23,30 @@ impl Selected {
         registry: &mut String,
         sources: &mut Vec<PathBuf>,
     ) {
-        return_if!(!self.config.sounds);
-        register(prefix, &files(plan), header, registry);
-        let session = manifest["audio_session"].as_str();
-        if plan.sounds.is_empty() {
+        let playback = self.config.playback;
+        let player = playback.audio || playback.now_playing();
+        return_if!(!self.config.sounds && !player);
+        if self.config.sounds {
+            register(prefix, &files(plan), header, registry);
+            sources.extend(SOURCES.map(|file| crate::root().join(file)));
+        }
+        if !player && plan.sounds.is_empty() {
             registry.push_str(BUNDLED_SESSION);
         } else {
-            writeln!(
-                registry,
-                "let soundSession = (playback: {}, mixes: {})",
-                matches!(session, Some("playback" | "playback-mix")),
-                session == Some("playback-mix")
-            )
-            .unwrap();
+            registry.push_str(&session(manifest["audio_session"].as_str()));
         }
-        sources.extend(SOURCES.map(|file| crate::root().join(file)));
+        registry.push_str(include_str!("../../../sound/AudioSession.swift"));
     }
+}
+
+/// A short sound defaults to ambient. An audio element leaves the session alone without a key.
+pub fn session(choice: Option<&str>) -> String {
+    format!(
+        "let configureAudioSession = {}\nlet soundSession = (playback: {}, mixes: {})\n",
+        choice.is_some(),
+        matches!(choice, Some("playback" | "playback-mix")),
+        choice == Some("playback-mix")
+    )
 }
 
 /// The shared host reads the choice of the app that it opens.

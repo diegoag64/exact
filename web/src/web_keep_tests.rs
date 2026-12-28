@@ -84,6 +84,8 @@ globalThis.localStorage = {{
 }};
 
 {kept_js}
+const stored = keptPersist;
+keptPersist = (i, req, reply) => {{ keptHeard(i, req, reply); stored(i, req, reply); }};
 
 // B1: Non-truncating 128-bit hash on >1 KiB GraphQL bodies with identical prefixes.
 const bigPrefix = 'query CollectionProducts($handle:String!){{collection(handle:$handle){{' + 'a '.repeat(600) + '}}}}';
@@ -116,23 +118,27 @@ keptPersist(0, req1, {{ status: 200, body: JSON.stringify({{ title: 'A' }}), cc:
 keptPersist(0, req1, {{ status: 200, body: JSON.stringify({{ title: 'Star' }}), cc: 'max-age=60', vary: 'Accept, *' }});
 if (store.has(keptKey(0, req1))) throw Error('Vary: * failed to scrub stale entry');
 
-// A refusal removes the entry of its request and shows the first value again.
+// A refusal removes every entry and shows the first value again.
 keptPersist(0, req1, {{ status: 200, body: JSON.stringify({{ title: 'Mens' }}), cc: '', vary: '' }});
 keptPersist(0, req2, {{ status: 200, body: JSON.stringify({{ title: 'Womens' }}), cc: '', vary: '' }});
 const refused = {{ value: ['first'], answered: 'mens', decode: v => [v.title] }};
 keptHydrate(0, refused, req1);
-keptRefuse(0, req1, refused);
+keptHeard(0, req1, {{ status: 401 }});
+keptRefuse(0, refused);
 if (refused.value[0] !== 'first' || refused.answered !== null) throw Error('a refused answer still shows');
-if (store.has(keptKey(0, req1)) || !store.has(keptKey(0, req2))) throw Error('a refusal must remove its own entry');
+if (store.has(keptKey(0, req1)) || store.has(keptKey(0, req2))) throw Error('a refusal must remove every entry');
 const excluded = {{ value: ['other'] }};
 keptHydrate(1, excluded, req1);
-keptRefuse(1, req1, excluded);
+keptRefuse(1, excluded);
 if (excluded.value[0] !== 'other') throw Error('a refusal changed an excluded resource');
 
 // B4: Stale plan digest eviction & 512 KiB total quota cap + 256 KiB single-entry cap.
 store.set('exact:kept:v1:000000000000:0:deadbeef', JSON.stringify({{ t: 1, b: '{{}}' }}));
 keptPersist(0, req1, {{ status: 200, body: 'x'.repeat(262145), cc: '', vary: '' }});
 if (store.has(keptKey(0, req1))) throw Error('>256 KiB entry was stored');
+keptPersist(0, req1, {{ status: 200, body: '{{}}', cc: '', vary: '' }});
+keptPersist(0, req1, {{ status: 200, body: 'x'.repeat(262145), cc: '', vary: '' }});
+if (store.has(keptKey(0, req1))) throw Error('an answer that was replaced stayed');
 for (let i = 0; i < 6; i++) {{
   const r = {{ method: 'GET', url: 'https://api.example/' + i, headers: [], body: '' }};
   keptPersist(0, r, {{ status: 200, body: JSON.stringify({{ d: 'a'.repeat(150000), i }}), cc: '', vary: '' }});
@@ -159,4 +165,85 @@ console.log('OK_1240_006');
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// The key covers each header as it is sent, so a token from a parameter can be in one. A
+/// kept secret never is.
+#[test]
+fn a_request_with_a_token_parameter_finds_only_its_own_answer() {
+    let source = r#"routes nav:
+  home "/"
+type Job = { title: string }
+api jobs:
+  url "https://api.example"
+  body json
+  header "Authorization" "Bearer {token}"
+  source list(token: string) -> Job:
+    post "/jobs"
+    readonly
+component App:
+  state token = "" persist
+  resource job = jobs.list(token) when token != "" keep
+  view:
+    text job.title
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.route_options.fresh = Some(String::new());
+    let census = crate::census::Census::default();
+    assert_eq!(super::eligible_indices(&plan, &census), [0]);
+    let key = super::runtime(&plan, &[0], false);
+    let script = format!(
+        "let g = '9', routeFenceNext = null;
+const routeAfRead = () => ({{ g }});
+{key}
+const asked = token => ({{ method: 'POST', url: '/jobs', headers: [['Authorization', 'Bearer ' + token]], body: '{{}}' }});
+const store = new Map();
+let full = false;
+globalThis.localStorage = {{ get length() {{ return store.size; }}, key: i => [...store.keys()][i] ?? null,
+  getItem: k => store.get(k) ?? null, removeItem: k => store.delete(k),
+  setItem: (k, v) => {{ if (full) throw Error('full'); store.set(k, v); }} }};
+const ask = token => {{ const req = asked(token); keptNote(req); return req; }};
+const reply = (req, body) => keptPersist(0, req, {{ status: 200, body: JSON.stringify(body) }});
+const shows = (want, token, why) => {{
+  const row = {{ value: 'none', decode: v => v }};
+  keptHydrate(0, row, asked(token));
+  if (row.value !== want) throw Error(why + ': ' + row.value);
+}};
+const before = ask('ann');
+reply(ask('ann'), 'Oak');
+shows('Oak', 'ann', 'an answer was not stored');
+shows('none', 'bo', 'another person sees it');
+full = true;
+reply(ask('ann'), 'Pine');
+shows('Oak', 'ann', 'the entry went although the new one does not fit');
+keptHeard(0, ask('bo'), {{ status: 401 }});
+full = false;
+shows('none', 'ann', 'an answer stayed after a refusal');
+// A `reset` in any window. As text, 10 comes before 9.
+g = '10';
+reply(before, 'Oak');
+shows('none', 'ann', 'an answer from before the reset was stored');
+// The number that the turn of a `reset` is about to publish.
+routeFenceNext = '11';
+const after = ask('bo');
+g = '11';
+reply(after, 'Fir');
+shows('Fir', 'bo', 'an answer from after the reset was not stored');
+// The headers that let a server hold an ask are no part of the request.
+const plain = ask('bo');
+reply({{ ...plain, plain, headers: [['Prefer', 'wait=7']] }}, 'Ash');
+shows('Ash', 'bo', 'a held answer is not found');
+const same = (req, status) => keptHeard(0, req, {{ status, cc: 'no-store', vary: '' }});
+same(plain, 412);
+shows('Ash', 'bo', 'an error deleted the answer');
+for (const status of [304, 412]) {{
+  reply(ask('bo'), 'Ash');
+  same({{ ...plain, plain }}, status);
+  shows('none', 'bo', 'an answer stayed after `no-store` with ' + status);
+}}"
+    );
+    let output = Command::new("bun").args(["-e", &script]).output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{error}");
 }

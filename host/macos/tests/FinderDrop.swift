@@ -5,7 +5,7 @@ struct ExactSceneDropTarget {
   let type_end: Int
   let drag_enter = 1, drag_over = 1, drag_leave = 1
 }
-struct ExactSceneHeader { let session = 1, generation = 1, revision = 1 }
+struct ExactSceneHeader { let session: UInt64 = 1, generation: UInt32 = 1, revision = 1 }
 struct ExactSceneTarget { let revision: Int, node: UInt32, generation: UInt32 }
 struct ExactSceneEffect { let interactive = 1 }
 struct Node { var generation: UInt32 = 1, flags: UInt32 = 0 }

@@ -33,7 +33,7 @@ fn seeded_simulator_library_needs_no_external_build_or_embedding_steps() {
     let setting = |kind: &str, value: Value| json!([{"tool":"cxx","kind":{kind:{"_0":value}}}]);
     for (name, value, why) in [
         ("type", json!("binary"), r#"the type "binary""#),
-        ("type", json!("macro"), r#"the type "macro""#),
+        ("type", json!("plugin"), r#"the type "plugin""#),
         ("resources", json!([{"path":"Media"}]), "resources"),
         (
             "settings",

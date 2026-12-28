@@ -223,7 +223,7 @@ internal class RefreshBrush {
 }
 
 /** Pull to refresh of `list` and `scroll` (LLP 1172.002). */
-open class PullRefreshHost : SelectHost() {
+open class PullRefreshHost : FileInputHost() {
     /** By the id of the scroller: a whole delta replaces the nodes. */
     internal val indicators = HashMap<Int, RefreshIndicator>()
     /** The drag has sent its indicator back. The rest of its way down stretches no edge. */
@@ -233,6 +233,9 @@ open class PullRefreshHost : SelectHost() {
 
 private val SceneNode.hearsRefresh
     get() = isScrollable && !isDisabled && flags and (FLAG_REFRESH or FLAG_REFRESHING) == FLAG_REFRESH
+
+/** Whether a scroller may have an indicator to draw. */
+internal val SceneState.refreshes get() = indicators.isNotEmpty()
 
 private fun SceneState.indicatorOf(node: SceneNode) = indicators[node.id]?.takeIf { it.generation == node.generation }
 
@@ -248,7 +251,7 @@ private fun SceneState.indicate(node: SceneNode) =
 internal fun SceneState.pullTarget(hit: CanvasHitResult, dx: Float, dy: Float): SceneNode? {
     if (dy <= 0f || horizontalDrag(dx, dy)) return null
     for (index in hit.scrollables.indices) {
-        val node = hit.scrollerAt(index, this, ExactCanvasView.SCROLL_AXIS_Y) ?: continue
+        val node = hit.scrollerAt(index, this, PAN_UP) ?: continue
         if (node.scrollY > scrollStart(node, false)) return null
         if (node.flags and FLAG_REFRESH != 0) return node.takeIf(::canPull)
     }

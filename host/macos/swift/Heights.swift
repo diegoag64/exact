@@ -44,6 +44,10 @@ import AppKit
         // A drawn picture would stretch with its layer.
         for (key, change) in [(Self.top, moves), (Self.height, layer.contents == nil ? grows : 0)]
         where change != 0 {
+          if skipsTransitions(host) {
+            layer.removeAnimation(forKey: key)
+            continue
+          }
           let last = layer.animation(forKey: key) as? CABasicAnimation
           let from = change + (last.map { MacPose.left($0, at: now) } ?? 0)
           let path = String(key.dropFirst("exact.layout.".count))

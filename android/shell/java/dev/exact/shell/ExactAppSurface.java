@@ -14,17 +14,50 @@ import android.view.TextureView;
 public final class ExactAppSurface extends ExactWorldSurface implements TextureView.SurfaceTextureListener {
     private SurfaceTexture source;
     private Surface window;
+    private float renderScale = 1;
+    private int viewWidth;
+    private int viewHeight;
+    /** The buffer size that the renderer last took, or 0. */
+    private int bufferWidth;
+    private int bufferHeight;
+
+    /** Draws this many pixels for each pixel of the view, on each axis. */
+    public void setRenderScale(float scale) {
+        if (scale == renderScale) return;
+        renderScale = scale;
+        if (window != null) resize();
+    }
+
+    @Override float density() {
+        return super.density() * renderScale;
+    }
+
+    private void resize() {
+        int w = Math.max(1, Math.round(viewWidth * renderScale));
+        int h = Math.max(1, Math.round(viewHeight * renderScale));
+        // The renderer compares its size with the buffer's, so the buffer changes first.
+        source.setDefaultBufferSize(w, h);
+        if (windowChanged(source, PixelFormat.RGBA_8888, w, h)) {
+            bufferWidth = w;
+            bufferHeight = h;
+        } else if (bufferWidth != 0) {
+            source.setDefaultBufferSize(bufferWidth, bufferHeight);
+        }
+    }
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         if (window != null) onSurfaceTextureDestroyed(source);
         window = new Surface(texture);
         source = texture;
+        bufferWidth = 0;
         windowCreated(texture, window);
         onSurfaceTextureSizeChanged(texture, width, height);
     }
 
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
-        windowChanged(texture, PixelFormat.RGBA_8888, width, height);
+        viewWidth = width;
+        viewHeight = height;
+        resize();
     }
 
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
@@ -40,6 +73,43 @@ public final class ExactAppSurface extends ExactWorldSurface implements TextureV
 
     private static native void nativeSetArgs(long handle, byte[] args);
     private static native String nativeTakeMessage(long handle);
+
+    private static native void nativeSetReading(long handle, boolean reading);
+    private static native String nativeTakeDescription(long handle);
+
+    public void setReading(boolean reading) {
+        synchronized (handleLock) {
+            if (handle != 0) nativeSetReading(handle, reading);
+        }
+    }
+
+    public String takeDescription() {
+        synchronized (handleLock) {
+            return handle == 0 ? null : nativeTakeDescription(handle);
+        }
+    }
+
+    private static native void nativePointer(long handle, int action, int slot, float x, float y);
+    private static native void nativePinch(long handle, int action, float x, float y, float scale);
+    private static native void nativeWheel(long handle, float x, float y, float dx, float dy);
+
+    public void pointer(int action, int slot, float x, float y) {
+        synchronized (handleLock) {
+            if (handle != 0) nativePointer(handle, action, slot, x, y);
+        }
+    }
+
+    public void pinch(int action, float x, float y, float scale) {
+        synchronized (handleLock) {
+            if (handle != 0) nativePinch(handle, action, x, y, scale);
+        }
+    }
+
+    public void wheel(float x, float y, float dx, float dy) {
+        synchronized (handleLock) {
+            if (handle != 0) nativeWheel(handle, x, y, dx, dy);
+        }
+    }
 
     public interface Glyphs {
         byte[] draw(String family, int weight, boolean italic, float size, String cluster);

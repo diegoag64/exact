@@ -43,7 +43,7 @@ pub(super) fn run(
     }
     let mut send = |input: &Step, wait| {
         let case = case.as_mut().map(|(root, result)| (*root, &mut **result));
-        drive(client, input, case, wait).map_err(|err| {
+        drive(client, input, case, faults, wait).map_err(|err| {
             match target(input).filter(|_| err.contains("found no ")) {
                 Some(t) => format!("{err}{}", hint(t)),
                 None => err,

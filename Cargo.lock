@@ -1497,6 +1497,7 @@ dependencies = [
  "base64",
  "contract",
  "contract-types",
+ "exact-collection-door",
  "exact-core",
  "exact-core-engine",
  "exact-core-eval",
@@ -1505,15 +1506,19 @@ dependencies = [
  "exact-core-link",
  "exact-core-plan",
  "exact-engine-api",
+ "exact-engine-origin",
  "exact-grants",
  "exact-js-api",
  "exact-js-ibex",
  "exact-js-ibex-compile",
+ "exact-js-value",
  "exact-layout",
  "exact-loader",
  "exact-markdown",
  "exact-motion",
+ "exact-origin-start",
  "exact-origin-state",
+ "exact-partition-writer",
  "exact-pkg-clipboard",
  "exact-plan",
  "exact-plan-observe",
@@ -1521,9 +1526,13 @@ dependencies = [
  "exact-scene",
  "exact-schema",
  "exact-stdlib",
+ "exact-store-api",
+ "exact-store-file-host",
  "exact-svg-parse",
  "exact-text-android",
+ "exact-uniform-text",
  "exact-vector",
+ "getrandom 0.4.4",
  "libc",
  "serde_json",
  "tempfile",
@@ -1612,6 +1621,7 @@ dependencies = [
  "exact-core-link",
  "exact-core-plan",
  "exact-delivery",
+ "exact-engine-carrier",
  "exact-grants",
  "exact-js-ibex",
  "exact-js-ibex-compile",
@@ -1629,8 +1639,11 @@ dependencies = [
  "exact-pkg-media",
  "exact-pkg-notifications",
  "exact-pkg-passkeys",
+ "exact-pkg-photos",
  "exact-plan",
+ "exact-plan-analysis",
  "exact-schema",
+ "exact-shader-build",
  "exact-surface-build",
  "exact-toolchain-api",
  "exact-vector",
@@ -1644,6 +1657,24 @@ dependencies = [
  "tempfile",
  "toml",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "exact-android-widget"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-android",
+ "exact-core-engine",
+ "exact-core-link",
+ "exact-core-plan",
+ "exact-engine-api",
+ "exact-plan",
+ "exact-plan-observe",
+ "exact-scene",
+ "exact-schema",
+ "exact-svg-parse",
+ "jni",
 ]
 
 [[package]]
@@ -1813,7 +1844,6 @@ dependencies = [
  "core-foundation",
  "core-foundation-sys",
  "exact-apple-keychain",
- "exact-canonical-text",
  "exact-canvas",
  "exact-core",
  "exact-core-engine",
@@ -1844,6 +1874,7 @@ dependencies = [
  "exact-text",
  "exact-text-coretext",
  "exact-text-typeset",
+ "exact-uniform-text",
  "libc",
  "serde_json",
  "sha2 0.10.9",
@@ -1949,8 +1980,12 @@ dependencies = [
  "exact-pkg-media",
  "exact-pkg-notifications",
  "exact-pkg-passkeys",
+ "exact-pkg-photos",
+ "exact-pkg-sign-in",
  "exact-pkg-webview",
  "exact-plan",
+ "exact-plan-analysis",
+ "exact-plan-kernel-helpers",
  "exact-scene",
  "exact-scene-images",
  "exact-schema",
@@ -1959,6 +1994,7 @@ dependencies = [
  "exact-stdlib",
  "exact-store-file-host",
  "exact-surface-build",
+ "exact-toolchain",
  "exact-toolchain-api",
  "exact-trust",
  "exact-vector",
@@ -2067,30 +2103,6 @@ name = "exact-builtins-parity"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "exact-canonical"
-version = "0.1.0"
-dependencies = [
- "base64",
- "exact-canonical-text",
- "exact-gpu-device",
- "exact-layout",
- "exact-painted",
- "exact-scene",
- "exact-vector",
-]
-
-[[package]]
-name = "exact-canonical-text"
-version = "0.1.0"
-dependencies = [
- "exact-layout",
- "exact-text",
- "exact-text-tables",
- "harfrust",
- "skrifa",
 ]
 
 [[package]]
@@ -2285,6 +2297,7 @@ dependencies = [
  "exact-core-eval",
  "exact-num",
  "exact-plan",
+ "spin",
 ]
 
 [[package]]
@@ -2603,11 +2616,13 @@ name = "exact-engine-carrier"
 version = "0.1.0"
 dependencies = [
  "exact-canvas-fixture",
+ "exact-core-plan",
  "exact-data-seam",
  "exact-engine-api",
  "exact-engine-carrier",
  "exact-logic-abi",
  "exact-module-schema",
+ "exact-plan",
  "getrandom 0.4.4",
  "miow",
  "serde",
@@ -3306,6 +3321,7 @@ dependencies = [
  "exact-core-link",
  "exact-core-plan",
  "exact-delivery",
+ "exact-grants",
  "exact-js-ibex",
  "exact-kernel-style",
  "exact-linux-api",
@@ -3401,12 +3417,15 @@ dependencies = [
  "exact-core-engine",
  "exact-core-link",
  "exact-core-plan",
+ "exact-core-route",
+ "exact-delivery",
  "exact-diag",
  "exact-engine-api",
  "exact-js-api",
  "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-js-ts-build",
+ "exact-module-schema",
  "exact-native-cache",
  "exact-origin-start",
  "exact-pkg-webview",
@@ -3415,10 +3434,12 @@ dependencies = [
  "exact-scene-images",
  "exact-schema",
  "exact-toolchain-api",
+ "exact-trust",
  "exact-vector",
  "icu_casemap",
  "icu_normalizer",
  "libc",
+ "ring",
  "rustix",
  "serde",
  "serde_json",
@@ -4101,6 +4122,7 @@ dependencies = [
  "exact-style",
  "exact-style-api",
  "getrandom 0.4.4",
+ "imagesize",
  "libc",
  "png",
  "rustix",
@@ -4249,6 +4271,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-shader-build"
+version = "0.1.0"
+dependencies = [
+ "exact-core-eval",
+ "exact-filesystem",
+ "exact-gpu-bake",
+ "exact-plan",
+ "exact-plan-analysis",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-sort"
 version = "0.1.0"
 
@@ -4280,7 +4314,6 @@ dependencies = [
  "exact-engine-slice",
  "exact-filesystem",
  "exact-forma",
- "exact-gpu-bake",
  "exact-js-ts-build",
  "exact-kernel-style",
  "exact-location",
@@ -4296,6 +4329,7 @@ dependencies = [
  "exact-route",
  "exact-scene",
  "exact-session-host",
+ "exact-shader-build",
  "exact-stdlib",
  "exact-style",
  "exact-style-api",
@@ -4687,6 +4721,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-uniform"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "exact-gpu-device",
+ "exact-layout",
+ "exact-painted",
+ "exact-scene",
+ "exact-uniform-text",
+ "exact-vector",
+]
+
+[[package]]
+name = "exact-uniform-text"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-text",
+ "exact-text-tables",
+ "harfrust",
+ "skrifa",
+]
+
+[[package]]
 name = "exact-vector"
 version = "0.1.0"
 dependencies = [
@@ -4773,6 +4831,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "contract",
+ "exact-core",
  "exact-core-link",
  "exact-core-plan",
  "exact-fs",
@@ -4809,6 +4868,8 @@ dependencies = [
  "exact-core-link",
  "exact-core-plan",
  "exact-core-route",
+ "exact-grants",
+ "exact-js-ibex",
  "exact-kernel-style",
  "exact-linux-api",
  "exact-plan",

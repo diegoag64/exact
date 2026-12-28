@@ -1,6 +1,9 @@
 package exact.android
 
 import android.app.Activity
+import android.content.pm.PackageManager.Companion.FEATURE_FACE
+import android.content.pm.PackageManager.Companion.FEATURE_FINGERPRINT
+import android.content.pm.PackageManager.Companion.FEATURE_IRIS
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
@@ -46,25 +49,35 @@ private class Asking(val android: Activity = Activity()) {
     }
 }
 
-private fun ability(android: Activity): Pair<Boolean, String> {
+private fun ability(android: Activity): Triple<Boolean, String, String?> {
     val value = Arguments(Asking(android).call("canAuthenticate", byteArrayOf(6, 0, 0, 0, 0)).answer!!.getOrThrow())
-    return value.record(2) { value.boolean() to value.text() }.also { value.end() }
+    check(android.prompts.isEmpty()) { "reading asked the person" }
+    return value.record(3) { Triple(value.boolean(), value.text(), value.option { value.text() }) }.also { value.end() }
 }
 
-private fun device(secure: Boolean = true, enrolled: Int = 0) = Activity().also {
-    it.keyguard.isDeviceSecure = secure
-    it.biometrics.enrolled = enrolled
-}
+private fun device(secure: Boolean = true, enrolled: Int = 0, vararg sensors: String = arrayOf(FEATURE_FINGERPRINT)) =
+    Activity().also {
+        it.keyguard.isDeviceSecure = secure
+        it.biometrics.enrolled = enrolled
+        it.packageManager.sensors = sensors.toSet()
+    }
 
 fun main() {
     val calls = GeneratedLocalCalls()
     check(calls.presentation(ID, "authenticate") != null) { "a prompt needs a press" }
     check(calls.presentation(ID, "canAuthenticate") == null) { "reading needs no press" }
 
-    check(ability(device(secure = false)) == false to "none")
-    check(ability(device()) == true to "none")
-    check(ability(device(enrolled = Authenticators.BIOMETRIC_WEAK)) == true to "weak-class2")
-    check(ability(device(enrolled = Authenticators.BIOMETRIC_STRONG)) == true to "strong-class3")
+    val weak = Authenticators.BIOMETRIC_WEAK
+    val strong = Authenticators.BIOMETRIC_STRONG
+    check(ability(device(secure = false)) == Triple(false, "none", null))
+    check(ability(device()) == Triple(true, "none", null)) { "named a sensor that nobody enrolled" }
+    // The prompt asks this person for the passcode.
+    check(ability(device(enrolled = weak, sensors = arrayOf(FEATURE_FACE))) == Triple(true, "weak-class2", null))
+    for ((feature, type) in listOf(FEATURE_FACE to "face", FEATURE_FINGERPRINT to "fingerprint", FEATURE_IRIS to "iris")) {
+        check(ability(device(enrolled = strong, sensors = arrayOf(feature))) == Triple(true, "strong-class3", type))
+    }
+    val both = device(enrolled = strong, sensors = arrayOf(FEATURE_FACE, FEATURE_FINGERPRINT))
+    check(ability(both) == Triple(true, "strong-class3", null)) { "guessed between two sensors" }
 
     val open = Asking(device(secure = false)).ask()
     open.ended("unavailable")
@@ -100,7 +113,7 @@ fun main() {
     left.ended("cancelled")
 
     Build.VERSION.SDK_INT = 29
-    check(ability(device(enrolled = Authenticators.BIOMETRIC_STRONG)) == true to "weak-class2")
+    check(ability(device(enrolled = strong)) == Triple(true, "weak-class2", "fingerprint"))
     val old = Asking().ask()
     check(old.prompt.credential) { "Android 10 offered no passcode" }
     old.prompt.callback.onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult(1))

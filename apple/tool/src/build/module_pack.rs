@@ -131,8 +131,8 @@ fn changed_input<'a>(old: &'a Inputs, new: &'a Inputs) -> Option<&'a str> {
     longer.get(common).map(|(name, _)| name.as_str())
 }
 
-/// The files of each resource bundle that a Swift package added to the app, by path. The others
-/// are the providers' `own`.
+/// Capture simulator frameworks and Swift runtime libraries before signing. The signer seals them again
+/// on each restore. Providers copy their own resource bundles on every build.
 fn package_resources(app: &Path, own: &BTreeSet<&OsStr>) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut files = BTreeMap::new();
     let mut pending = vec![app.to_owned()];
@@ -140,7 +140,11 @@ fn package_resources(app: &Path, own: &BTreeSet<&OsStr>) -> Result<BTreeMap<Path
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             let own = path.file_name().is_some_and(|name| own.contains(name));
-            if dir == app && (own || path.extension().is_none_or(|e| e != "bundle")) {
+            if dir == app
+                && path.file_name() != Some(OsStr::new("Frameworks"))
+                && !path.ends_with("Metadata.appintents")
+                && (own || path.extension().is_none_or(|e| e != "bundle"))
+            {
                 continue;
             }
             if path.is_dir() {
@@ -197,7 +201,14 @@ impl SimulatorLink {
         };
         write(Path::new(name), &old.executable, true)?;
         for (path, bytes) in &old.resources {
-            write(path, bytes, false)?;
+            let executable = (path.parent() == Some(Path::new("Frameworks"))
+                && path.extension() == Some(OsStr::new("dylib")))
+                || path.starts_with("Frameworks")
+                    && path.parent().is_some_and(|dir| {
+                        dir.extension() == Some(OsStr::new("framework"))
+                            && dir.file_stem() == path.file_name()
+                    });
+            write(path, bytes, executable)?;
         }
         eprintln!("exact dev (iOS): reusing the linked simulator executable");
         Ok(true)
@@ -267,6 +278,10 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
         fs::write(bundle.join("app.ibc"), code)?;
     }
     let mut packages = native_views::local::ios(plan, app)?;
+    #[cfg(target_os = "macos")]
+    if reuse.is_none() {
+        packages.prepare_editor(app, exact_module_schema::Target::Ios)?;
+    }
     if packages.receipt.is_none() {
         use exact_module_schema::{local, Target};
         let record = local::inspect(app, plan, Target::Ios)?;
@@ -366,8 +381,9 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
     }
     let sections = swift_link::entitle_simulator(&mut args, bundle, simulator, entitlements)?;
     args.extend(["-o".into(), executable.display().to_string()]);
-    run_in(app, "xcrun", &args)?;
+    native_views::link_with_runtime(&mut args, &executable, |args| run_in(app, "xcrun", args))?;
     sections.remove()?;
+    widgets::shortcuts(&packages, &ctx, &plist.minimum_os, &executable)?;
     if !simulator && !exact_apple_stamp::icons::has_alternates(&manifest.json) {
         compile_icon(manifest, app, sdk_name, bundle, plist, false)?;
     }

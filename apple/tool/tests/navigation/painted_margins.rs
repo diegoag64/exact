@@ -82,6 +82,52 @@ fn the_navigation_view_shows_the_root_fill_in_its_margins() -> Result<()> {
     device.delete()
 }
 
+#[test]
+#[ignore = "reads the pixels around the bars of a tab, on a phone and beside an empty pane on a tablet"]
+fn a_tab_continues_its_colour_from_the_first_frame() -> Result<()> {
+    prepare_native()?;
+    let source = fixture("tab-ground", include_str!("tab_ground.contract"));
+    let product = build::build_app_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "tab-ground",
+        &source,
+    )?;
+    let mut failures = Vec::new();
+    for tablet in [false, true] {
+        let mut device = if tablet {
+            Simulator::pad(&format!("tab-ground-{}", std::process::id()))?
+        } else {
+            Simulator::create()?
+        };
+        appearance(&device, "light")?;
+        let record = walk(&mut device, &product, "/", &[], "")?;
+        assert_eq!(last(&record)["refusal"], "");
+        let [width, height] = [2, 3].map(|at| {
+            last(&record)["stack"]["navigationFrame"][at]
+                .as_f64()
+                .unwrap()
+        });
+        // Beside the title and the tab bar, and at the top of the empty pane.
+        let points = if tablet {
+            vec![[20., 60.], [600., 60.], [600., 120.]]
+        } else {
+            vec![[30., 80.], [width - 100., 80.], [20., height - 80.]]
+        };
+        for (point, color) in points.iter().zip(samples(&record, &points)) {
+            if !near(color, ROOT_FILL) {
+                failures.push(format!("tablet={tablet}: {point:?} had {color:?}"));
+            }
+        }
+        device.delete()?;
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
 /// A page continues its own colour, also over a root with another one, unless the page is a part of
 /// its screen.
 fn a_page_fill_reaches_its_own_margins(

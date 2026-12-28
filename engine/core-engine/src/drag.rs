@@ -400,7 +400,15 @@ impl CoreEngine {
         let (kind, data) = drag.source.item();
         let effect = drag.source.effect;
         let payload = session.reader().get(m.site.slot).and_then(|row| {
-            transfer::payload(&row.properties, kind, data, point, EventKind::Drop, effect)
+            transfer::payload(
+                &row.properties,
+                kind,
+                data,
+                point,
+                EventKind::Drop,
+                effect,
+                &self.plan,
+            )
         });
         let Some(payload) = payload.filter(|_| claim()) else {
             return Ok(false);
@@ -439,7 +447,15 @@ impl CoreEngine {
         };
         let (kind, data) = source.item();
         let value = session.reader().get(s.slot).and_then(|row| {
-            transfer::payload(&row.properties, kind, data, point, event, source.effect)
+            transfer::payload(
+                &row.properties,
+                kind,
+                data,
+                point,
+                event,
+                source.effect,
+                &self.plan,
+            )
         });
         if let Some(value) = value {
             self.companion_event(s.node, event, Some(value))?;

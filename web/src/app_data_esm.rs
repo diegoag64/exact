@@ -1081,7 +1081,8 @@ pub(crate) fn runtime(plan: &Plan) -> String {
             "$modReady.then(h=>h.dataSources())"
         }
         .to_owned();
-    } else if account {
+    } else if account && !module.local_imports {
+        // Package imports export bind instead. Each call binds to its own login-checked lease.
         load.push_str(".then(m=>{accountStill(gen);return m.create({})})");
     }
     let mut providers = Vec::new();

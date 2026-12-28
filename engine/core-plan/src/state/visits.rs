@@ -47,8 +47,8 @@ pub(crate) fn frame<'a>(
         .filter(|e| e.only.is_none())
         .and_then(|e| e.state.region.as_ref())
         .into_iter()
-        .flat_map(|r| r.live.row_owners(inputs[0].slot.0))
-        .filter_map(|(entry, owner)| Some((visit_id(entry)?, owner)))
+        .flat_map(|r| r.live.owners(inputs[0].slot.0))
+        .filter_map(|c| Some((visit_around(plan, inputs, &c)?, c)))
         .chain(opened)
         .collect();
     Box::new(Frame {
@@ -99,12 +99,23 @@ fn watch_outlet(plan: &Plan, slot: SlotsId, state: &State, root: &mut dyn Scope)
     }
 }
 
+/// The walk over the visits around the page that owns these inputs. A guarded page stands in a
+/// condition of its own inside its route's arm.
+fn walk(plan: &Plan, inputs: &[VisitInputsRow]) -> Option<u32> {
+    let mut arm = plan.slot(inputs[0].slot).owner;
+    loop {
+        let id = plan.arm(arm?).region;
+        let region = plan.region(id);
+        if region.kind == exact_plan::RegionKind::Each {
+            return Some(id.0);
+        }
+        arm = region.arm;
+    }
+}
+
 /// The visit that this place is in.
 fn visit_around(plan: &Plan, inputs: &[VisitInputsRow], place: &Context<Value>) -> Option<u64> {
-    let arm = plan.slot(inputs[0].slot).owner?;
-    // The route arm sits immediately inside the visit walk.
-    let depth = place.cut(Some(plan.arm(arm).region.0))?.checked_add(1)?;
-    visit_id(place.item(depth)?.0)
+    visit_id(place.item(place.cut(Some(walk(plan, inputs)?))?)?.0)
 }
 
 struct Frame<'a> {
@@ -175,8 +186,7 @@ impl Scope for Frame<'_> {
     }
 
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        // The route arm sits immediately inside the visit walk.
-        if depth == 1 {
+        if self.cut(walk(self.plan, self.inputs)) == Some(depth) {
             Ok(self.entry.clone())
         } else {
             Err(Trap::BadScope { pc, depth })

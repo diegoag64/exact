@@ -700,7 +700,7 @@ fn publish_from<V: Clone>(
     }
     let old = Some(previous.fields(id)).filter(|f| !f.is_empty());
     // Regional mounts have no static layout program to carry the container rule.
-    #[cfg(not(exact_core_product))]
+    #[cfg(exact_fixed_boxes)]
     if old.is_none()
         && turn.baked.is_some_and(|b| {
             turn.declaration(id)

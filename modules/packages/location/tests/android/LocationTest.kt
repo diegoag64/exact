@@ -19,11 +19,11 @@ internal interface OwnerGate {
 private const val ID = "local/@exact/location"
 
 private class Reading(
-    permission: (suspend (String) -> Boolean)? = null,
+    permissions: (suspend (Set<String>) -> Map<String, Boolean>)? = null,
     val android: Activity = Activity(),
     session: ExactModuleContext? = null,
 ) {
-    val context = ExactModuleContext(androidContext = android, session = session).also { it.permission = permission }
+    val context = ExactModuleContext(androidContext = android, session = session).also { it.permissions = permissions }
     var answer: ByteArray? = null
     var failure: Throwable? = null
 
@@ -102,7 +102,7 @@ private fun screenSlot() {
     var observed = 0L
     fun ask(id: Long, activation: Long = id) = lease(id).let {
         ExactPromptSlot(calls, id, activation, observed, it).allow(names)
-        Reading(it.permission, android)
+        Reading(it.permissions, android)
     }
     fun present(id: Long) = runCatching { authorize.invoke(calls, id, id, observed, lease(id), emptySet<String>()) }
     fun answer() = calls.permissionResult(android.asked.last(), names.toTypedArray(), intArrayOf(PackageManager.PERMISSION_GRANTED))
@@ -146,9 +146,34 @@ private fun screenSlot() {
     check(calls.permissionResult(android.asked.last(), emptyArray(), intArrayOf()))
     interrupted.finished("prompt")
 
+    // A presenting operation can ask for coarse and fine location in one dialog.
+    val location = listOf(names.single(), "android.permission.ACCESS_FINE_LOCATION")
+    val request = lease(11)
+    authorize.invoke(calls, 11L, 11L, observed, request, location.toSet())
+    val count = android.asked.size
+    var answer: Result<Map<String, Boolean>>? = null
+    val askBoth = suspend {
+        check(runCatching { request.requestPermissions(emptyList()) }.isFailure)
+        check(runCatching { request.requestPermissions(location + location) }.isFailure)
+        check(runCatching { request.requestPermissions(location + "other") }.isFailure)
+        request.requestPermissions(location)
+    }
+    askBoth.startCoroutine(Continuation(EmptyCoroutineContext) { answer = it })
+    check(android.asked.size == count + 1 && android.requested == location)
+    val code = android.asked.last()
+    calls.pauseCalls()
+    observed++
+    check(!calls.permissionResult(code, names.toTypedArray(), intArrayOf(0)))
+    val reversed = location.reversed().toTypedArray()
+    check(calls.permissionResult(code, reversed, intArrayOf(-1, PackageManager.PERMISSION_GRANTED)))
+    check(!calls.permissionResult(code, reversed, intArrayOf(0, 0)) && answer == null)
+    calls.resumeCalls()
+    check(answer?.getOrThrow() == mapOf(location.first() to true, location.last() to false))
+    leases.remove(11L)!!.retire()
+
     // The app leaves the foreground before the call can ask.
     calls.pauseCalls()
-    ask(11).call("getCurrentPosition").finished("prompt")
+    ask(12).call("getCurrentPosition").finished("prompt")
 }
 
 fun main() {
@@ -160,9 +185,11 @@ fun main() {
     Reading({ throw SecurityException() }).call("getCurrentPosition").finished("prompt")
     val failed = Reading({ error("Android activity result codes exhausted") }).call("getCurrentPosition")
     check(failed.answer == null && failed.failure is IllegalStateException) { "a failed request answered ${failed.result()}" }
-    Reading({ false }).call("getCurrentPosition").finished("denied")
+    Reading({ names -> names.associateWith { false } }).call("getCurrentPosition").finished("denied")
 
-    val waiting = Reading({ it == "android.permission.ACCESS_COARSE_LOCATION" }).call("getCurrentPosition")
+    val waiting = Reading({ names ->
+        names.associateWith { it == "android.permission.ACCESS_COARSE_LOCATION" }
+    }).call("getCurrentPosition")
     check(waiting.answer == null && waiting.android.location.updates.map { it.first } == listOf("network"))
     val listener = waiting.android.location.updates.single().second
     listener.onLocationChanged(Location(37.5, -122.25, 80f, SystemClock.nanos))

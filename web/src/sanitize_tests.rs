@@ -287,6 +287,8 @@ fn lint_publisher_source(path: &std::path::Path, text: &str) -> Result<(), Strin
             || compact.contains("[\"href\"]="))
             && !compact.contains("location.href=")
             && !compact.contains("url.href=")
+            // A `blob:` address that the browser made cannot be a script.
+            && !compact.contains(".href=URL.createObjectURL(")
         {
             return Err(format!(
                 "{}:{}: unguarded direct .href assignment: {line}",

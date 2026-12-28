@@ -4,7 +4,7 @@ use crate::build::native_views::local;
 use crate::{build, selection};
 use contract::binding_declarations;
 use exact_apple_stamp::classify::{
-    style_binding, touch_action_refusal, TOUCH_ACTION_HINT, WRAP_HINT,
+    self, style_binding, touch_action_refusal, TOUCH_ACTION_HINT, WRAP_HINT,
 };
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
@@ -22,7 +22,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use AdmissionSite::{Binding, NodeBinding};
 
-/// One structured iOS target admission refusal with actionable guidance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IosAdmissionRefusal {
     pub key: Option<String>,
@@ -62,7 +61,7 @@ const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, 
 const SCALE_ORIGIN_HINT: &str = "Remove `transform-origin` from this node. For a scale pivot on iOS or macOS, put `scale` and a literal `transform-origin` on a wrapper. Keep rotation, translation, gestures and layout transitions on the child.";
 
 pub const CONTROL_SIZE_HINT: &str = "Choose mini, small, regular or large on a native button.";
-pub const AUDIO_BUFFER_HINT: &str = "Use `waiting` on an `audio` in a standalone iOS app or on the web. Remove it from other native elements.";
+pub const AUDIO_BUFFER_HINT: &str = "Use `waiting` on an `audio` in a standalone iOS or macOS app or on the web. Remove it from other native elements.";
 
 pub const TEXT_FIT_HINT: &str = r#"Put `text-fit` on a `text` without `markup`. Inside it, use only `text` elements without `markup`. For a native title, put `text-fit` on the `button` or its first `text`. Use `buttonStyle` or `appearance="auto"`, a literal `white-space="nowrap"` and no subtitle. To cut off a long line at full size, use `white-space="nowrap" overflow="hidden" text-overflow="ellipsis"`."#;
 
@@ -85,10 +84,14 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.shadow_clip", "UIKit clips drop-shadow() and text-shadow when overflow is hidden or clip. Keep overflow visible or put the shadow on an element around it."),
         ("value.style.fit", TEXT_FIT_HINT),
         (FILTER_VALUE, link::UIKIT_FILTER_REPAIR),
-        ("value.style.background_image", r#"Use one to four literal linear or radial gradients on a view, with percentage stops, as in background-image="linear-gradient(white, black)"."#),
+        ("value.style.background_image", r#"Use one to four literal gradients on a view, as in background-image="linear-gradient(white, black)". Keep stops within 16777216px of the start. On Android, use only linear and radial gradients with percentage stops."#),
         ("value.style.text_shadow", "Apply `text-shadow` to a single text label. Use `drop-shadow()` on a container."),
-        ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a `textarea`, or on Android on an `input` with `-exact-text-axis=\"vertical\"`. Give it `value` and an `input` handler that updates it, or use fixed sizing"),
+        ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a `textarea`, or on an `input` with `-exact-text-axis=\"vertical\"`. Give it `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
+        ("value.style.symbol_effect", r#"Use `-exact-symbol-effect="replace"` on a symbol image or omit the effect."#),
+        ("style.symbol_effect", "Remove `-exact-symbol-effect` on this host. The image will change immediately."),
+        ("value.style.clip_path", "On iOS, put clip-path on the enclosing text or button. Use a literal rectangular inset() or none. SVG shapes and groups accept a local url(#id)."),
+        ("style.clip_path", "Remove `clip-path` on this host. Keep the control visible to preserve its accessible name and action."),
         ("value.style.scroll_behavior", r#"On iOS, set `scroll-behavior` to the literal "auto" or "smooth" on a `scroll`."#),
         ("style.scroll_behavior", "Omit `scroll-behavior` on this host. Use `scrollLeft` or `scrollTop` for an immediate update."),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
@@ -104,19 +107,21 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("handlers.toggle-target", "Only the web and macOS report `toggle` on a popover. Change your state in the action that shows or hides this popover."),
         ("handlers.scrolldragend-target", "attach `scrolldragend=` to a `scroll` or `list`"),
         ("handlers.scrolldragstart-target", "attach `scrolldragstart=` to a `scroll` or `list`"),
-        ("handlers.drop-target", "Add `dropAccept` with one type of your app, such as `x-exact/card`. On standalone iOS and macOS views, use `files` for any file or a filter such as `text/csv,.csv`."),
+        ("handlers.drop-target", "Add `dropAccept` with one type of your app, such as `x-exact/card`. A bare `drop` takes files on the web and local items on iOS. On standalone iOS and macOS views, use `dropAccept=\"x-exact/file\"` for any file or a filter such as `text/csv,.csv`."),
         ("handlers.dragend-event", "Take no `DragEvent` in this action. On Linux it carries `dropEffect`. Here, let the `drop` action record what happened."),
         ("value.prop.dataTransfer", "Only Linux keeps a dragged item inside the app. Add `text` to `DataTransfer` and remove `effectAllowed` for a copy that other apps can also take, or offer a Move button here."),
-        ("value.prop.dropAccept", "Use one type of your app here, such as `x-exact/card`. On standalone iOS and macOS views, use `files` for any file or a list such as `text/csv,.csv`. Only the web takes dragged text and links."),
+        ("value.prop.dropAccept", "Use one type of your app here, such as `x-exact/card`. A bare `drop` takes files on the web and local items on iOS. On standalone iOS and macOS views, use `dropAccept=\"x-exact/file\"` for any file or a list such as `text/csv,.csv`. Only the web takes dragged text and links."),
         ("handlers.seeked-target", "Put `seeked` on a `video` in a standalone iOS or macOS app."),
         ("handlers.ratechange-target", "Put `ratechange` on a `video`. The speed of an `audio` changes only when the app binds another `playbackRate`."),
         ("handlers.audio-target", AUDIO_BUFFER_HINT),
         ("handlers.player-target", "Put this handler on a `video` or an `audio`."),
         ("handlers.picture-target", "Put this handler on a `video`."),
         ("handlers.refresh-target", "attach `refresh=` only on `<scroll>` or `<list>` nodes"),
+        ("value.prop.navigationDetent-stops", "in every branch, name one or more stops of the route's `detents` line, spelled as there and each once, such as `medium large` with `detents=\"120 medium large\"`. Add a missing stop to that line, which can hold 32. If the value is computed, choose between literal lists"),
         ("value.prop.navigationDetent", "use ascending space-separated sheet heights such as `medium large`, `45% large`, `300 large` or `fit-content large` in every branch"),
         ("value.prop.navigationGrabber", "choose `visible`, `hidden` or `auto` in every branch"),
-        ("prop.navigationDetent", "set `navigationDetent` on a dialog sheet or named panel, or declare `detents` on a modal route. For an adaptive iOS panel use `auto` or explicit heights without fit-content"),
+        ("navigationDetent.page-height", "A modal page with `navigationDetent=\"fit-content\"` measures its children. Remove the page's `height` or full-height `min-height`, or choose `navigationDetent=\"large\"`. If the route declares `detents`, those apply and the page needs no `navigationDetent`."),
+        ("prop.navigationDetent", "declare the heights of a sheet route on its line, as in `modal detents=\"120 medium large\"`. On iOS its page can then choose among them with `navigationDetent`. Otherwise set a literal `navigationDetent` on a keyed iOS page with `navigationPresentation=\"modal\"`, a dialog sheet or named panel. For an adaptive iOS panel use `auto` or explicit heights without fit-content"),
         ("prop.navigationGrabber", "set `navigationGrabber` on a dialog sheet, an adaptive panel with explicit heights or a keyed sheet route"),
         ("prop.refreshing-target", "attach `refreshing=` only on `<scroll>` or `<list>` nodes"),
     ] {
@@ -125,8 +130,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
     (None, None)
 }
 
-/// The guidance for a refused key. For a transition, it names the properties at `sites` that the
-/// host cannot animate.
+/// For a refused transition, name the properties at `sites` that the host cannot animate.
 pub fn refusal_guidance<'a>(
     plan: &Plan,
     key: &str,
@@ -262,8 +266,7 @@ fn minute_picker_supported(plan: &Plan, node: &NodesRow) -> bool {
 }
 
 pub const SPINBUTTON_REPAIR: &str = "Write the role on a `column`, `row` or `view` with `tabindex=0` and a `keydown` handler for `ArrowUp` and `ArrowDown`, and without `press`.";
-/// iOS presents a list and its items, and says which button is selected (LLP 1172.015 E2).
-pub const OWN_SET_REPAIR: &str = "On iOS, write `role=\"list\"` on the outer element and `role=\"listitem\"` on each item, with a `button` in it that has `aria-selected`.";
+pub const OWN_SET_REPAIR: &str = "On iOS, use a plain `row` inside `role=\"grid\"` or `role=\"treegrid\"` and put `role=\"gridcell\"` on each cell.";
 pub const DATE_TIME_REPAIR: &str =
     "Write literal values as YYYY-MM-DDTHH:mm and put min before max.";
 
@@ -377,6 +380,7 @@ pub(crate) fn canvas_hosts(plan: &Plan, resident: bool) -> impl Iterator<Item = 
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then(|| canvas_conflict(name)))
+    .chain(selection::canvas_size_classes(plan).map(|(_, message)| message.to_owned()))
 }
 
 /// Use the same provider rows as `Selected::select_app_providers`, including
@@ -512,6 +516,10 @@ pub fn picture_refusal(plan: &Plan) -> Option<(&'static str, &'static str)> {
     Some(("command.requestPictureInPicture", repair))
 }
 
+pub fn reads_audio_level(plan: &Plan) -> Result<bool, &'static str> {
+    exact_core_plan::native_tables::reads_audio_level(plan, modules::reads_level)
+}
+
 pub(crate) fn playback(
     plan: &Plan,
     manifest: &serde_json::Value,
@@ -542,14 +550,10 @@ pub(crate) fn playback(
         "command.fastSeek",
         "Give fastSeek the id of a video or an audio.",
     ));
-    let audio_level = exact_core_plan::native_tables::reads_audio_level(plan, modules::reads_level)
-        .map_err(|repair| ("module.playbackLevel", repair))?;
+    let audio_level = reads_audio_level(plan).map_err(|repair| ("module.playbackLevel", repair))?;
     let policy = unlinked_video_policy(plan);
     let events = unlinked_video_events(plan);
     let part = unlinked_video_part(plan);
-    let audio_part = exact_core_plan::native_tables::media_parts(plan, true)
-        .next()
-        .is_some();
     let picture = unlinked_video_picture(plan);
     let button = mode && exact_core_plan::native_tables::picture_button(plan, false);
     let reason = policy
@@ -584,20 +588,7 @@ pub(crate) fn playback(
     if background && !(mode && matches!(session, Some("playback" | "playback-mix"))) {
         return Err((reason.0, "For background audio or audiovisualBackgroundPlaybackPolicy set to continuesIfPossible, set audio_session to playback or playback-mix and include audio in host.ios.backgroundModes."));
     }
-    let ticks = |n: &_| exact_core_plan::handles(plan, n, exact_plan::EventKind::Timeupdate);
     Ok(Playback {
-        audio: audio.is_some(),
-        audio_part,
-        audio_reports: audio_part
-            || seeks && audio.is_some()
-            || players().any(|n| {
-                !n.handlers.is_empty() || last_prop(plan, &n, PropId::CurrentTime).is_some()
-            }),
-        audio_ticks: players().any(|n| ticks(&n)),
-        audio_buffering: players()
-            .flat_map(|n| n.handlers.iter())
-            .map(|id| plan.handler(id))
-            .any(|h| buffering(h) || h.event == exact_plan::EventKind::Playing),
         remote_seek: background
             && session == Some("playback")
             && players().any(|n| last_prop(plan, &n, PropId::CurrentTime).is_some()),
@@ -612,6 +603,7 @@ pub(crate) fn playback(
         background,
         exclusive: mode && session == Some("playback"),
         artwork: link::plan_uses_media_artwork(plan),
+        ..Playback::foreground_audio(plan, seeks)
     })
 }
 
@@ -639,376 +631,11 @@ pub fn check_ios_plan(
     is_origin: bool,
     check_links: bool,
 ) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
-    check_ios_product(plan, app_dir, is_origin, false, check_links)
+    check_ios_product(plan, app_dir, is_origin, false, check_links, false)
 }
 
-/// Only a checked account partition has a door to fill stream headers.
-pub fn check_ios_product(
-    plan: &Plan,
-    app_dir: &Path,
-    is_origin: bool,
-    account: bool,
-    check_links: bool,
-) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
-    let app_error = |key, message, guidance| IosAdmissionRefusal {
-        key,
-        message,
-        guidance,
-        ..Default::default()
-    };
-    let manifest = contract::Manifest::read(app_dir).map_err(|message| {
-        vec![app_error(
-            None,
-            message,
-            Some("repair app.json before checking iOS".into()),
-        )]
-    })?;
-    let mut refusals = Vec::new();
-    if let Err(message) = fresh_entry(plan, &manifest.json) {
-        refusals.push(app_error(
-            Some("start_url".into()),
-            message,
-            Some("use a path declared in the app's routes".into()),
-        ));
-    }
-    if let Err(message) = build::haptics::Patterns::for_plan(app_dir, &manifest.json, plan) {
-        refusals.push(app_error(
-            Some("apple.haptics".into()),
-            message,
-            Some("check the cue and bundle-relative resource paths in app.json".into()),
-        ));
-    }
-    let tier2 = !is_origin && selection::needs_tier2_text(plan);
-    match build::check_worlds(app_dir, &manifest.json) {
-        Ok((rows, _)) => refusals.extend(
-            build::canvas_refusals(plan, &rows)
-                .into_iter()
-                .map(|message| app_error(Some("surfaces".into()), message, None)),
-        ),
-        Err(finding) => {
-            let mut error = app_error(finding.actual, finding.message, finding.expected);
-            error.range = finding.range;
-            refusals.push(error);
-        }
-    }
-    if let Err(message) = build::queries::ios(app_dir, &manifest, plan, is_origin) {
-        refusals.push(app_error(Some("rust.module.package".into()), message, None));
-    }
-    let has_world = manifest.draws_in_rust();
-    let canvas = !has_world && selection::app_drawers_requested(plan, app_dir, false);
-    let standalone = !is_origin && !canvas && !has_world;
-    if let Err(message) = build::widgets::check(&manifest, plan, standalone) {
-        refusals.push(app_error(Some("controls".into()), message, None));
-    }
-    if let Err(error) = build::widgets::own::check(app_dir, &manifest) {
-        refusals.push(app_error(
-            Some("widgetBundle".into()),
-            error.to_string(),
-            None,
-        ));
-    }
-    // `build::admit_ios_collection` has refused a collection without an account partition.
-    let shares = !canvas && !has_world;
-    if let Err(message) = build::share_target::check(&manifest.json, plan, shares) {
-        refusals.push(app_error(Some("share_target".into()), message, None));
-    }
-    if let Err(message) = manifest.admit_data_actor(standalone, true) {
-        refusals.push(app_error(Some("dataActor".into()), message, None));
-    }
-    if let Err(message) = build::streams::rows(&manifest, plan, standalone, shares && account, true)
-    {
-        refusals.push(app_error(Some("event_streams".into()), message, None));
-    }
-    if let Err(message) = build::clipboard::select(plan, &manifest.json, standalone) {
-        let key = if exact_core_plan::copy_image_required(plan) {
-            "command.copyImage"
-        } else {
-            "command.copyText"
-        };
-        refusals.push(app_error(Some(key.into()), message, None));
-    }
-    if let Some((key, message)) =
-        build::delivery::check_ios(plan, || build::delivery::configured(app_dir))
-    {
-        refusals.push(app_error(Some(key.into()), message, None));
-    }
-    let mut check = |refusal: Option<(&str, &str)>| {
-        if let Some((key, message)) = refusal {
-            refusals.push(app_error(Some(key.into()), message.into(), None));
-        }
-    };
-    check(build::sharing::command_refusal(plan, canvas, is_origin));
-    if selection::tab_targets(plan).any(|id| {
-        last_prop(plan, &plan.node(id), PropId::DropAccept)
-            .and_then(|b| b.direct_text(plan))
-            .is_some_and(|t| t != "x-exact/file" && exact_core_plan::file_drop_filter(t))
-    }) {
-        check(Some(("dropAccept", "Put the file filter on a view. A native iOS tab takes only a local type such as `x-exact/card`.")));
-    }
-    if canvas || is_origin {
-        check(selection::unlinked_file_drops(plan));
-        check(exact_apple_stamp::classify::unlinked_list_placement(plan));
-    }
-    if canvas || has_world {
-        check(exact_apple_stamp::classify::unlinked_list_selection(plan));
-        check(exact_apple_stamp::classify::unlinked_geometry(plan));
-    }
-    if standalone && tier2 {
-        check(exact_apple_stamp::classify::tier2_atom_faces(plan));
-    }
-    if !standalone {
-        check(exact_apple_stamp::classify::unlinked_wakelock(plan));
-        check(exact_apple_stamp::classify::unlinked_sounds(plan));
-        check(exact_apple_stamp::classify::unlinked_field_decorations(
-            plan,
-        ));
-        check(exact_apple_stamp::classify::unlinked_atom_faces(plan));
-        check(exact_apple_stamp::classify::unlinked_orientationlock(plan));
-        check(exact_apple_stamp::classify::unlinked_pane_choice(plan));
-        check(exact_apple_stamp::classify::unlinked_reader(plan));
-    }
-    if is_origin {
-        refusals.extend(
-            exact_module_schema::local::standalone_ios_refusals(plan)
-                .map(|(message, fix)| app_error(Some("modules.send".into()), message, Some(fix))),
-        );
-    } else if canvas {
-        refusals.extend(beside_data_drawers(plan, &manifest));
-    }
-    if let Some((node, message)) = build::button_metrics::target_error(plan, &manifest) {
-        let binding = plan
-            .node(node)
-            .bindings
-            .iter()
-            .find(|&id| exact_core_plan::button_size_binding(&plan.binding(id)));
-        refusals.push(IosAdmissionRefusal {
-            nodes: vec![node],
-            binding,
-            key: Some("style.control_size".into()),
-            message: message.into(),
-            guidance: Some(message.into()),
-            ..Default::default()
-        });
-    }
-    if exact_core_plan::opens_find(plan) && !exact_core_link::reader::selected(plan) {
-        refusals.push(app_error(
-            Some("command.openFind".into()),
-            "On iOS, `openFind` needs an `iframe` in the app.".into(),
-            Some("Add an `iframe` with the requested id or remove `openFind`.".into()),
-        ));
-    }
-    if standalone {
-        if let Err(message) = build::reader::uikit_documents(plan, app_dir) {
-            let nodes = plan.nodes.iter().enumerate();
-            let frames = nodes.filter(|(_, n)| n.node_type == NodeType::WebView as u8);
-            refusals.push(IosAdmissionRefusal {
-                // The message speaks of one of them.
-                nodes: match frames.map(|(id, _)| NodesId(id as u32)).collect::<Vec<_>>() {
-                    one if one.len() == 1 => one,
-                    _ => Vec::new(),
-                },
-                key: Some("host.ios.unpresented-iframe".into()),
-                message,
-                guidance: Some(FRAME_HINT.into()),
-                ..Default::default()
-            });
-        }
-    }
-    refusals.extend(paste_refusals(plan, canvas, is_origin));
-    refusals.extend(inspect_scene(plan, canvas, has_world).refusals);
-    if selection::has_node(plan, NodeType::Svg) {
-        let (_, vector_refusals) = exact_vector::lower::lower_plan(plan, None);
-        refusals.extend(
-            vector_refusals
-                .into_iter()
-                .map(|issue| IosAdmissionRefusal {
-                    key: Some("host.ios.vector".into()),
-                    message: format!("UIKit cannot draw {}", issue.what),
-                    guidance: Some(issue.fix),
-                    nodes: vec![NodesId(issue.site)],
-                    binding: issue.binding,
-                    ..Default::default()
-                }),
-        );
-    }
-    let styles = selection::style_refusals_for_product(plan, tier2, canvas);
-    let mut styles: BTreeSet<_> = styles.into_iter().collect();
-    if is_origin {
-        // An origin product links no Tier-2 renderer, so its build refuses each promotion.
-        let promotions = selection::tier2_text_promotions(plan);
-        styles.extend(promotions.iter().map(|p| (p.node, p.property)));
-    }
-    for (site, name) in styles {
-        let action = touch_action_refusal(plan, site, name);
-        let touch_binding = action.as_ref().map(|&(id, _)| id);
-        let binding = touch_binding.or_else(|| style_binding(plan, site, name));
-        refusals.push(IosAdmissionRefusal {
-            nodes: binding.map(|_| NodesId(site)).into_iter().collect(),
-            binding,
-            key: Some(format!("host.ios.node.{site}.style.{name}")),
-            message: match action {
-                Some((_, message)) => message,
-                None => format!("UIKit cannot present {name} on plan node {site}"),
-            },
-            guidance: Some(match name {
-                _ if touch_binding.is_some() => TOUCH_ACTION_HINT.into(),
-                _ if name.ends_with("DragFor") => format!("Give {name} one literal ancestor id and bind its release action on the handle. A photo also needs transformgeometry and a clipping parent."),
-                "rotate" | "rotate_axis" | "layout_transition" if canvas => {
-                    let attr = if name == "layout_transition" { "-exact-layout-transition" } else { "rotate" };
-                    format!("Remove {attr} from this node or use a product without a Canvas drawer.")
-                }
-                "rotate" | "rotate_axis" => ROTATION_HINT.into(),
-                "transition" => {
-                    transition_guidance(plan, binding.map(|id| plan.binding(id)).into_iter())
-                }
-                "transform_origin" => SCALE_ORIGIN_HINT.into(),
-                _ => format!("remove {name} from this node"),
-            }),
-            ..Default::default()
-        });
-    }
-    let mut omitted = manifest.json["apple"]["permissions"]
-        .as_object()
-        .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
-    let mut requests = local::legacy_requests(plan, exact_module_schema::Target::Ios);
-    if is_origin {
-        requests.uses.clear();
-    }
-    let first_mode = refusals.len();
-    refusals.extend(
-        modules::refused_background_modes(&manifest.json).map(|(index, message)| {
-            let entry = format!("/host/ios/backgroundModes/{index}");
-            IosAdmissionRefusal {
-                range: build::manifest_range(app_dir, &entry),
-                ..app_error(Some("host.ios.backgroundModes".into()), message, None)
-            }
-        }),
-    );
-    // The checks below name the first refused mode again, after their other findings.
-    let named = refusals.get(first_mode).map(|r| r.message.clone());
-    let is_new = |message: &String| named.as_ref() != Some(message);
-    let background = modules::requests_background_audio(&manifest.json);
-    let mode_error = match playback(plan, &manifest.json, standalone) {
-        Err((_, message)) if background => Some(message.to_owned()),
-        Err((key, message)) => {
-            refusals.push(app_error(
-                Some(key.into()),
-                message.into(),
-                Some(message.into()),
-            ));
-            None
-        }
-        Ok(elements) if background => modules::ios_background_audio(
-            &manifest.json,
-            modules::provider_ids(plan),
-            elements.audio || elements.video_policy || elements.picture,
-        )
-        .err(),
-        Ok(_) => None,
-    }
-    .filter(is_new);
-    let info_keys = modules::info_keys(&manifest.json, exact_module_schema::Target::Ios);
-    let invalid = [
-        ("host.ios.backgroundModes", mode_error),
-        ("host.ios.infoPlist", info_keys.err()),
-    ];
-    if invalid.iter().any(|(_, message)| message.is_some()) {
-        for (key, message) in invalid {
-            refusals.extend(message.map(|m| app_error(Some(key.into()), m, None)));
-        }
-        // Package resolution would report the invalid setting again. Check links
-        // with the same provider declarations as the iOS build plan.
-        if let Err(message) = exact_apple_stamp::classify::check_protocols(app_dir, &manifest, plan)
-        {
-            refusals.push(app_error(Some("protocol_handlers".into()), message, None));
-        }
-    } else if build::widgets::own::product(&manifest).is_some()
-        || !requests.hatches.is_empty()
-        || !requests.uses.is_empty()
-        || manifest.json.get("protocol_handlers").is_some()
-        || manifest.json["share_target"]["claim"] == "acknowledged"
-        || (!is_origin
-            && (link::plan_uses_native_views(plan)
-                || local::has_calls(plan)
-                || local::has_views(plan)))
-    {
-        match local::check_with_requests(plan, app_dir, exact_module_schema::Target::Ios, requests)
-        {
-            Ok(mut packages) => {
-                if let Err(message) = packages.check_widget_product(&manifest) {
-                    refusals.push(app_error(
-                        Some("widgetBundle.product".into()),
-                        message,
-                        None,
-                    ));
-                }
-                if let Err(message) = packages.select_share_claim(plan, &manifest.json, is_origin) {
-                    refusals.push(app_error(Some("share_target.claim".into()), message, None));
-                }
-                omitted.retain(|key| !packages.purposes.contains_key(key));
-                if packages.has_hatches() && !standalone {
-                    refusals.push(app_error(
-                        Some("host.ios.hatches.standalone".into()),
-                        "UIKit element hatches require a standalone UIKit app".into(),
-                        Some(
-                            "remove `modules/apple/*.swift` hatches or build a standalone UIKit app"
-                                .into(),
-                        ),
-                    ));
-                }
-            }
-            Err(errors) => {
-                let errors = errors.into_iter().filter(|error| is_new(&error.message));
-                refusals.extend(errors.map(IosAdmissionRefusal::from));
-            }
-        }
-    } else if let Err(message) = modules::check_ios_background(&manifest.json, &BTreeSet::new()) {
-        if is_new(&message) {
-            refusals.push(app_error(None, message, None));
-        }
-    }
-    if standalone && !check_links {
-        if let Err(message) = link::check_decorations(plan, exact_core_plan::AdmissionHost::UIKit) {
-            refusals.push(app_error(Some("prop.decorations".into()), message, None));
-        }
-        if let Err(message) = link::check_atoms(plan) {
-            refusals.push(app_error(Some("prop.atomFaces".into()), message, None));
-        }
-    }
-    return_if!(is_origin || !check_links => refusals.is_empty().then_some(omitted).ok_or(refusals));
-    let images = build::images::uses_images(plan) || selection::native(plan, "Svg");
-    let scene_admission = selection::native(plan, "Head")
-        || selection::landmarks(plan)
-        || selection::colour_scopes(plan)
-        || link::plan_uses_set_scheme(plan);
-    // Preflight discards the generated tables. The shared selector covers
-    // every presenter that the linker requires on UIKit.
-    let native_hints = scene_admission
-        || selection::native_hints(plan)
-        || exact_apple_stamp::classify::unlinked_geometry(plan).is_some();
-
-    let mut paint_gaps = link::ProductGaps::default();
-    if let Err(raw) = link::emit_apple_with_sites(
-        plan,
-        images,
-        tier2,
-        exact_core_plan::AdmissionHost::UIKit,
-        native_hints.then_some(scene_admission),
-        link::Reach::Plan,
-        &mut paint_gaps,
-    ) {
-        reject_if!(collect_product_refusals(plan, &paint_gaps, &mut refusals) => refusals);
-        let (key, guidance) = format_refusal_guidance(&raw);
-        let message = match &guidance {
-            Some(hint) => format!("exact-core-link did not admit plan whole: {raw}; fix: {hint}"),
-            None => format!("exact-core-link did not admit plan whole: {raw}"),
-        };
-        refusals.push(app_error(key, message, guidance));
-    }
-
-    refusals.is_empty().then_some(omitted).ok_or(refusals)
-}
+mod ios_product;
+pub use ios_product::*;
 
 /// Styles the prebuilt development host refuses. `exact check ios` warns about each
 /// one that a standalone app draws.
@@ -1024,7 +651,7 @@ pub fn development_styles(plan: &Plan, canvas: bool) -> Vec<(AdmissionSite, Stri
         let value = value.map_or(String::new(), |v| format!("=\"{v}\""));
         let wrap = (name == "overflow_wrap").then_some(WRAP_HINT);
         let fix = wrap.unwrap_or("Remove the style.");
-        let mut text = format!("The iOS development app cannot present `{style}{value}`. {fix}");
+        let mut text = format!("The iOS development app and a build with `--host-pack` cannot present `{style}{value}`. {fix}");
         if !standalone.contains(&(site, name)) {
             text += &format!(" A standalone app presents it. {STANDALONE_BUILD}");
         }
@@ -1052,12 +679,19 @@ pub fn unplaced_tabs(
         .collect()
 }
 
-/// The names of row images that a menu does not read.
-pub fn unread_menu_images(plan: &Plan) -> Vec<(AdmissionSite, String)> {
-    let text = "An iOS menu names a row by its text and does not read the `alt` or `aria-label` of the row's image. Write `alt=\"\"` on the image, or put the whole name in an `aria-label` on the row.";
-    popovers::unread_image_names(plan, inactive_site)
+/// The parts of an authored menu that UIKit cannot display.
+pub fn menu_warnings(plan: &Plan) -> Vec<(AdmissionSite, String)> {
+    popovers::unread_menu_bindings(plan, inactive_site)
         .into_iter()
-        .map(|(image, name)| (NodeBinding(image, name), text.to_owned()))
+        .map(|(node, binding)| {
+            let value = plan.binding(binding);
+            let warning = if value.is_prop(PropId::PositionAnchor) {
+                "On iOS only a page button can open a menu at its `position-anchor`. Open this menu with `popovertarget` on a page button or omit `position-anchor`."
+            } else {
+                "UIKit chooses the side of a menu. Omit `position-area` or use a popover without `role=\"menu\"` to request a side on iOS."
+            };
+            (NodeBinding(node, binding), warning.to_owned())
+        })
         .collect()
 }
 
@@ -1130,10 +764,23 @@ fn paste_refusals(
     })
 }
 
+pub(crate) fn keyboard_context_refusal(plan: &Plan) -> Option<IosAdmissionRefusal> {
+    let mut nodes = selection::unsupported_keyboard_contexts(plan);
+    nodes.retain(|&id| !inactive_site(plan, id));
+    (!nodes.is_empty()).then(|| IosAdmissionRefusal {
+        key: Some("host.ios.keyboard-context".into()),
+        message: "Use `-exact-keyboard-context` on a text input or textarea outside alert prompts and system search bars.".into(),
+        guidance: Some("Remove `-exact-keyboard-context` here or move the editor into the page.".into()),
+        nodes,
+        ..Default::default()
+    })
+}
+
 const CONTROL_REPAIR: &str = "use a styled pressable toggle/control or target `macos` / `web`";
 
 fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let mut refusals = Vec::new();
+    refusals.extend(keyboard_context_refusal(plan));
     // Keep the more specific guidance for controls refused by the scene catalogue.
     let mut catalogued = BTreeSet::new();
     for r in selection::kind_refusals(plan, canvas || has_world) {
@@ -1154,6 +801,15 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let date_picker = selection::date_picker(plan, canvas, false);
     let bridge = exact_apple_stamp::gesture::needs_gesture_bridge(plan);
     let popovers = popovers::inspect(plan, inactive_site);
+    if !popovers.invalid_previews.is_empty() {
+        refusals.push(IosAdmissionRefusal {
+            key: Some("host.ios.context-preview".into()),
+            message: popovers::PREVIEW_MESSAGE.into(),
+            guidance: Some(popovers::PREVIEW_GUIDANCE.into()),
+            nodes: popovers.invalid_previews,
+            ..Default::default()
+        });
+    }
     if popovers.invalid_command || !popovers.refused.is_empty() {
         refusals.push(IosAdmissionRefusal {
             key: Some("host.ios.unpresented-popover".into()),
@@ -1342,12 +998,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                                 "UIKit cannot present the `paragraph` role implied by `p`.".into(),
                                 "Replace `p` with `text` and keep its contents.",
                             );
-                        } else if let Role::Tree
-                        | Role::Treeitem
-                        | Role::Treegrid
-                        | Role::Row
-                        | Role::Gridcell = role
-                        {
+                        } else if role == Role::Row {
                             refuse(
                                 key,
                                 format!("UIKit cannot present `role=\"{name}\"`."),

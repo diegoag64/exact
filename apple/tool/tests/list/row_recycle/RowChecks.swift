@@ -422,6 +422,7 @@ final class RowRecycleChecks: NSObject {
     case "hover": tickHover(host, snapshot, scroll)
     case "press": tickPress(host, snapshot, scroll)
     case "scroll": tickScroll(host, snapshot, scroll)
+    case "pins": tickPins(host, snapshot, scroll)
     case "field": tickField(host, snapshot, scroll)
     case "malformed":
       let url = documents.appendingPathComponent("malformed.json")
@@ -1137,6 +1138,84 @@ final class RowRecycleChecks: NSObject {
   }
 
   // MARK: - A row holding a text input is rebuilt, never recycled
+
+  private var pinned: UITextField?
+  private var ended = 0
+  @objc private func endedPin() { ended += 1 }
+
+  private func tickPins(_ host: SessionView, _ snapshot: Snapshot, _ scroll: UIScrollView) {
+    guard settled(host, needImages: false) else { return }
+    let fields = host.views.values.compactMap { $0 as? UITextField }
+    let first = fields.first { $0.accessibilityLabel == "Field 1" }
+    let names = host.views.keys.map { snapshot.name($0) }
+    let caret = NSRange(location: 1, length: 0)
+    func move(_ row: Int) {
+      scroll.setContentOffset(CGPoint(x: 0, y: row * 32), animated: false)
+    }
+    func mark(_ field: UITextField) {
+      pinned = field
+      field.addTarget(self, action: #selector(endedPin), for: .editingDidEnd)
+      field.setMarkedText("かな", selectedRange: caret)
+    }
+    func revise() {
+      guard let button = host.views.values.compactMap({ $0 as? UIButton }).first else {
+        failures.append("missing row revision button")
+        return
+      }
+      button.sendActions(for: .touchUpInside)
+    }
+    func checkPin() {
+      guard let field = first, field === pinned, field.isFirstResponder,
+        let marked = field.markedTextRange, field.text(in: marked) == "かな",
+        let selection = field.selectedTextRange, selection.isEmpty,
+        field.offset(from: marked.start, to: selection.start) == 1, fields.count < 50
+      else {
+        failures.append("lost marked row at stage \(stage)")
+        return
+      }
+    }
+    switch stage {
+    case 0:
+      guard first?.becomeFirstResponder() == true else { return }
+    case 1:
+      guard names.contains("Editing 0 false"), let first else { return }
+      mark(first)
+      move(70)
+    case 2:
+      guard names.contains("Row 71") else { return }
+      checkPin()
+      revise()
+    case 3:
+      guard names.contains("Editing 0 true") else { return }
+      checkPin()
+      move(0)
+    case 4:
+      guard names.contains("Row 101") else { return }
+      checkPin()
+      pinned?.resignFirstResponder()
+    case 5:
+      guard names.contains("Editing -1 true") else { return }
+      move(70)
+    case 6:
+      guard names.contains("Row 71") else { return }
+      if first != nil || ended != 1 { failures.append("blur kept row or ended \(ended) times") }
+      move(0)
+    case 7:
+      guard names.contains("Row 101"), first?.becomeFirstResponder() == true else { return }
+    case 8:
+      guard names.contains("Editing 0 true"), let first else { return }
+      mark(first)
+      revise()
+    default:
+      guard first == nil else { return }
+      if ended != 2 || fields.contains(where: { $0.isFirstResponder || $0.hasText }) {
+        failures.append("deletion ended \(ended) times or transferred an edit")
+      }
+      finish()
+    }
+    stage += 1
+    settleTicks = 0
+  }
 
   private func tickField(_ host: SessionView, _ snapshot: Snapshot, _ scroll: UIScrollView) {
     guard settled(host, needImages: false) else { return }

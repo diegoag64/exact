@@ -10,6 +10,7 @@ class CompletionScroll: ReportingScroll {
   override func setContentOffset(_ offset: CGPoint, animated: Bool) {
     requestedAnimation = animated && offset != contentOffset
     super.setContentOffset(offset, animated: animated)
+    phaseChanged(self)
   }
   override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
     // A no-op reveal has no end callback and can leave an earlier animation running.
@@ -17,6 +18,7 @@ class CompletionScroll: ReportingScroll {
     let port = bounds.inset(by: adjustedContentInset)
     if !reachable.isNull && !port.contains(reachable) { requestedAnimation = animated }
     super.scrollRectToVisible(rect, animated: animated)
+    phaseChanged(self)
   }
   var animatingOffset: Bool {
     if #available(iOS 17.4, *) { return isScrollAnimating }
@@ -70,7 +72,8 @@ struct ScrollOrigins {
 
 @preconcurrency @MainActor
 func mainAxis(_ s: UIScrollView, at destination: CGPoint? = nil) -> (
-  offset: Double, maximum: Double, across: Bool, inset: Double, origins: ScrollOrigins, valid: Bool
+  offset: Double, maximum: Double, across: Bool, inset: Double, origins: ScrollOrigins, valid: Bool,
+  crossMaximum: Double, crossInset: Double
 ) {
   let i = s.adjustedContentInset
   let size = s.contentSize
@@ -94,7 +97,8 @@ func mainAxis(_ s: UIScrollView, at destination: CGPoint? = nil) -> (
   return (
     Double(across ? x : y), Double(across ? width : height), across,
     Double(across ? i.left : i.top), origins,
-    x.isFinite && y.isFinite && w.isFinite && h.isFinite
+    x.isFinite && y.isFinite && w.isFinite && h.isFinite,
+    Double(across ? height : width), Double(across ? i.top : i.left)
   )
 }
 
@@ -169,10 +173,12 @@ extension SessionView: UIScrollViewDelegate {
     beginListGestureHook(self, scroll)
     let axis = mainAxis(scroll)
     if axis.valid { reports.lastOffset[id] = axis.origins }
+    phaseChanged(scroll)
     scrollDragStartHook(self, id)
   }
   func scrollViewDidScroll(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
+    phaseChanged(scroll)
     boundListDragHook(self, scroll)
     scrollTimelineMotionHook(self, id, scroll)
     moveIntersections(self, id)
@@ -197,12 +203,15 @@ extension SessionView: UIScrollViewDelegate {
     guard revealListStartHook(self, scroll) else { return false }
     if scroll.contentOffset.y + scroll.adjustedContentInset.top > 0 {
       reports.scrollingToTop.insert(id)
+      (scroll as? CompletionScroll)?.requestedAnimation = true
+      phaseChanged(scroll)
     }
     return true
   }
   func scrollViewDidScrollToTop(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll, reports.scrollingToTop.remove(id) != nil else { return }
+    (scroll as? CompletionScroll)?.requestedAnimation = false
     endScroll(scroll, id)
   }
   func scrollViewDidEndDragging(_ scroll: UIScrollView, willDecelerate decelerate: Bool) {
@@ -210,6 +219,7 @@ extension SessionView: UIScrollViewDelegate {
     guard views[id] === scroll else { return }
     let cancelled = scroll.panGestureRecognizer.state == .cancelled
     if cancelled { reports.moved.removeValue(forKey: id) }
+    phaseChanged(scroll)
     scrollDragEndHook(self, scroll, id, cancelled, decelerate)
     if !decelerate { endScroll(scroll, id) }
   }
@@ -218,6 +228,7 @@ extension SessionView: UIScrollViewDelegate {
     endScroll(scroll, UInt32(clamping: scroll.tag))
   }
   private func endScroll(_ scroll: UIScrollView, _ id: UInt32) {
+    phaseSettled(scroll)
     setRowRasterScrollerActive(self, id, false)
     flushSkipped(scroll)
   }
@@ -272,26 +283,33 @@ extension SessionView: UIScrollViewDelegate {
     let position = axis.origins.along(axis.across).position
     let offset = listens ? position : axis.offset
     let port = Double(axis.across ? scroll.bounds.width : scroll.bounds.height)
-    let previous = reports.lastOffset.updateValue(axis.origins, forKey: id)?.along(axis.across)
+    let origins = reports.lastOffset.updateValue(axis.origins, forKey: id)
+    let previous = origins?.along(axis.across)
     let delta = previous.map { offset - $0.position } ?? 0
     if allowQuiet && !reports.applying && !axis.across && abs(delta) >= 1 {
       startNearbyImagesHook(self, scroll, delta)
     }
     var completed = false
-    if listens || tracksScrollDrag(scroll) {
-      // Distinguish a jump from UIKit clamping the old origin after a resize.
-      let old = previous?.position ?? 0
-      // Recover the raw origin in case a shorter document hid it.
-      let raw = previous?.raw ?? 0
-      let adjusted = max(0, min(axis.maximum, raw + axis.inset))
-      let rounding = 4 * max(1, abs(old), abs(raw), abs(axis.inset)).ulp
-      if !ending && abs(position - min(axis.maximum, old)) > rounding
-        && abs(position - adjusted) > rounding
+    if !ending && (listens || tracksScrollDrag(scroll)) {
+      // Distinguish travel from UIKit clamping the old origin after a resize or inset change.
+      func moved(_ across: Bool, _ maximum: Double, _ inset: Double) -> Bool {
+        let position = axis.origins.along(across).position
+        let previous = origins?.along(across)
+        let old = previous?.position ?? 0
+        let raw = previous?.raw ?? 0
+        let adjusted = max(0, min(maximum, raw + inset))
+        let rounding = 4 * max(1, abs(old), abs(raw), abs(inset)).ulp
+        return abs(position - min(maximum, old)) > rounding && abs(position - adjusted) > rounding
+      }
+      let mainMoved = moved(axis.across, axis.maximum, axis.inset)
+      if mainMoved
+        || (listens && snapsAlong(snapshot, id, !axis.across)
+          && moved(!axis.across, axis.crossMaximum, axis.crossInset))
       {
         if reports.applying {
           if listens { reportSwipeWrite(self, id, node.generation, scroll) }
         } else {
-          markScrollDragMoved(scroll)
+          if mainMoved { markScrollDragMoved(scroll) }
           if listens { reports.moved[id] = node.generation }
         }
       }
@@ -400,6 +418,7 @@ extension SessionView: UIScrollViewDelegate {
       }
       sent = true
       exact_session_scroll_interactive(session, report.interactive)
+      if report.completed { reportSnapChange(self, target) }
       let accepted = postScroll(
         session, report.session, report.publicationGeneration, &target, offset, maximum,
         report.completed)
@@ -449,6 +468,8 @@ extension SessionView: UIScrollViewDelegate {
     #endif
   }
 }
+@inline(__always) private func phaseChanged(_: some UIScrollView) {}
+@inline(__always) private func phaseSettled(_: some UIScrollView) {}
 private func setRowRasterScrollerActive(_: some UIView, _: UInt32, _: Bool) {}
 private func checkRowRasterPendingScroll(_: some UIView, _: UIScrollView) {}
 private func startNearbyImagesHook(_: some UIView, _: UIScrollView, _: Double) {}
@@ -481,3 +502,7 @@ private func interruptEndReveal(_: some UIScrollView) {}
 private func discardRevealTravel(_: some UIView) {}
 private func endRevealTravel(_: some UIScrollView) {}
 private func resetListSelection(_: some UIView) {}
+
+@inline(__always) private func reportSnapChange<T>(_: T, _: ExactSceneTarget) {}
+
+@inline(__always) private func snapsAlong<T>(_: T, _: UInt32, _: Bool) -> Bool { false }

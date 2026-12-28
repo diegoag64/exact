@@ -1,0 +1,61 @@
+component App:
+  state narrow = false
+  state address = ""
+  state receipt = ""
+  state returns = 0
+  state code = ""
+  state locked = "kept"
+  state changed = ""
+  state confirmed = ""
+  state saved: TextRange? = none
+  state selection = ""
+  state answer = ""
+  mutation result as shape RangeResult then landed
+  action apply:
+    returns = returns + 1
+    receipt = address
+  action toggle:
+    narrow = !narrow
+  action edit(text: string):
+    code = text
+  action change(text: string):
+    changed = text
+  action confirm:
+    confirmed = changed
+  action replace:
+    setRangeText("code", "a\nb", 0, 4, "select")
+  action keep(range: TextRange):
+    saved = some(range)
+    selection = `${range.start}:${range.end}`
+  action commit:
+    match saved:
+      some(range):
+        send result = commitTextRange(range=range, replacement=some("x\ny"))
+      none:
+        answer = "missing"
+  action landed:
+    match result:
+      some(r):
+        match r.range:
+          some(range):
+            answer = `${r.status} ${range.start}:${range.end}`
+          none:
+            answer = r.status
+      none:
+        answer = "failed"
+  view:
+    column width="100%" gap=8 padding-top=60:
+      input bind=address -exact-text-axis="vertical" field-sizing="content" width=(narrow ? 88 : 340) max-height=80 enterkeyhint="done" submit=apply aria-label="Address" testId="address"
+      text `${returns} ${receipt}` testId="receipt" width="100%" overflow-wrap="break-word"
+      input id="code" value=code input=edit change=change submit=confirm selectionchange=keep maxlength=4 -exact-text-axis="vertical" field-sizing="content" width=200 aria-label="Code" testId="code"
+      input bind=locked readonly=true -exact-text-axis="vertical" field-sizing="content" width=200 aria-label="Locked" testId="locked"
+      row:
+        button "Width" press=toggle testId="width"
+        button "Replace" press=replace testId="replace"
+        button "Commit" press=commit testId="commit"
+      text `Confirmed ${confirmed}` testId="confirmed"
+      text selection testId="selection"
+      text answer testId="answer"
+      input bind=locked disabled=true -exact-text-axis="vertical" field-sizing="content" width=200 aria-label="Disabled"
+      column inert=true:
+        input bind=locked -exact-text-axis="vertical" field-sizing="content" width=200 aria-label="Inert"

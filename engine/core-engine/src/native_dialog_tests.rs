@@ -528,6 +528,29 @@ fn outside_buttons_resolve_repeated_ids_in_tree_order() {
 }
 
 #[test]
+fn an_alert_cancel_with_a_press_keeps_the_cancel_style() {
+    let mut host = presented(
+        r#"component App:
+  state answer = ""
+  action leave:
+    answer = "Cancelled"
+  action save:
+    answer = "Saved"
+  view:
+    dialog id="edit" role="alertdialog" aria-label="Rename":
+      input aria-label="Name"
+      button "Save" press=save commandfor="edit" command="close" testId="save"
+      button "Keep name" press=leave -exact-button-role="cancel" commandfor="edit" command="close" testId="keep"
+"#,
+    );
+    for (name, style) in [("save", 0), ("keep", 1)] {
+        let node = host.node(name);
+        let part = host.scene.row::<exact_scene::DialogPart>(node).unwrap().0;
+        assert_eq!((part.part, part.style), (4, style));
+    }
+}
+
+#[test]
 fn the_default_action_keeps_its_alert_style() {
     let mut host = presented(
         r#"component App:

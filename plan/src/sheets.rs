@@ -71,6 +71,21 @@ impl Plan {
         (!stops.any(|s| s == word)).then_some(declared)
     }
 
+    /// The stops of `route` that `words` names, a bit for each in declaration order. Zero stands
+    /// for every stop, also when the route has none of the words.
+    pub fn sheet_stop_set(&self, route: &crate::RoutesRow, words: &str) -> u32 {
+        let named = words
+            .split_ascii_whitespace()
+            .filter_map(|word| self.sheet_stop(route, word))
+            .fold(0, |set, i| set | 1u32.checked_shl(i as u32).unwrap_or(0));
+        let every = named.count_ones() as usize == self.sheet_stops(route).count();
+        if every {
+            0
+        } else {
+            named
+        }
+    }
+
     /// Presentations and their optional widths in route order.
     pub fn sheet_sizes(&self) -> impl Iterator<Item = (crate::RoutesId, bool, Option<f64>)> + '_ {
         let mut widths = self.route_form_widths.iter().peekable();
@@ -78,6 +93,15 @@ impl Plan {
             let width = widths.next_if(|w| w.route == size.route).map(|w| w.width);
             (size.route, size.form, width)
         })
+    }
+
+    /// The preferred logical position of a route by zero-based index.
+    pub fn sheet_placement(&self, route: usize) -> Option<&str> {
+        let i = self
+            .route_sheet_placements
+            .binary_search_by_key(&route, |r| r.route.0 as usize)
+            .ok()?;
+        Some(self.str(self.route_sheet_placements[i].placement))
     }
 
     pub(super) fn validate_sheet_routes(&self) -> Result<(), PlanError> {
@@ -112,6 +136,28 @@ impl Plan {
                     table: "route_sheet_sizes",
                     row: i as u32,
                     field: "route",
+                });
+            }
+        }
+        for (i, row) in self.route_sheet_placements.iter().enumerate() {
+            if !matches!(
+                self.str(row.placement),
+                "automatic" | "leading" | "center" | "trailing"
+            ) || !self.routes.get(row.route.0 as usize).is_some_and(|r| {
+                matches!(
+                    r.presentation,
+                    RoutePresentation::Sheet | RoutePresentation::ModalOnCompact
+                )
+            }) || i > 0 && self.route_sheet_placements[i - 1].route >= row.route
+                || self
+                    .route_inspectors
+                    .binary_search_by_key(&row.route, |r| r.route)
+                    .is_ok()
+            {
+                return Err(PlanError::BadReference {
+                    table: "route_sheet_placements",
+                    row: i as u32,
+                    field: "placement",
                 });
             }
         }

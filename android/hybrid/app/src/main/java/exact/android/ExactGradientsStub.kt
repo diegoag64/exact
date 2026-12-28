@@ -16,6 +16,7 @@ internal class ExactGradients {
     inline fun isOpaque(id: Int): Boolean = false
     inline fun isPainted(id: Int): Boolean = false
     inline fun bottomColor(id: Int, surface: Int): Int = surface
+    inline fun topColor(id: Int, surface: Int): Int = surface
     inline fun drawBeyond(canvas: Canvas, node: SceneNode, density: Float, above: Int, end: Int) {}
     inline fun paintFor(id: Int, wPx: Float, hPx: Float): Paint? = null
 }

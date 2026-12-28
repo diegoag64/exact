@@ -184,6 +184,8 @@ fn texts_are_drawn_with_the_styles_they_are_measured_with() {
             assert_eq!(texts, 32, "{column:?} {step}");
         };
         compare(&scene, body, "at first");
+        let heading = if column == Column::Ios { 20. } else { body };
+        assert_eq!(size("Prominent header"), heading, "{column:?}");
         assert_eq!(size("Footer"), footer, "{column:?}");
         assert_eq!(size("Subtitle"), subtitle, "{column:?}");
         assert_eq!(size("Own size"), 11.);
@@ -206,6 +208,11 @@ fn texts_are_drawn_with_the_styles_they_are_measured_with() {
         for larger in [33., body] {
             assert_eq!(engine.resize(at(larger)), Verdict::Accepted);
             sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                size("Prominent header") == heading,
+                larger == body,
+                "{column:?}"
+            );
             assert_eq!(size("Title"), larger, "{column:?}");
             assert_eq!(size(LONG) == footer, larger == body, "{column:?}");
             compare(&scene, larger, &format!("at a body of {larger}"));

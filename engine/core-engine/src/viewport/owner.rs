@@ -3,9 +3,10 @@ use exact_engine_api::{
     ControllerMargins, ScrollMeasurement, SegmentRect, SheetGeometry, WindowFrames,
 };
 
-fn measurement([edges, frame, content]: [[f32; 4]; 3]) -> ScrollMeasurement {
+fn measurement(([edges, frame, content], phase): ([[f32; 4]; 3], u8)) -> ScrollMeasurement {
     let rect = |[x, y, w, h]: [f32; 4]| SegmentRect::new(x, y, w, h);
     ScrollMeasurement {
+        phase,
         adjusted: insets(edges),
         frame: rect(frame),
         content: rect(content),
@@ -21,7 +22,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// bit one selects the readable content guide. Bits two through five
     /// restrict regions to the requested families when nonzero. Bit six selects
     /// the arrangement of the pane around the view and bit seven the bar's guide.
-    pub fn next_view_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
+    /// Bit eight selects the local horizontal and vertical size classes.
+    pub fn next_view_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u16)> {
         if self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
@@ -49,8 +51,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         regions: exact_engine_api::LayoutRegions,
         guide: Option<SafeAreaInsets>,
         bar: Option<SafeAreaInsets>,
-        arrangement: u8,
+        placement: u16,
     ) -> Verdict {
+        let [arrangement, classes] = placement.to_le_bytes();
+        if classes & 15 > 2 || classes >> 4 > 2 {
+            return Verdict::AppRefused;
+        }
         let bands = regions.units();
         if regions.present && bands.is_none() {
             return Verdict::AppRefused;
@@ -68,6 +74,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             guide,
             bar,
             arrangement,
+            classes,
         };
         self.report_geometry(revision, owner, 0, |_, session, slot| {
             session.set_view_geometry(slot, owner.generation, sample)
@@ -128,6 +135,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         exact_core_plan::SCROLL_METRICS && self.admitted.used().contains_key("stdlib.scrollMetrics")
     }
 
+    /// Whether an action can ask at any time what a scroller shows, so that the host reports
+    /// each movement.
+    pub(crate) fn reads_offsets(&self) -> bool {
+        self.reads_scroll_metrics() || self.reads_points()
+    }
+
+    /// Whether an action can ask what is under a point.
+    pub fn reads_points(&self) -> bool {
+        let used = self.admitted.used();
+        exact_core_plan::POINT_READS
+            && exact_core_plan::POINT_KEYS
+                .iter()
+                .any(|key| used.contains_key(*key))
+    }
+
     /// `scrollMetrics` can name any scroller when an action runs, so the host reports the
     /// insets of each, with the fields that a resource reads of the same one.
     #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
@@ -155,8 +177,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let (fields, measured) = session.scroll_request(slot).unwrap_or_default();
             let prior = edges.map(|(_, edges)| {
                 let values = measured.filter(|(stamp, _)| current(stamp));
-                let [_, frame, content] = values.map(|(_, values)| values).unwrap_or_default();
-                measurement([*edges, frame, content])
+                let ([_, frame, content], phase) =
+                    values.map(|(_, values)| values).unwrap_or_default();
+                measurement(([*edges, frame, content], phase))
             });
             let owner = ContentOwnerId { node, generation };
             return Some((owner, fields | ADJUSTED, prior));
@@ -173,14 +196,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     ) -> Verdict {
         let values = if let Some(sample) = sample {
             let edges = inset_edges(sample.adjusted);
-            if !edges.into_iter().all(f32::is_finite)
+            if sample.phase > 4
+                || !edges.into_iter().all(f32::is_finite)
                 || !sample.frame.is_valid()
                 || !sample.content.is_valid()
             {
                 return Verdict::AppRefused;
             }
             let rect = |r: SegmentRect| [r.x, r.y, r.width, r.height];
-            Some([edges, rect(sample.frame), rect(sample.content)])
+            Some((
+                [edges, rect(sample.frame), rect(sample.content)],
+                sample.phase,
+            ))
         } else {
             None
         };
@@ -192,7 +219,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 #[cfg(any(exact_scroll_metrics, not(exact_core_product)))]
                 {
                     // A scroller that left its window has no bars around it.
-                    let edges = values.map(|[edges, ..]| (owner.generation, edges));
+                    let edges = values.map(|([edges, ..], _)| (owner.generation, edges));
                     if view.measured.is_some() || edges.is_some() {
                         let insets = &mut view.measured.get_or_insert_default().insets;
                         let old = match edges {

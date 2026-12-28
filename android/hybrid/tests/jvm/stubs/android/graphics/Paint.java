@@ -99,6 +99,18 @@ public class Paint {
         antiAlias = value;
     }
 
+    public float getUnderlinePosition() {
+        return 2;
+    }
+
+    public float getUnderlineThickness() {
+        return 1;
+    }
+
+    public float getStrikeThruPosition() {
+        return -5;
+    }
+
     public boolean isUnderlineText() {
         return underline;
     }

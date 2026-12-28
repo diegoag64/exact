@@ -857,6 +857,45 @@ fn button_titles_keep_uikits_distance_at_every_text_size() {
     assert_eq!(width(&driver), before + 4 * 64);
 }
 
+/// A title of 42 points at the largest text size, in a group limited to a category.
+#[test]
+fn a_text_size_limit_holds_the_distance_beside_a_title() {
+    use exact_core::style_ir::{BodyFont, StyleIr, StyleRule, StyleSite};
+    let width = |category| {
+        let mut inputs = SessionInputs::from(1);
+        inputs.native_button_sizing = true;
+        inputs.body = BodyFont::from_points(53.).unwrap();
+        inputs.measure = Some(Rc::new(|_| [42., 20., 16.]));
+        let mut driver = crate::inspectable_driver();
+        driver.begin();
+        driver.set_title_insets(crate::flush::title_insets(53.));
+        while !driver.commit() {}
+        let mut session = inputs.session();
+        session.set_layout_driver(Some(Box::new(driver)));
+        let limit = StyleRule {
+            selector: Default::default(),
+            specificity: 0,
+            order: 0,
+            property: StylePropId::MAX_TEXT_SIZE,
+            operand: StyleOperand::Value(StyleValue::Keyword(category)),
+        };
+        let limit = StyleSite::new(StyleIr::compile(&[limit]).unwrap());
+        let space = Constraints::new(600 * 64, 200 * 64);
+        let button = session
+            .turn(|t| {
+                let root = t.layout_node("", None, LayoutKind::Container, space, limit)?;
+                let none = Constraints::default();
+                let site = StyleSite::default;
+                let button = t.layout_node("", Some(root), LayoutKind::Button, none, site())?;
+                t.layout_node("Skip", Some(button), LayoutKind::Text, none, site())?;
+                Ok(button)
+            })
+            .unwrap();
+        session.layout_output(button).unwrap().rect.width / 64
+    };
+    assert_eq!([0, 12, 8, 7].map(width), [86, 86, 70, 66]);
+}
+
 #[test]
 fn a_button_is_as_high_as_the_lines_of_its_title() {
     use exact_core::style_ir::{Display, FlexDirection};

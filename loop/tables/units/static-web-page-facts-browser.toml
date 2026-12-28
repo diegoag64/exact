@@ -16,4 +16,4 @@ package = "exact-static-web"
 
 paths = ["web", "engine/core-engine/src/style_snapshot", "plan/analysis/src/viewport.rs", "plan/src/strings.rs", "tools/browser", "cli", "package.json", "bun.lock"]
 
-reason = "Chromium checks that the pointers present, hover, the visual viewport and the direction of a page follow the device and the language, with one update a frame."
+reason = "Chromium checks that the pointers present, hover, the visual viewport, the position of the screen and the direction of a page follow the device and the language, with one update a frame."

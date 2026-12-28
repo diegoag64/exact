@@ -864,7 +864,9 @@ component App
         text: "boat".into(),
         url: None,
         pictures: vec!["boat".into()],
+        paths: vec![],
         html: String::new(),
+        preview: None,
     })));
     h.engine.window.pending_host_commands.push(share);
     let commands = h.engine.take_host_commands();

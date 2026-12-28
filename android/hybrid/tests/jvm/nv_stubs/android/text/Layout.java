@@ -2,6 +2,7 @@ package android.text;
 
 import android.graphics.Canvas;
 import android.graphics.Path;
+import android.text.style.CharacterStyle;
 import android.text.style.MetricAffectingSpan;
 import android.text.style.ReplacementSpan;
 import java.util.ArrayList;
@@ -30,24 +31,50 @@ public abstract class Layout {
         starts.add(text.length());
     }
 
-    /** The runs of a first line, each with its background under its letters. A span that replaces letters draws itself. */
+    /** The runs of a first line, or every line of a text without runs. A span that replaces letters draws itself. */
     public void draw(Canvas canvas) {
         drawsForTest++;
         if (!(source instanceof Spanned spanned)) return;
-        for (var span : spanned.getSpans(0, text.length(), MetricAffectingSpan.class)) {
+        var runs = spanned.getSpans(0, text.length(), MetricAffectingSpan.class);
+        for (var span : runs) {
+            int from = spanned.getSpanStart(span), to = spanned.getSpanEnd(span);
             if (span instanceof ReplacementSpan place) {
-                int from = spanned.getSpanStart(span);
-                place.draw(canvas, source, from, spanned.getSpanEnd(span), from * 10, 0, 16, 20, new TextPaint(paint));
+                place.draw(canvas, source, from, to, from * 10, 0, 16, 20, new TextPaint(paint));
                 continue;
             }
             var run = new TextPaint(paint);
             span.updateDrawState(run);
-            float left = spanned.getSpanStart(span) * 10, right = spanned.getSpanEnd(span) * 10;
-            var ground = new TextPaint(0);
-            ground.setColor(run.bgColor);
-            if (run.bgColor != 0) canvas.drawRect(left, 0, right, 20, ground);
-            canvas.drawText(text.substring(spanned.getSpanStart(span), spanned.getSpanEnd(span)), left, 16, run);
+            drawRun(canvas, spanned, run, from, to, 0);
         }
+        if (runs.length > 0) return;
+        for (int line = 0; line < getLineCount(); line++) {
+            drawRun(canvas, spanned, new TextPaint(paint), getLineStart(line), getLineVisibleEnd(line), line);
+        }
+    }
+
+    /** The letters from one offset to another over their background, and the lines on them. */
+    private void drawRun(Canvas canvas, Spanned spanned, TextPaint run, int from, int to, int line) {
+        for (var style : spanned.getSpans(from, to, CharacterStyle.class)) {
+            if (!(style instanceof MetricAffectingSpan)) style.updateDrawState(run);
+        }
+        int origin = getLineStart(line);
+        float left = (from - origin) * 10, right = (to - origin) * 10, top = getLineTop(line);
+        var ground = new TextPaint(0);
+        ground.setColor(run.bgColor);
+        if (run.bgColor != 0) canvas.drawRect(left, top, right, top + 20, ground);
+        float baseline = top + 16 + run.baselineShift;
+        canvas.drawText(text.substring(from, to), left, baseline, run);
+        // The three strokes of AOSP's `TextLine.drawStroke`.
+        float under = baseline + run.getUnderlinePosition(), through = baseline + run.getStrikeThruPosition();
+        if (run.underlineColor != 0) stroke(canvas, left, right, under, run.underlineThickness, run.underlineColor, run);
+        if (run.isUnderlineText()) stroke(canvas, left, right, under, 1, run.getColor(), run);
+        if (run.isStrikeThruText()) stroke(canvas, left, right, through, 1, run.getColor(), run);
+    }
+
+    private static void stroke(Canvas canvas, float left, float right, float top, float thickness, int color, TextPaint run) {
+        var line = new TextPaint(run);
+        line.setColor(color);
+        canvas.drawRect(left, top, right, top + thickness, line);
     }
 
     public final CharSequence getText() { return source; }

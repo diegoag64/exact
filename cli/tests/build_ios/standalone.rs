@@ -89,17 +89,16 @@ fn a_strict_standalone_build_refuses_its_options_before_the_warnings_of_the_app(
     let app = TempDir::new().unwrap();
     let dir = app.path();
     frame_health_app(dir, "core");
-    let image = "image \"https://example.com/harbour.png\" width=48 height=48";
     fs::write(
         dir.join("app.contract"),
-        format!("component App:\n  view:\n    {image}\n"),
+        "component App:\n  view:\n    button \"One\"\n",
     )
     .unwrap();
     for (option, said) in [
         ("--dmg", "app.json identity"),
         ("--version 2", "app.json identity"),
         ("--sdk watch", "watch"),
-        ("", "[lower-image-unnamed]"),
+        ("", "[lower-idle-button]"),
     ] {
         let sdk = if option.contains("sdk") {
             ""
@@ -311,28 +310,37 @@ component App:
 }
 
 #[test]
-fn a_module_that_runs_at_launch_needs_a_standalone_ios_link() {
+fn a_module_launch_links_with_the_sdk_unless_it_needs_background_tasks() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures");
     let probe = fixtures.join("track-probe");
-    for probe in [&probe, &fixtures.join("sleep-probe")] {
-        for sdk in ["simulator", "device --unsigned"] {
-            let build = mobile(probe, &format!("build ios --plan --sdk {sdk}"), false);
-            assert_eq!(build["result"]["state"], "prepared", "{build}");
-        }
-        let checked = mobile(probe, "check ios --sdk device", false);
+    let sleep = fixtures.join("sleep-probe");
+    for sdk in ["simulator", "device --unsigned"] {
+        let build = mobile(&sleep, &format!("build ios --plan --sdk {sdk}"), false);
+        assert_eq!(build["result"]["state"], "prepared", "{build}");
+    }
+    for app in [&sleep, &probe] {
+        let checked = mobile(app, "check ios --sdk device", false);
         assert_eq!(checked["exit_code"], 0, "{checked}");
     }
     let pack = TempDir::new().unwrap();
     make_host_pack(pack.path(), SdkTarget::Simulator);
     let args = format!(
-        "build ios --host-pack {} --sdk simulator",
+        "build ios --plan --host-pack {} --sdk simulator",
         pack.path().display()
     );
     let packed = mobile(&probe, &args, false);
-    assert_eq!(packed["exit_code"], 1, "{packed}");
-    let message = packed["findings"][0]["message"].as_str().unwrap();
-    let expected = "app.launch needs a standalone iOS";
-    assert!(message.contains(expected), "{message}");
+    assert_eq!(packed["result"]["module_link"], true, "{packed}");
+    let spotlight = mobile(
+        &fixtures.join("spotlight"),
+        &args.replace(" --plan", ""),
+        false,
+    );
+    assert_eq!(spotlight["exit_code"], 1, "{spotlight}");
+    let message = spotlight["findings"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("app.spotlight needs a standalone iOS"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -644,6 +652,7 @@ fn a_precompiled_module_is_held_to_its_grants_before_the_link() {
     fs::write(dir.join("app.contract"), source).unwrap();
     let commands = [
         "check ios",
+        "check ios --release",
         "build ios --sdk simulator --plan",
         "build ios --release --unsigned --plan",
     ];
@@ -671,6 +680,10 @@ fn a_precompiled_module_is_held_to_its_grants_before_the_link() {
         for command in commands {
             let out = mobile(dir, command, false);
             let message = out["findings"][0]["message"].as_str().unwrap_or_default();
+            if reason.is_some() && command.contains("--release") {
+                assert!(message.contains("app.ibc"), "{command}: {out}");
+                assert!(out["findings"][0]["range"].is_null(), "{command}: {out}");
+            }
             match reason {
                 None => assert_eq!(out["exit_code"], 0, "{command}: {out}"),
                 Some(reason) => assert!(
@@ -855,5 +868,106 @@ component App:
                 "{command}: {run}"
             );
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_data_drawer_plans_a_local_link_without_running_cargo() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    let fixture = exact_apple_tool::root().join("apple/tool/tests/canvas/workspace");
+    for name in ["app.contract", "app.json"] {
+        fs::copy(fixture.join(name), dir.join(name)).unwrap();
+    }
+    fs::create_dir(dir.join("data")).unwrap();
+    fs::copy(fixture.join("data/Cargo.toml"), dir.join("data/Cargo.toml")).unwrap();
+    let plan = |args: &[&str]| {
+        let output = Command::new(exact_bin())
+            .current_dir(dir)
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .env_remove("EXACT_REMOTE_IOS_HOST")
+            .env("DEVELOPER_DIR", dir)
+            .env("PATH", "")
+            .args(["build", "ios", "--sdk", "simulator", "--plan", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{response}");
+        assert!(!dir.join(".exact").exists());
+        response["result"].clone()
+    };
+    let needs_drawer = |result: serde_json::Value| {
+        let reasons = result["native_reasons"].as_array().unwrap();
+        assert!(reasons.iter().any(|r| r["kind"] == "canvas_surface"));
+    };
+    needs_drawer(plan(&[]));
+    fs::create_dir_all(dir.join("Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"))
+        .unwrap();
+    let ready = plan(&[]);
+    assert_eq!(ready["state"], "prepared", "{ready}");
+    assert_eq!(ready["build_mode"], "local-xcode");
+    assert_eq!(ready["stampable"], false);
+
+    make_host_pack(&dir.join("pack"), SdkTarget::Simulator);
+    needs_drawer(plan(&["--host-pack", "pack"]));
+}
+
+fn shortcut_app(dir: &Path, mode: &str) -> serde_json::Value {
+    fs::write(
+        dir.join("app.contract"),
+        r#"routes nav:
+  home "/"
+  review "/review"
+
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      text "Cards"
+"#,
+    )
+    .unwrap();
+    serde_json::json!({
+        "app":{"id":"org.example.cards","name":"Cards"},
+        "shortcuts":[{"name":"Review","url":"/review"}],
+        "host":{"ios":{"minimumOS":"18.0"}},
+        "frame_health":{"mode":mode}
+    })
+}
+
+#[test]
+fn ios_plans_include_manifest_shortcuts() {
+    let app = TempDir::new().unwrap();
+    for mode in ["off", "core"] {
+        let doc = shortcut_app(app.path(), mode);
+        fs::write(app.path().join("app.json"), doc.to_string()).unwrap();
+        let plan = mobile(app.path(), "build ios --plan --sdk simulator", false);
+        assert_eq!(
+            plan["result"]["info_plist"]["UIApplicationShortcutItems"][0]
+                ["UIApplicationShortcutItemTitle"],
+            "Review",
+            "{plan}"
+        );
+    }
+}
+
+#[test]
+fn ios_refuses_to_append_shortcuts_to_a_non_array() {
+    let app = TempDir::new().unwrap();
+    let mut manifest = shortcut_app(app.path(), "off");
+    manifest["host"]["ios"]["infoPlist"] = serde_json::json!({"UIApplicationShortcutItems":"bad"});
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    for cmd in ["check ios", "build ios --plan"] {
+        let result = mobile(app.path(), cmd, false);
+        assert_ne!(result["exit_code"], 0, "{result}");
+        assert!(
+            result["findings"]
+                .to_string()
+                .contains("Use an array for host.ios.infoPlist.UIApplicationShortcutItems"),
+            "{result}"
+        );
     }
 }

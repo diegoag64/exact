@@ -856,8 +856,11 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
         linked = ["host.android.v1", plan, code, "scanner"]
         packaged = own | {"grants": ["a", "b"], "linked_capabilities": linked,
                           "embedded_bundle_id": "0" * 64, "targets_seq_floor": 0}
-        embedded = {n: {"sha256": list(hashlib.sha256(d).digest()), "bytes": 4}
-                    for n, d in (("app.plan", b"plan"), ("app.ibc", b"code"))}
+
+        def blob(data):
+            return {"sha256": list(hashlib.sha256(data).digest()), "bytes": len(data)}
+
+        embedded = {"app.plan": blob(b"plan"), "app.ibc": blob(b"code")}
         (self.app / "delivery.json").write_text(json.dumps(own))
         self.source = release.source_id(self.app)
         root, meta = self.prepared("android")
@@ -911,6 +914,28 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
                 changed = {f"assets/{name}.json": json.dumps(whole | {key: value}).encode()}
                 with self.subTest(changed=key, value=value), self.assertRaisesRegex(ValueError, reason):
                     self.preview_module(root, meta, complete | changed)
+            feature = "host.android.v1.collection"
+            declaration = b"books"
+            binding = "host.android.v1.plan:app.collection#" + release.digest(declaration)
+
+            def delivery(*extra):
+                config = packaged | {"linked_capabilities": [*linked, *extra]}
+                return {"assets/delivery.json": release.encode(config)}
+
+            with self.assertRaisesRegex(ValueError, "collection"):
+                self.preview_module(root, meta, complete | delivery(feature))
+            books = complete | {
+                "assets/app.collection": declaration,
+                "assets/delivery-assets.json": release.encode(embedded | {"app.collection": blob(declaration)}),
+            }
+            bundle = books | delivery(feature, binding)
+            self.assertEqual(self.preview_module(root, meta, bundle)["updates"], "c" * 40)
+            with self.assertRaisesRegex(ValueError, "plan files"):
+                self.preview_module(root, meta, bundle | {"assets/app.collection": b"other"})
+            with self.assertRaisesRegex(ValueError, "collection"):
+                self.preview_module(root, meta, books | delivery(binding))
+            with self.assertRaisesRegex(ValueError, "host features"):
+                self.preview_module(root, meta, books | delivery(feature))
             self.preview_module(root, meta, complete)
             with self.assertRaisesRegex(ValueError, "worker metadata"):
                 self.preview(root, {k: v for k, v in meta.items() if k != "updates"})
@@ -1073,6 +1098,29 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
             return self.preview(root, meta)
 
         self.assertIn("archive-layout", plan()["checked"])
+        incoming = grants + ["app.launch", "device.calls-push"]
+        self.assertIn("archive-layout", plan(incoming, incoming)["checked"])
+        digest = release.digest((root / "input.json").read_bytes())
+        approved = release.approve(self.app, root, digest, "ios", "", "")
+        self.assertTrue(approved["push"])
+        aps = "aps-environment"
+        profile = dict(TeamIdentifier=["T"], UUID="U", ExpirationDate=release.datetime.datetime(2099, 1, 1),
+                       Entitlements={"application-identifier": "T.dev.exact.shop",
+                                     "com.apple.developer.team-identifier": "T"})
+        with patch.dict(release.os.environ, dict(EXACT_APPLE_TEAM="T", EXACT_APPLE_PROFILE="U"), clear=True):
+            for value in (None, "development"):
+                if value:
+                    profile["Entitlements"][aps] = value
+                with self.assertRaisesRegex(ValueError, aps):
+                    release.profile_grants(profile, approved)
+            profile["Entitlements"][aps] = "production"
+            self.assertEqual(release.profile_grants(profile, approved)[aps], "production")
+        for malformed in (None, "device.calls-push", dict.fromkeys(incoming)):
+            with self.subTest(grants=malformed), self.assertRaisesRegex(ValueError, "grants"):
+                plan(malformed, incoming)
+        for approved, selected in [(grants, incoming), (incoming, grants)]:
+            with self.assertRaisesRegex(ValueError, "device.calls-push"):
+                plan(approved, selected)
         for wrong in ([], ["audio"], modes + ["fetch"], modes + ["voip"]):
             with self.subTest(modes=wrong), self.assertRaisesRegex(ValueError, "UIBackgroundModes"):
                 plan(UIBackgroundModes=wrong)
@@ -1122,15 +1170,23 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
             with self.assertRaisesRegex(ValueError, "signin.apple"):
                 grants()
 
-            for name, health in (("device.health-read", release.HEALTH), ("device.health-write", release.HEALTH),
-                                 ("device.health-background", release.HEALTH_BACKGROUND)):
+            cloud = "com.apple.developer.private-cloud-compute"
+            config["grants"] = ["signin.apple", "device.private-cloud-compute"]
+            self.assertNotIn(cloud, grants())
+            for name, entitlement, capability in (
+                ("device.private-cloud-compute", cloud, "Private Cloud Compute"),
+                ("device.health-read", release.HEALTH, "HealthKit"),
+                ("device.health-write", release.HEALTH, "HealthKit"),
+                ("device.health-background", release.HEALTH_BACKGROUND, "HealthKit"),
+            ):
                 config["grants"] = [name]
                 record.write_bytes(release.encode({"grants": [{"kind": "capability", "name": name}]}))
                 for allowed in (None, False, 1):
-                    with patch.dict(profile["Entitlements"], {health: allowed}), self.assertRaisesRegex(ValueError, "HealthKit"):
-                        grants()
-                with patch.dict(profile["Entitlements"], {health: True}):
-                    self.assertIs(grants()[health], True)
+                    with patch.dict(profile["Entitlements"], {entitlement: allowed}):
+                        with self.assertRaisesRegex(ValueError, capability):
+                            grants()
+                with patch.dict(profile["Entitlements"], {entitlement: True}):
+                    self.assertIs(grants()[entitlement], True)
                     del config["grants"]
                     with self.assertRaisesRegex(ValueError, name):
                         grants()

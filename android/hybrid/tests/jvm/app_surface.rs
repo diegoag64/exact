@@ -4,7 +4,55 @@ use super::*;
 const HOST: &str = "app/src/main/java/exact/android/world/ExactSurfaceHost.kt";
 
 /// A fault of the host that the test must refuse: its name, and a text to replace once.
-const SEEDS: [(&str, &str, &str); 45] = [
+const SEEDS: [(&str, &str, &str); 113] = [
+    ("mid_selection", "anchor = boundary(start)", "anchor = start"),
+    ("mid_mark", "val high = boundary(maxOf(start, end))", "val high = maxOf(start, end)"),
+    ("mid_replace", "commitRange(boundary(minOf(start, end)),", "commitRange(minOf(start, end),"),
+    ("hide_on_down", "if (!pressing) finishSurfacePress()", "finishSurfacePress()"),
+    ("drag_returns", "0 until event.historySize) {", "0 until 0) {"),
+    ("revive_editor", "!tap && surface !== editor", "false"),
+    ("skip_draft", "if (left != 0 || right != 0)", "if (false)"),
+    ("lose_selection", "to else high", "to else low"),
+    ("lose_selected_text", "null else draft.substring(low, high)", "null else null"),
+    ("surrounding_end", "draft.substring(start, end)", "draft.substring(start)"),
+    ("ignore_replace", "return commitRange(boundary(minOf(start, end)), boundary(maxOf(start, end)), text)", "return true"),
+    ("half_emoji", "if (start < low && splitsPair(start)) start--", ""),
+    ("keep_previous_keyboard", "changed || connection?.composing != true", "changed"),
+    ("lose_live_draft", "changed || connection?.composing != true", "true"),
+    ("resize_each_frame", "page.scene.keyboardMotion.isMoving", "false"),
+    ("paused_editor", "        if (SURFACE_KEYBOARD) for (current in mounted) page.leaveEditor(current.surface)", ""),
+    ("closed_editor", "            retire()\n            super.closeConnection()", "            super.closeConnection()"),
+    ("all_type", "node.flags and OPENS_KEYBOARD == 0", "false"),
+    ("drag_types", "downX.isFinite()", "true"),
+    ("covered_editor", "        editor = null\n", ""),
+    ("no_reveal", "        reveal?.let { page.revealField(it) }", ""),
+    ("stale_connection", "connection === this", "true"),
+    ("lost_range", "mark(draft, low, high)", "mark(draft, 0, high)"),
+    ("split_pair", "start + text.length", "start + Character.codePointCount(text, 0, text.length)"),
+    ("lost_finish", "mark(draft, -1, -1)", "mark(\"\", -1, -1)"),
+    ("wrong_units", "delete(before, after, true)", "delete(after, before, false)"),
+    ("lost_enter", "commitText(\"\\n\", 1)", "true"),
+    ("lost_exit", "hovered = at", "hovered = null"),
+    ("page_key", "!focused || !page.isFocused", "!page.isFocused"),
+    ("back_touch", "page.predictiveBackTakes(event)", "false"),
+    ("page_hears_all", "page.handleTouch(event, hit.scrolling())", "page.handleTouch(event, null)"),
+    ("page_keeps_scroll", "    fun cancel() {\n        unwatch()\n", "    fun cancel() {\n"),
+    ("pinch_keeps_scroll", "            unwatch()\n            pinch", "            pinch"),
+    ("contact_returns", "        ended = true\n    }\n}", "    }\n}"),
+    ("pause_keeps_contact", "        page.cancelSurfaces()\n        resumed", "        resumed"),
+    ("covered_key", "        cancel()\n        releaseKeys()\n    }\n\n", "        cancel()\n    }\n\n"),
+    ("press_keeps_key", "                releaseKeys(pressing = true)\n                return false", "                return false"),
+    ("field_keeps_key", "if (!gained) for (view in surfaces) view.input.releaseKeys()", "Unit"),
+    ("window_keeps_key", "            current.view.input.releaseKeys()\n", ""),
+    ("released_twice", "        held.clear()\n", ""),
+    ("index_as_id", "event.findPointerIndex(finger.id)", "0"),
+    ("window_point", "x / page.density, y / page.density", "x, y"),
+    ("scroll_keeps_contact", "if (page.draggingScroll)", "if (false)"),
+    ("pinch_keeps_contact", "            pointers(MotionEvent.ACTION_CANCEL)\n", ""),
+    ("repeated_text", "if (description == text) return", "Unit"),
+    ("old_generation", "page.scene.nodes[row.node]?.let(::matches) == true", "page.scene.nodes[row.node] != null"),
+    ("lost_reader", "surface.setReading(it)", "Unit"),
+    ("one_pane_hears", "mounted.count { it.view.input.touch(event) } > 0", "mounted.any { it.view.input.touch(event) }"),
     (
         "only_one",
         "mounted.count { !it.ending } < 4",
@@ -61,10 +109,10 @@ const SEEDS: [(&str, &str, &str); 45] = [
     ("no_limit", "w > limit || h > limit", "false"),
     (
         "changed_args",
-        "current != null -> current.surface.setArgs(row.args)",
+        "current != null -> current.setArgs(row.args)",
         "current != null -> Unit",
     ),
-    ("first_args", "        next.surface.setArgs(row.args)\n", ""),
+    ("first_args", "        next.setArgs(row.args)\n", ""),
     (
         "mounts_again",
         "if (shown.none(current.row::isSame))",
@@ -120,12 +168,12 @@ const SEEDS: [(&str, &str, &str); 45] = [
     ("after_the_end", "        if (destroyed) return\n", ""),
     (
         "no_start",
-        "        if (started) next.surface.onStart()\n",
+        "        if (started) next.run(true)\n",
         "",
     ),
     (
         "no_stop",
-        "for (current in mounted) current.surface.onStop()",
+        "for (current in mounted) current.run(false)",
         "Unit",
     ),
     (
@@ -140,12 +188,12 @@ const SEEDS: [(&str, &str, &str); 45] = [
     ),
     (
         "never_ready",
-        "if (next in mounted) next.view.ready = true",
+        "next.view.ready = true",
         "Unit",
     ),
     (
         "old_picture",
-        "if (next in mounted) next.view.ready = true",
+        "if (next !in mounted || next.ending) return\n                next.view.ready = true",
         "page.surfaces.firstOrNull()?.ready = true",
     ),
     (
@@ -158,9 +206,32 @@ const SEEDS: [(&str, &str, &str); 45] = [
         "page.changeSurface(last.view, false)",
         "Unit",
     ),
+    ("shader_runs_hidden", "view.onShown(view.painted)", "Unit"),
+    ("shader_outlives_activity", "next.run(started && it)", "next.run(it)"),
+    ("hidden_shader_restarts", "!current.row.isShader || current.view.painted", "true"),
+    ("type_stops_hidden", "if (row.isShader) next.view.onShown", "next.view.onShown"),
+    ("full_scale", "?.let(surface::setRenderScale)", ""),
+    ("any_scale", ".takeIf { it > 0.0 && it <= 1.0 }?", ""),
+    ("vanishing_scale", "?.coerceAtLeast(1f / 8192)", ""),
+    ("text_as_scale", " || kind != \"number\"", " || value.size != 8"),
+    ("ready_revives", "if (next !in mounted || next.ending) return\n                next.view.ready", "if (next !in mounted) return\n                next.view.ready"),
+    ("covers_page", "texture.isOpaque = !ShaderView(row.args).premultiplied", "Unit"),
+    ("moves_anyway", "!ValueAnimator.areAnimatorsEnabled()", "false"),
+    ("late_motion", "DurationScaleChangeListener { followMotion() }", "DurationScaleChangeListener { }"),
+    ("missed_motion", "        started = true\n        followMotion()\n", "        started = true\n"),
+    ("motion_listener_stays", "ValueAnimator.unregisterDurationScaleChangeListener(motion)", "Unit"),
+    ("shader_takes_touch", "!row.isShader && isCanvasTargetLive", "isCanvasTargetLive"),
+    ("early_ready", "if (next.view.ready) record(row.name, json) else early = json", "record(row.name, json)"),
+    ("state_from_frame_thread", "if (!row.isShader) {", "if (!row.isShader || next.view.ready) {"),
+    ("ready_after_failure", "if (next !in mounted || next.ending) return@postOwnerResult", "if (next !in mounted) return@postOwnerResult"),
+    ("silent_shader", "if (row.isShader) fail(row, message)", "Unit"),
+    ("silent_fifth_shader", "if (row.isShader) fail(row, why)", "Unit"),
 ];
 
-/// Each seeded copy has a package of its own, so one compile holds them all.
+/// Each seeded copy has a package of its own, so one compile holds many. All of them at once need
+/// more than the compiler's 1 GB.
+const BATCH: usize = 38;
+
 #[test]
 #[ignore = "compiles the host of an app's own surfaces with kotlinc and runs SurfaceHostTest on the JVM"]
 fn an_app_surface_and_its_page_hear_each_other_in_order() {
@@ -171,67 +242,92 @@ fn an_app_surface_and_its_page_hear_each_other_in_order() {
     let stage = TempDir(std::env::temp_dir().join(format!("exact-surface-{}", std::process::id())));
     fs::create_dir(&stage.0).unwrap();
     let doubles = hybrid.join("tests/jvm/surface");
-    let mut compile = kotlinc();
-    compile
-        .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
-        .arg(std::env::join_paths([&sdk, &stdlib]).unwrap())
-        .args(
-            [
-                "Android", "Context", "Graphics", "Layout", "Log", "Surface", "View",
-            ]
-            .map(|n| doubles.join(format!("{n}.kt"))),
-        );
+    let shared = [
+        "Access",
+        "Animation",
+        "Android",
+        "Clock",
+        "Context",
+        "Graphics",
+        "Json",
+        "Keyboard",
+        "Layout",
+        "Log",
+        "Surface",
+        "View",
+    ]
+    .map(|n| doubles.join(format!("{n}.kt")));
     let sources = [
         hybrid.join(HOST),
+        hybrid.join("app/src/main/java/exact/android/world/SurfaceKeyboard.kt"),
         hybrid.join("app/src/main/java/exact/android/texture/TextureHolder.kt"),
         doubles.join("Host.kt"),
         doubles.join("SurfaceHostTest.kt"),
     ]
     .map(|path| {
         let source = fs::read_to_string(&path).unwrap();
-        compile.arg(&path);
         (path, source)
     });
-    for (name, from, to) in SEEDS {
-        assert_eq!(
-            sources[..2]
-                .iter()
-                .map(|(_, s)| s.matches(from).count())
-                .sum::<usize>(),
-            1,
-            "{name}"
-        );
-        // Kotlin names the class of `main` after its file.
-        let copies = stage.0.join(name);
-        fs::create_dir(&copies).unwrap();
-        for (index, (path, source)) in sources.iter().enumerate() {
-            let package = format!("package exact.android.{name}\n");
-            let mut seeded = source.replacen("package exact.android\n", &package, 1);
-            if index < 2 {
-                seeded = seeded.replacen(from, to, 1);
+    // Run the host without its editor too. A field can still open the keyboard beside it.
+    let stub = fs::read_to_string(
+        hybrid.join("app/src/main/java/exact/android/world/SurfaceKeyboardStub.kt"),
+    )
+    .unwrap();
+    let without_editor = ("stub", sources[1].1.as_str(), stub.as_str());
+    let copied = [&SEEDS[..], &[without_editor]].concat();
+    for (batch, seeds) in copied.chunks(BATCH).enumerate() {
+        let mut compile = kotlinc();
+        compile
+            .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
+            .arg(std::env::join_paths([&sdk, &stdlib]).unwrap())
+            .args(&shared)
+            .args(sources.iter().map(|(path, _)| path));
+        for &(name, from, to) in seeds {
+            assert_eq!(
+                sources[..3]
+                    .iter()
+                    .map(|(_, s)| s.matches(from).count())
+                    .sum::<usize>(),
+                1,
+                "{name}"
+            );
+            // Kotlin names the class of `main` after its file.
+            let copies = stage.0.join(name);
+            fs::create_dir(&copies).unwrap();
+            for (index, (path, source)) in sources.iter().enumerate() {
+                let package = format!("package exact.android.{name}\n");
+                let to = if index < 3 { to } else { from };
+                let seeded = source.replacen(from, to, 1);
+                let staged = copies.join(path.file_name().unwrap());
+                let seeded = seeded.replacen("package exact.android\n", &package, 1);
+                fs::write(&staged, seeded).unwrap();
+                compile.arg(staged);
             }
-            let staged = copies.join(path.file_name().unwrap());
-            fs::write(&staged, seeded).unwrap();
-            compile.arg(staged);
         }
-    }
-    let jar = stage.0.join("surface.jar");
-    run_checked(compile.arg("-d").arg(&jar), "kotlinc SurfaceHostTest");
-    let run = |package: &str| {
-        let mut java = jdk.command("java");
-        java.arg("-cp")
-            .arg(std::env::join_paths([&jar, &stdlib, &sdk]).unwrap())
-            .arg(format!("{package}.SurfaceHostTestKt"));
-        java
-    };
-    let output = run_checked(&mut run("exact.android"), "java SurfaceHostTest");
-    assert!(output.contains("SurfaceHostTest passed"), "{output}");
-    for (name, ..) in SEEDS {
-        let output = run(&format!("exact.android.{name}")).output().unwrap();
-        let why = tools::diagnostic(&output.stderr);
-        // The stack of a refusal goes through the test's `main`.
-        let refused = !output.status.success() && why.contains("SurfaceHostTestKt.main");
-        assert!(refused, "{name} was not refused\n{why}");
+        let jar = stage.0.join(format!("surface-{batch}.jar"));
+        run_checked(compile.arg("-d").arg(&jar), "kotlinc SurfaceHostTest");
+        let run = |package: &str| {
+            let mut java = jdk.command("java");
+            java.arg("-cp")
+                .arg(std::env::join_paths([&jar, &stdlib, &sdk]).unwrap())
+                .arg(format!("{package}.SurfaceHostTestKt"));
+            java
+        };
+        let output = run_checked(&mut run("exact.android"), "java SurfaceHostTest");
+        assert!(output.contains("SurfaceHostTest passed"), "{output}");
+        for (name, ..) in seeds {
+            let mut copy = run(&format!("exact.android.{name}"));
+            if *name == without_editor.0 {
+                let output = run_checked(&mut copy, "java SurfaceHostTest");
+                assert!(output.contains("SurfaceHostTest passed"), "{output}");
+                continue;
+            }
+            let output = copy.output().unwrap();
+            let why = tools::diagnostic(&output.stderr);
+            // The stack of a refusal goes through the test's `main`.
+            let refused = !output.status.success() && why.contains("SurfaceHostTestKt.main");
+            assert!(refused, "{name} was not refused\n{why}");
+        }
     }
 }
 
@@ -250,8 +346,18 @@ fn surface_glyphs_use_the_page_fonts_and_encode_the_bitmap() {
             .arg(&stdlib)
             .arg(hybrid.join("app/src/main/java/exact/android/world/SurfaceNative.kt"))
             .args(
-                ["Android", "Graphics", "Log", "Surface", "GlyphTest"]
-                    .map(|n| hybrid.join(format!("tests/jvm/surface/{n}.kt"))),
+                [
+                    "Access",
+                    "Android",
+                    "Context",
+                    "Graphics",
+                    "Keyboard",
+                    "Log",
+                    "Surface",
+                    "View",
+                    "GlyphTest",
+                ]
+                .map(|n| hybrid.join(format!("tests/jvm/surface/{n}.kt"))),
             )
             .arg("-d")
             .arg(&jar),

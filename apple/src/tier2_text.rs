@@ -78,6 +78,19 @@ fn register_plan_stacks(shaper: &mut CoreTextShaper, plan: &exact_plan::Plan) {
     }
 }
 
+/// The index in the platform's catalogue of a face that lines of glyphs name. The uniform
+/// renderer's own font is none of the platform's, whose first stands for it.
+#[cfg(feature = "uniform-text")]
+fn catalogued(face: u32) -> u32 {
+    let face = exact_uniform_text::Face::of(face);
+    face.platform().unwrap_or(0)
+}
+
+#[cfg(not(feature = "uniform-text"))]
+fn catalogued(face: u32) -> u32 {
+    face
+}
+
 /// Attach a fresh session-local `CoreTextShaper` to `engine` via late-bound shaper attachment
 /// on product builds (`driver_*_tier2`, preserving per-plan `P9` solver selection) or via
 /// `driver_all_with_inline` on dynamic hosts (`LLP 1236.000` D1, `P12`).
@@ -85,12 +98,12 @@ pub(crate) fn install(engine: &mut crate::CoreEngine, plan: &exact_plan::Plan) {
     let mut raw_shaper = CoreTextShaper::default();
     register_plan_stacks(&mut raw_shaper, plan);
     let shaper: SharedCoreTextShaper = Rc::new(RefCell::new(raw_shaper));
-    #[cfg(not(feature = "canonical-text"))]
+    #[cfg(not(feature = "uniform-text"))]
     let for_driver: Rc<RefCell<dyn Shaper>> = shaper.clone();
-    #[cfg(feature = "canonical-text")]
+    #[cfg(feature = "uniform-text")]
     let for_driver: Rc<RefCell<dyn Shaper>> = {
-        let inter = exact_canonical_text::InterShaper::default();
-        Rc::new(RefCell::new(inter))
+        let bundled = exact_uniform_text::BundledShaper::with_platform(shaper.clone());
+        Rc::new(RefCell::new(bundled))
     };
     let label_breaks = cfg!(target_os = "ios").then_some(exact_schema::Hyphens::Auto as u16);
     let state = Tier2HostState {
@@ -169,7 +182,7 @@ pub mod appkit {
                                 .shaper
                                 .borrow_mut()
                         });
-                        let id = FontId(key.0).at_size(f32::from_bits(key.1));
+                        let id = FontId(catalogued(key.0)).at_size(f32::from_bits(key.1));
                         let font = shaper.fonts.font(id).clone();
                         Arc::make_mut(&mut self.0).insert(pos, (key, DrawFont(font)));
                     }
@@ -228,7 +241,7 @@ pub unsafe extern "C" fn exact_session_font_ref(
         return ptr::null();
     };
     let mut shaper = state.shaper.borrow_mut();
-    let id = FontId(face_index).at_size(f32::from_bits(size_bits));
+    let id = FontId(catalogued(face_index)).at_size(f32::from_bits(size_bits));
     shaper.fonts.font(id).as_ptr()
 }
 

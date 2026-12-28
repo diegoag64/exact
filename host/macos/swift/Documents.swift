@@ -88,7 +88,9 @@ extension SessionView: NSMenuItemValidation {
     case #selector(toggleWorkspaceTable(_:)):
       item.state = workspace.showingTable ? .on : .off
       return true
-    case #selector(copySelectionToDocument(_:)), #selector(focusWorkspaceEditor(_:)):
+    case #selector(copySelectionToDocument(_:)):
+      return workspace.hasEditor && macDraftReady(self)
+    case #selector(focusWorkspaceEditor(_:)):
       return workspace.hasEditor
     default:
       return true
@@ -107,20 +109,28 @@ extension SessionView: NSMenuItemValidation {
     workspace?.toggleTable()
   }
 
+  func documentSelection() -> (title: String?, body: String)? {
+    // A change handler can start a checkpoint. Retrying automatically could copy another note.
+    guard let workspace, appOpenDialogsCount(self) == 0, workspace.hasEditor,
+      macDraftReady(self), commitActiveFieldDraft(), macDraftReady(self),
+      let body = workspace.text(workspace.options.documentField)
+    else { return nil }
+    return (workspace.text(workspace.options.documentTitle), body)
+  }
+
   @objc func copySelectionToDocument(_ sender: Any?) {
-    guard let workspace, let body = workspace.text(workspace.options.documentField)
-    else { return NSSound.beep() }
+    guard let selection = documentSelection() else { return NSSound.beep() }
     do {
       let controller = NSDocumentController.shared
       let document = try controller.makeUntitledDocument(ofType: "public.plain-text")
-      try document.read(from: Data(body.utf8), ofType: "public.plain-text")
-      if let title = workspace.text(workspace.options.documentTitle), !title.isEmpty {
+      try document.read(from: Data(selection.body.utf8), ofType: "public.plain-text")
+      if let title = selection.title, !title.isEmpty {
         document.displayName = title
       }
       controller.addDocument(document)
       document.makeWindowControllers()
       document.updateChangeCount(.changeDone)
-      document.showWindows()
+      showMacDocument(document)
     } catch {
       NSApp.presentError(error)
     }

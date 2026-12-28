@@ -3,180 +3,14 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
-import {webPublisher} from './support/browser.mjs';
+import {until, webPublisher} from './support/browser.mjs';
 import {site} from './adoption/sites.mjs';
 
 const cli=webPublisher(process.env.EXACT_WEB_PUBLISHER);
 const engines=['chromium',...(process.platform==='darwin'?['webkit','firefox']:[])];
 
-test.each(engines)('%s: one Markdown source selection across a preview with an app-drawn grid',async engine=>{
-  const app=mkdtempSync(join(tmpdir(),'exact-selection-')),out=join(app,'site');
-  const first='🌊 **Before**',last='**After**.';
-  const grid='```ui:grid columns=2\n[Runs](ref:page/d3)\n[Failures](ref:page/d4)\n[Notes](ref:page/d5)\n```';
-  const source=first+'\n\n'+grid+'\n\n'+last,start=first.length+2,end=start+grid.length;
-  let browser;
-  try{
-    writeFileSync(join(app,'app.json'),JSON.stringify({name:'Review',app:{name:'Review',id:'dev.exact.review'},
-      data:['markdown-source'],web_live_markdown:true}));
-    writeFileSync(join(app,'app.contract'),`
-component App:
-  state first = ${JSON.stringify(first)}
-  state grid = ${JSON.stringify(grid)}
-  state selected = ""
-  state presses = 0
-  state clears = 0
-  state stale = false
-  derive source = first + "\\n\\n" + (grid == "" ? "" : grid + "\\n\\n") + "**After**."
-  action pick(s: Selection):
-    selected = s.start.toString() + "/" + s.end.toString() + " " + s.text
-    clears = clears + (s.start == s.end ? 1 : 0)
-  action openCard:
-    presses = presses + 1
-  action mismatch:
-    stale = !stale
-  action replace:
-    first = first == "**Start**" ? "__Start__" : first
-    grid = "[New](ref:page/new)"
-  action remove:
-    first = "**Start**"
-    grid = ""
-  view:
-    column gap=16:
-      column gap=16 user-select="text" data-markdown-source=source selectionchange=pick:
-        text first testId="before" markup="markdown"
-        if grid != "":
-          column data-markdown-source=(stale ? "other" : grid) display="grid" grid-template-columns="1fr 1fr":
-            text "Renamed" testId="card"
-            text "Page not available"
-            button "Open" press=openCard
-        text "**After**." markup="markdown" testId="after"
-      text selected testId="quote"
-      text presses.toString() testId="presses"
-      text clears.toString() testId="clears"
-      button "Mismatch" press=mismatch
-      button "Replace" press=replace
-      button "Remove" press=remove
-`);
-    const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json']);
-    expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
-    for(const host of ['ios','macos','android','linux']){
-      const check=Bun.spawnSync([cli,'check',host,'--json'],{cwd:app});
-      expect(check.exitCode).toBe(1);
-      const finding=JSON.parse(check.stdout).findings.find(d=>d.message.includes('selectionchange'));
-      expect(finding?.message).toContain('data-markdown-source');
-      expect(finding?.range?.file).toBe('app.contract');
-    }
-    const file=join(app,'app.contract');
-    const contract=readFileSync(file,'utf8');
-    for(const attr of ['', 'data-markdown-source=true']){
-      writeFileSync(file,contract.replace('data-markdown-source=source',attr));
-      const check=Bun.spawnSync([cli,'check','web','--json'],{cwd:app});
-      expect(check.exitCode).toBe(1);
-      expect(JSON.parse(check.stdout).findings.some(d=>d.message.includes('data-markdown-source'))).toBe(true);
-    }
-    browser=await suiteBrowser(engine);
-    const page=await browser.newPage({viewport:{width:402,height:800}});
-    page.setDefaultTimeout(5000);
-    await page.goto('file://'+join(out,'index.html'));
-    const before=page.getByTestId('before').locator('span').last();
-    const card=page.getByTestId('card'),after=page.getByTestId('after').locator('span').first();
-    const point=(locator,i)=>locator.evaluate((node,i)=>{
-      const range=document.createRange();
-      range.setStart(node.firstChild,i);
-      range.collapse(true);
-      const rect=range.getBoundingClientRect();
-      return [rect.left,rect.top+rect.height/2];
-    },i);
-    async function drag(from,to,lo,hi,doc=source){
-      await page.evaluate(()=>getSelection().removeAllRanges());
-      const a=await point(...from),b=await point(...to);
-      await page.mouse.move(...a);
-      await page.mouse.down();
-      await page.mouse.move(...b);
-      await page.mouse.up();
-      await quote(lo+'/'+hi+' '+doc.slice(lo,hi));
-    }
-    const quote=expected=>page.waitForFunction(text=>document.querySelector('[data-testid=quote]').textContent===text,expected);
-    const press=name=>page.getByRole('button',{name}).evaluate(n=>n.click());
-    const clears=()=>page.getByTestId('clears').textContent();
-    await before.waitFor();
-    const edges=await page.evaluate(async()=>{
-      const preview=document.querySelector('[data-exact-selection]');
-      const [first,card,last]=preview.children;
-      const head=last.querySelector('span').firstChild;
-      const tail=first.lastElementChild.firstChild;
-      const end=card.querySelector('button');
-      preview.insertBefore(document.createComment('gap'),card);
-      const quotes=[],quote=()=>document.querySelector('[data-testid=quote]').textContent;
-      const changed=async from=>{
-        for(let i=0;quote()===from&&i<100;i++)await new Promise(requestAnimationFrame);
-        return quote();
-      };
-      for(const [a,i,b,j] of [
-        [end,end.childNodes.length,head,3],[tail,2,card.firstChild.firstChild,0],
-        [tail,tail.length,head,0],[first,first.childNodes.length,last,0],
-        [preview,2,preview,3],[preview,3,head,3],
-      ]){
-        const none=quote();
-        getSelection().setBaseAndExtent(a,i,b,j);
-        quotes.push(await changed(none));
-        // WebKit reports no change between two ranges that select the same things.
-        getSelection().removeAllRanges();
-        await changed(quotes.at(-1));
-      }
-      return quotes;
-    });
-    const block=start+'/'+end+' '+grid;
-    const suffix=(end+2)+'/'+(end+7)+' **Aft';
-    expect(edges).toEqual([suffix,'7/13 fore**',block,block,block,suffix]);
-    await drag([before,2],[after,3],7,end+7);
-    await page.evaluate(()=>getSelection().collapseToStart());
-    await quote('0/0 ');
-    await drag([card,3],[before,2],7,end);
-    await press('Mismatch');
-    await quote('0/0 ');
-    const empty=await clears();
-    await card.evaluate(async n=>{
-      for(const i of [2,3]){
-        const changed=new Promise(resolve=>document.addEventListener('selectionchange',resolve,{once:true}));
-        getSelection().setBaseAndExtent(n.firstChild,0,n.firstChild,i);
-        await changed;
-      }
-    });
-    expect(await clears()).toBe(empty);
-    await press('Mismatch');
-    await drag([after,3],[before,2],7,end+7);
-    await drag([card,1],[card,5],start,end);
-    await page.getByRole('button',{name:'Open'}).click();
-    expect(await page.getByTestId('presses').textContent()).toBe('1');
-    await quote(start+'/'+end+' '+grid);
-    await drag([before,2],[after,3],7,end+7);
-    await press('Replace');
-    await quote('0/0 ');
-    const replacement=first+'\n\n[New](ref:page/new)\n\n**After**.';
-    await drag([card,1],[after,3],start,replacement.length-5,replacement);
-    await press('Remove');
-    await quote('0/0 ');
-    const pos=replacement.replace(first,'**Start**').indexOf('fte');
-    for(const sync of [false,true]){
-      await drag([before,1],[after,3],3,16,'**Start**\n\n**After**.');
-      const count=await clears();
-      await page.getByRole('button',{name:'Replace'}).evaluate((button,sync)=>{
-        button.click();
-        const last=document.querySelector('[data-testid=after] span').firstChild;
-        getSelection().setBaseAndExtent(last,1,last,4);
-        if(sync)document.dispatchEvent(new Event('selectionchange'));
-      },sync);
-      await quote(pos+'/'+(pos+3)+' fte');
-      expect(await clears()).toBe(count);
-      await press(sync?'Mismatch':'Remove');
-      await quote('0/0 ');
-    }
-  }finally{
-    await browser?.close();
-    rmSync(app,{recursive:true,force:true});
-  }
-},30000);
+import {gridSelection} from './markdown-grid-selection.mjs';
+gridSelection(engines, cli);
 
 test('a preview selection cannot carry a credential into a route',()=>{
   const app=mkdtempSync(join(tmpdir(),'exact-selection-route-'));
@@ -910,9 +744,10 @@ test.each(engines)('%s: changing Markdown and its field keep the lists, quotes a
 
 test.each(engines)('%s: Markdown is formatted up to its limit in bytes, and the rest stays source',async engine=>{
   const app=mkdtempSync(join(tmpdir(),'exact-long-markdown-')),out=join(app,'site');
-  // Fills `limit` bytes, with `end` as the last of them.
-  const fill=(limit,end)=>'p'.repeat(limit-end.length-1)+'\n'+end;
-  const windows=fill(16384,'a\r\n\r\n\r\n')+'z',blank='\r\n'+'b'.repeat(16384);
+  const limit=65536;
+  // Fills the limit, with `end` as its last bytes.
+  const fill=end=>'p'.repeat(limit-end.length-1)+'\n'+end;
+  const windows=fill('a\r\n\r\n\r\n')+'z',blank='\r\n'+'b'.repeat(limit);
   let browser,server;
   try{
     writeFileSync(join(app,'app.json'),JSON.stringify({name:'Notes',app:{name:'Notes',id:'dev.exact.notes'},
@@ -961,16 +796,16 @@ test.each(engines)('%s: Markdown is formatted up to its limit in bytes, and the 
     await put('**ready**');
     await live.getByText('ready',{exact:true}).waitFor();
 
-    // 1,000 items of four pieces each are within both limits.
+    // 1,000 items of four pieces each are within the limit.
     await put(Array(1000).fill('- **b** it').join('\n'));
     expect([await items(),await live.locator('li').count()]).toEqual([1000,1000]);
     expect([await text(field),await text(live)].some(s=>s.includes('**'))).toBe(false);
 
-    // The limit counts the 9 bytes of a line, not its 5 units.
-    const line='- 日本\n',full=line.repeat(2300)+'\n**end**';
+    // The limit counts the 123 bytes of a line, not its 43 units.
+    const words='日本'.repeat(20),line='- '+words+'\n',full=line.repeat(600)+'\n**end**';
     await put(full);
-    const cut=Math.floor(16384/9);
-    expect([await items(),await live.locator('li').count()]).toEqual([2300,cut]);
+    const cut=Math.floor(limit/123);
+    expect([await items(),await live.locator('li').count()]).toEqual([cut,cut]);
     const rest=full.slice(cut*line.length);
     expect(await live.evaluate(n=>[n.lastElementChild.tagName,n.lastElementChild.textContent])).toEqual(['DIV',rest]);
     // A selection across the end of the formatted part keeps its source offsets.
@@ -982,18 +817,18 @@ test.each(engines)('%s: Markdown is formatted up to its limit in bytes, and the 
     });
     const at=cut*line.length;
     await page.waitForFunction(()=>document.querySelector('[data-testid=selected]').textContent);
-    expect(await text(page.getByTestId('selected'))).toBe(`${at-line.length+2}/${at+3} 日本\n- 日`);
+    expect(await text(page.getByTestId('selected'))).toBe(`${at-line.length+2}/${at+3} ${words}\n- 日`);
 
-    // The field stops at 64 KiB. Its last lines stay editable source.
+    // The last lines of the field stay editable source.
     const long='- **b** it\n'.repeat(6000)+'**end**';
     await put(long);
-    const drawn=Math.floor(65536/11);
+    const drawn=Math.floor(limit/11);
     expect(await items()).toBe(drawn);
     expect(await field.evaluate(n=>[...n.children].at(-1).textContent)).toBe('**end**');
     await page.keyboard.type('!');
     expect(await field.evaluate(n=>[n.value,n.selectionStart])).toEqual([long+'!',long.length+1]);
     // One line over the limit has no whole line to format.
-    await put('**a** '+'b'.repeat(16384));
+    await put('**a** '+'b'.repeat(limit));
     expect(await live.evaluate(n=>[n.childElementCount,n.textContent.slice(0,6)])).toEqual([0,'**a** ']);
 
     // A table has no limit of its own. Filling short rows has one.
@@ -1009,9 +844,9 @@ test.each(engines)('%s: Markdown is formatted up to its limit in bytes, and the 
 
     // The break before the rest is outside a table and the marker of an item.
     const tail=node=>node.evaluate(n=>[n.querySelector('table')?.textContent,n.lastElementChild.textContent]);
-    await put(fill(65536,'| a | b |\n|---|---|\n')+'| 1 | 2 |');
+    await put(fill('| a | b |\n|---|---|\n')+'| 1 | 2 |');
     expect(await tail(table)).toEqual(['ab','| 1 | 2 |']);
-    await put(fill(16384,'- a\n- \n')+'- b');
+    await put(fill('- a\n- \n')+'- b');
     expect(await live.locator('li').last().evaluate(n=>[n.firstElementChild.textContent,n.textContent])).toEqual(['','\n']);
     // Blank lines at the limit belong to the rest, also with CRLF.
     await page.getByRole('button',{name:'Windows'}).click();
@@ -1020,20 +855,71 @@ test.each(engines)('%s: Markdown is formatted up to its limit in bytes, and the 
     await page.getByRole('button',{name:'Blank'}).click();
     expect(await live.evaluate(n=>[n.childElementCount,n.textContent.slice(0,3)])).toEqual([0,'\r\nb']);
     // A part that shows nothing, here an opening fence, leaves the rest whole.
-    await put('```\n'+'b'.repeat(16384));
-    expect(await text(live)).toBe('\n'+'b'.repeat(16384));
+    await put('```\n'+'b'.repeat(limit));
+    expect(await text(live)).toBe('\n'+'b'.repeat(limit));
     // A preview without words before the limit shows the source and has no title.
     const preview=page.getByTestId('preview');
     for(const start of ['\n','```\n']){
       await put('Title');
       expect(await preview.getAttribute('title')).toBe('Title');
-      await put(start+'b'.repeat(65536));
+      await put(start+'b'.repeat(limit));
       expect((await text(preview)).slice(0,start.length+1)).toBe(start+'b');
       expect(await preview.getAttribute('title')).toBe(null);
     }
     expect(errors).toEqual([]);
   }finally{
     server?.close();
+    await browser?.close();
+    rmSync(app,{recursive:true,force:true});
+  }
+},30000);
+
+test.each(engines)('%s: a page without a field draws links and tables, and a development page names a link that is off',async engine=>{
+  const app=mkdtempSync(join(tmpdir(),'exact-read-links-')),out=join(app,'site');
+  const body='## Trail\n\n[Map](https://example.org/map)\n\n| a |\n|---|\n| b |';
+  let browser;
+  try{
+    writeFileSync(join(app,'app.json'),JSON.stringify({name:'Reader',app:{name:'Reader',id:'dev.exact.reader'},
+      data:['markdown-links','markdown-source-selection','markdown-tables'],web_live_markdown:true}));
+    browser=await suiteBrowser(engine);
+    const on=' data-markdown-links="true" data-markdown-tables="true" data-markdown-source-selection="true"';
+    for(const [options,dev] of [['',false],['',true],[on,true]]){
+      writeFileSync(join(app,'app.contract'),`component App:
+  state body = ""
+  state at = ""
+  action open:
+    body = ${JSON.stringify(body)}
+  action pick(s: Selection):
+    at = body.slice(s.start)
+  view:
+    column:
+      button "Open" press=open
+      text body testId="body" markup="markdown" selectionchange=pick${options}
+      text at testId="at"
+      text body testId="again" markup="markdown"${options}
+`);
+      const built=Bun.spawnSync([cli,'--static-web','build',app,...dev?['--dev']:[],'--out',out,'--json']);
+      expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
+      const page=await browser.newPage(),said=[];
+      page.setDefaultTimeout(4000);
+      page.on('pageerror',e=>said.push(e.message));
+      page.on('console',m=>{if(m.type()==='warning')said.push(m.text());});
+      await page.goto('file://'+out+'/index.html');
+      await page.getByRole('button',{name:'Open'}).click();
+      const text=page.getByTestId('body');
+      if(options){
+        await text.getByRole('heading',{name:'Trail'}).waitFor();
+        expect(await text.getByRole('link',{name:'Map'}).getAttribute('href')).toBe('https://example.org/map');
+        expect(await text.locator('td').textContent()).toBe('b');
+        // A click reports its place in the source.
+        await text.getByRole('heading').click({position:{x:1,y:8}});
+        await until(async()=>await page.getByTestId('at').textContent()===body.slice(3),'source offset');
+      }else await text.getByText('## Trail').waitFor();
+      const warned=dev&&!options?[expect.stringContaining('set data-markdown-links="true"')]:[];
+      expect(said).toEqual(warned);
+      await page.close();
+    }
+  }finally{
     await browser?.close();
     rmSync(app,{recursive:true,force:true});
   }

@@ -75,7 +75,8 @@ pub fn hears_surfaces(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-/// Refuses each canvas that no row draws, and `error=` on one that no surface draws.
+/// Refuses each canvas that no row draws, `error=` on one that no surface draws, and arguments to
+/// a game.
 pub fn canvas_refusals(plan: &exact_plan::Plan, rows: &Rows) -> Vec<String> {
     let mut refusals = BTreeSet::new();
     let fails: BTreeSet<_> =
@@ -88,8 +89,15 @@ pub fn canvas_refusals(plan: &exact_plan::Plan, rows: &Rows) -> Vec<String> {
         .filter(|(_, n)| n.node_type == CANVAS)
         .filter_map(|(node, n)| Some((node, n.surface?)))
     {
-        let name = plan.str(plan.surface(id).name);
-        match rows.get(name).map(|row| drawer(row)) {
+        let surface = plan.surface(id);
+        let name = plan.str(surface.name);
+        let row = rows.get(name).map(|row| drawer(row));
+        if row == Some(None) && surface.args.len != 0 {
+            refusals.insert(contract::surfaces::game_arguments(name));
+        }
+        let coloured = surface.args.iter().any(|arg| plan.is_surface_color(arg));
+        match row {
+            None if coloured => refusals.insert(contract::surfaces::takes_no_colour(name)),
             None if any => refusals.insert(contract::surfaces::undrawn(name)),
             None | Some(None) if fails.contains(&node) => refusals.insert(format!(
                 "surface {name:?} raises no error. Remove error= from its canvas."

@@ -232,7 +232,7 @@ fn scan_labels_from_bytes_without_camera_access() {
     for target in [Target::Ios, Target::Macos] {
         let schema = local::load(app, "local/scanner", target).unwrap();
         assert!(schema.slices[0].grants.is_empty());
-        for name in ["recognizeText", "readBarcodes"] {
+        for name in ["recognizeText", "recognizeLines", "readBarcodes"] {
             assert!(schema
                 .operations
                 .iter()
@@ -285,7 +285,7 @@ fn install_metro_map_with_a_live_route_only_on_web() {
 }
 
 #[test]
-fn install_readings_on_the_web_and_name_the_plain_text_elsewhere() {
+fn install_readings_and_name_the_plain_text_on_unsupported_hosts() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     fs::write(
@@ -303,7 +303,7 @@ fn install_readings_on_the_web_and_name_the_plain_text_elsewhere() {
     .unwrap();
     for host in ["web", "ios", "macos", "android", "linux", "windows"] {
         let out = exact_cli::run(&["check".into(), host.into()], app);
-        if host == "web" {
+        if matches!(host, "web" | "ios" | "macos") {
             assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
             continue;
         }
@@ -318,7 +318,7 @@ fn install_readings_on_the_web_and_name_the_plain_text_elsewhere() {
         );
     }
 
-    // The advice belongs to the installed package, on a host other than the web.
+    // Only hosts without an installable provider need a plain sentence.
     let advised = |host: &str| {
         let out = exact_cli::run(&["check".into(), host.into()], app);
         let missing = format!("needs a {host} implementation");
@@ -329,12 +329,12 @@ fn install_readings_on_the_web_and_name_the_plain_text_elsewhere() {
     };
     assert!(advised("android"));
     let modules = app.join("modules");
-    fs::rename(
-        modules.join("reading-text/web"),
-        modules.join("reading-text/ios"),
-    )
-    .unwrap();
-    assert!(!advised("web"));
+    for folder in ["apple", "ios", "macos", "web"] {
+        fs::rename(modules.join("reading-text").join(folder), app.join(folder)).unwrap();
+    }
+    for host in ["web", "ios", "macos"] {
+        assert!(!advised(host), "{host}");
+    }
     fs::rename(modules.join("reading-text"), modules.join("story")).unwrap();
     for file in ["app.json", "app.contract"] {
         let source = fs::read_to_string(app.join(file)).unwrap();
@@ -558,6 +558,17 @@ fn the_article_of_the_guide_advances_only_on_completion() {
     let (passed, said) = run(&["module", "install", "speech-synthesis"]);
     assert!(passed, "{said}");
     let guide = include_str!("../../../modules/AUTHORING.md");
+    let (_, reader) = guide.split_once("Save the `voiceURI`").unwrap();
+    let (_, reader) = reader.split_once("```contract\n").unwrap();
+    fs::write(
+        app.join("app.contract"),
+        reader.split_once("```").unwrap().0,
+    )
+    .unwrap();
+    for host in ["ios", "macos", "android", "web"] {
+        let (passed, said) = run(&["check", host]);
+        assert!(passed, "{host}: {said}");
+    }
     let (_, section) = guide
         .split_once("### Read an article sentence by sentence")
         .unwrap();
@@ -649,6 +660,44 @@ fn the_article_of_the_guide_advances_only_on_completion() {
     ] {
         assert_eq!(page.matches(from).count(), 1, "{from}");
         assert!(!read(&page.replace(from, to)).0, "{to} went unnoticed");
+    }
+}
+
+#[test]
+fn installed_gamepad_lists_shortcuts_only_on_hosts_with_a_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.cards","name":"Cards"},"web_shortcuts":{}}"#,
+    )
+    .unwrap();
+    let out = exact_cli::run(&["module", "install", "gamepad"].map(String::from), app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let card = include_str!("../../../modules/schema/src/local/install/gamepad/card.contract");
+    // Test the module refusal independently of the shortcut attribute.
+    let keyboard = card.replace("3 GamepadA", "3").replace("4 GamepadB", "4");
+    for host in ["ios", "macos", "web", "android", "linux", "windows"] {
+        let supported = matches!(host, "ios" | "macos" | "web");
+        fs::write(
+            app.join("app.contract"),
+            if supported { card } else { &keyboard },
+        )
+        .unwrap();
+        let out = exact_cli::run(&["check".into(), host.into()], app);
+        if supported {
+            assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
+        } else {
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|d| d.message.contains("local/gamepad")
+                        && d.message.contains("gamepadShortcuts")
+                        && d.message.contains("without hints")),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
     }
 }
 
@@ -1055,6 +1104,35 @@ export async function readGoal(): Promise<string> {
         assert!(reason.contains(group), "{host}: {reason}");
     }
     doc = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let mut mac = doc.clone();
+    mac["host"]["macos"] = serde_json::json!({"appGroups":[group]});
+    fs::write(&manifest, mac.to_string()).unwrap();
+    let out = check("macos");
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let build = |extra: &[&str]| {
+        let args = [&["build", "macos", "--release", "--plan"][..], extra].concat();
+        let out = run(&args);
+        assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+        out.result
+    };
+    let plan = build(&["--unsigned"]);
+    assert_eq!(plan["state"], "prepared", "{plan}");
+    assert!(plan["entitlements"].as_str().unwrap().contains(
+        "<key>com.apple.security.application-groups</key><array><string>group.org.example.shared</string></array>"
+    ), "{plan}");
+    let blocked = build(&[]);
+    assert_eq!(blocked["state"], "blocked");
+    assert!(blocked["blockers"]
+        .to_string()
+        .contains("provisioning profile"));
+    let team = "ABC1234567.org.example.shared";
+    mac["host"]["macos"]["appGroups"][0] = team.into();
+    fs::write(&manifest, mac.to_string()).unwrap();
+    let why = format!("{:?}", check("macos").findings);
+    assert!(
+        why.contains(group) && why.contains("host.macos.appGroups"),
+        "{why}"
+    );
     for field in ["/host/ios/appGroups/0", "/grants/0"] {
         let mut wrong = doc.clone();
         *wrong.pointer_mut(field).unwrap() = serde_json::json!("group.org.example.other");
@@ -1072,6 +1150,71 @@ export async function readGoal(): Promise<string> {
             "{reason}"
         );
     }
+    fs::rename(app.join("modules/group-storage"), app.join("original")).unwrap();
+    mac.as_object_mut().unwrap().remove("packages");
+    mac["grants"][0] = format!("group:{team}/").into();
+    fs::write(&manifest, mac.to_string()).unwrap();
+    let install = run(&["module", "install", "group-storage"]);
+    assert_eq!(install.verdict, Verdict::Pass, "{:?}", install.findings);
+    let out = check("macos");
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let ios = format!("{:?}", check("ios").findings);
+    assert!(ios.contains(team) && ios.contains("require macOS"), "{ios}");
+    for flags in [&[][..], &["--unsigned"]] {
+        let plan = build(flags);
+        assert_eq!(plan["state"], "blocked");
+        let why = plan["blockers"].to_string();
+        assert!(
+            why.contains(team) && why.contains("--sign-identity"),
+            "{why}"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    let signing_refusal = |args: &[&str], flag: &str| {
+        let out = run(args);
+        let finding = &out.findings[0];
+        assert_eq!(finding.id, "build.signing-unavailable", "{finding:?}");
+        let exact_diag::Action::Command { argv } = &finding.fixes[0].action else {
+            panic!("{finding:?}");
+        };
+        assert!(argv.starts_with(&["exact".into(), "build".into(), "macos".into()]));
+        assert!(argv.iter().any(|arg| arg == flag), "{argv:?}");
+        finding.message.clone()
+    };
+    #[cfg(target_os = "macos")]
+    for args in [["dev", "macos", "--once"], ["build", "macos", "--release"]] {
+        assert!(signing_refusal(&args, "--sign-identity").contains(team));
+    }
+    let plan = build(&["--sign-identity", "Example"]);
+    assert_eq!(plan["state"], "prepared", "{plan}");
+    assert!(
+        plan["entitlements"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("<string>{team}</string>")),
+        "{plan}"
+    );
+    mac = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    mac["host"]["macos"]["appGroups"] = serde_json::json!([team, group]);
+    fs::write(&manifest, mac.to_string()).unwrap();
+    let blocked = build(&[]);
+    assert!(
+        blocked["blockers"][0].as_str().unwrap().contains(group),
+        "{blocked}"
+    );
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        blocked["blockers"][0],
+        signing_refusal(&["build", "macos", "--release"], "--unsigned")
+    );
+    mac["host"]["macos"]["appGroups"] = serde_json::json!([team, group, "XYZ1234567.other"]);
+    fs::write(&manifest, mac.to_string()).unwrap();
+    let blocked = build(&["--unsigned"]);
+    assert!(blocked.get("steps").is_none(), "{blocked}");
+    assert!(
+        blocked["blockers"].to_string().contains("one signing team"),
+        "{blocked}"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -1090,9 +1233,25 @@ fn group_files_replace_whole_values_and_refuse_links() {
     );
     assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
     let source = app.join("test.swift");
-    let mut code = fs::read_to_string(app.join("modules/group-storage/ios/Files.swift")).unwrap();
+    let mut code = fs::read_to_string(app.join("modules/group-storage/macos/Files.swift")).unwrap();
     code.push_str(
         r#"
+let teamGroup = "ABC1234567.shared"
+let registered = "group.org.example.shared"
+let groups = [teamGroup, registered]
+precondition(allowsGroup(teamGroup, "ABC1234567", groups, false))
+precondition(!allowsGroup(teamGroup, "XYZ1234567", groups, true))
+precondition(!allowsGroup(teamGroup, nil, groups, true))
+precondition(!allowsGroup(teamGroup, "ABC1234567", [], true))
+precondition(!allowsGroup(registered, "", groups, true))
+precondition(!allowsGroup(registered, "ABC1234567", groups, false))
+precondition(allowsGroup(registered, "ABC1234567", groups, true))
+do {
+  _ = try GroupFiles.shared()
+  fatalError("An unsigned provider opened an App Group")
+} catch {
+  precondition(error.localizedDescription.contains("Sign the Mac app"), error.localizedDescription)
+}
 let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let files = try GroupFiles(root)
 let a = Data(repeating: 0, count: 65536)
@@ -1158,5 +1317,175 @@ fn fit_caption_checks_the_dashboard_providers() {
         } else {
             assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
         }
+    }
+}
+
+#[test]
+fn installed_scenes_require_ios() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.cards","name":"Cards"}}"#,
+    )
+    .unwrap();
+    let out = exact_cli::run(&["module", "install", "scenes"].map(String::from), app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    fs::write(
+        app.join("app.contract"),
+        include_str!("../../../modules/schema/src/local/install/scenes/cards.contract"),
+    )
+    .unwrap();
+    for host in ["ios", "macos", "web", "android", "linux", "windows"] {
+        let out = exact_cli::run(&["check".into(), host.into()], app);
+        if host == "ios" {
+            assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+        } else {
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|d| d.message.contains("local/scenes")
+                        && d.message.contains("requestScene")
+                        && d.message.contains("openWindow")),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
+}
+
+#[test]
+fn window_resize_finishes_without_another_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let manifest = app.join("app.json");
+    fs::write(
+        &manifest,
+        r#"{"app":{"id":"example.reader","name":"Reader"}}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
+        exact_cli::run(&args, app)
+    };
+    let install = run(&["module", "install", "window-resize"]);
+    assert_eq!(install.verdict, Verdict::Pass, "{:?}", install.findings);
+    let page =
+        include_str!("../../../modules/schema/src/local/install/window-resize/reader.contract");
+    assert!(include_str!("../../../docs/site/pages/windows.md").contains(page));
+    fs::write(app.join("app.contract"), page).unwrap();
+    for host in ["ios", "web", "android", "linux", "windows"] {
+        let out = run(&["check", host]);
+        let remedy = if host == "ios" {
+            "host.ios.minimumOS"
+        } else {
+            "exactViewport"
+        };
+        assert!(
+            out.verdict != Verdict::Pass
+                && out
+                    .findings
+                    .iter()
+                    .any(|d| { d.message.contains("windowResize") && d.message.contains(remedy) }),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    for (minimum, verdict) in [("25.9", Verdict::Findings), ("26.0", Verdict::Pass)] {
+        doc["host"] = serde_json::json!({"ios":{"minimumOS":minimum},"macos":{}});
+        fs::write(&manifest, doc.to_string()).unwrap();
+        let out = run(&["check", "ios"]);
+        assert_eq!(out.verdict, verdict, "{minimum}: {:?}", out.findings);
+        assert_eq!(
+            verdict == Verdict::Pass,
+            !out.findings
+                .iter()
+                .any(|d| d.message.contains("windowResize needs iOS 26 or later")),
+            "{minimum}: {:?}",
+            out.findings
+        );
+    }
+    let out = run(&["check", "macos"]);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    fs::write(app.join("app.test.contract"), r#"test "release after a pause":
+  answer events "drag" with [at 0 {"active":false,"completed":0}, at 1 {"active":true,"completed":0}, at 3002 {"active":false,"completed":1}]
+  size 800x600
+  clock +1
+  resize 640x600
+  clock +3000
+  expect text "status" == "Resizing"
+  expect state thumbnails == 0
+  clock +1
+  expect text "status" == "Ready"
+  clock settle
+  expect state thumbnails == 1
+  resize 800x600
+  expect state thumbnails == 1
+  expect no failures
+"#).unwrap();
+    let out = run(&["test", "--target", "ios", "--target", "macos"]);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+}
+
+#[test]
+fn seeded_focused_text_needs_both_grants_and_a_mac() {
+    check_mac_shortcut(
+        "desktop-accessibility",
+        "focusedTextContext",
+        include_str!(
+            "../../../modules/schema/src/local/install/desktop-accessibility/example.contract"
+        ),
+        &["device.desktop-accessibility", "device.global-shortcuts"],
+    );
+}
+
+#[test]
+fn seeded_shortcut_holds_need_a_mac_and_a_grant() {
+    check_mac_shortcut(
+        "shortcut-holds",
+        "shortcutHolds",
+        include_str!("../../../modules/schema/src/local/install/shortcut-holds/example.contract"),
+        &["device.global-shortcuts"],
+    );
+}
+
+fn check_mac_shortcut(name: &str, operation: &str, page: &str, grants: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let manifest = app.join("app.json");
+    let mut doc = serde_json::json!({"app":{"id":"example.dictation","name":"Dictation"}});
+    fs::write(&manifest, doc.to_string()).unwrap();
+    let install = ["module", "install", name].map(String::from);
+    let out = exact_cli::run(&install, app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    assert!(include_str!("../../../modules/AUTHORING.md").contains(page));
+    fs::write(app.join("app.contract"), page).unwrap();
+    doc = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
+    for &missing in grants {
+        let given: Vec<_> = grants.iter().copied().filter(|&g| g != missing).collect();
+        doc["grants"] = serde_json::json!(given);
+        fs::write(&manifest, doc.to_string()).unwrap();
+        let out = check("macos");
+        assert_ne!(out.verdict, Verdict::Pass);
+        assert!(
+            format!("{:?}", out.findings).contains(missing),
+            "{:?}",
+            out.findings
+        );
+    }
+    doc["grants"] = serde_json::json!(grants);
+    fs::write(&manifest, doc.to_string()).unwrap();
+    let out = check("macos");
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    for host in ["web", "ios", "android", "linux", "windows"] {
+        let out = check(host);
+        let why = format!("{:?}", out.findings);
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+        assert!(
+            why.contains(operation) && why.contains("macos"),
+            "{host}: {why}"
+        );
     }
 }

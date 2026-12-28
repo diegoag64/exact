@@ -121,9 +121,6 @@ impl Hover {
             let [x, y] = c.motion.as_ref().map_or([1.; 2], |m| m.scale());
             write!(rest, " transform: scale({x}, {y});").unwrap();
         }
-        if let Some(ink) = c.ink.filter(|_| self.inks()) {
-            write!(rest, " color: #{ink:08x};").unwrap();
-        }
         let washes = if accented { ACCENT_STATES } else { "" };
         let mut css = format!("* {{{rest} transition: {timing};}}{washes}");
         for (look, state) in self.0.iter().zip([":hover", KEYED_SELECTOR, ":active"]) {
@@ -337,9 +334,12 @@ pub(super) fn apply(
     background: &mut Background,
     w: &Widget,
     c: &Control,
-    rest: String,
+    mut rest: String,
     accented: bool,
 ) {
+    if let Some(ink) = c.ink.filter(|_| inked(c)) {
+        write!(rest, " color: #{ink:08x};").unwrap();
+    }
     let name = class(c.target.node);
     if c.hover.is_some() {
         w.add_css_class(&name);
@@ -351,6 +351,11 @@ pub(super) fn apply(
         None if accented => background.style(w, format!("* {{{rest}}}{ACCENT_STATES}")),
         None => background.apply(w, rest),
     }
+}
+
+/// Whether the style sheet holds the colour of the text, because it can change.
+pub(in crate::desktop) fn inked(c: &Control) -> bool {
+    c.kind == Kind::Text && c.motion.is_some() || c.hover.as_ref().is_some_and(|h| h.inks())
 }
 
 /// The opacity of the widget itself. A style sheet holds one that changes with a state.

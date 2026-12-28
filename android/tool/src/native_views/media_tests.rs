@@ -101,7 +101,16 @@ fn only_an_app_that_records_video_links_the_camera() {
 fn a_movie_through_generated_calls() {
     let dir = tempfile::tempdir().unwrap();
     let staged = dir.path().join("clip");
-    stage_package(&records_both(dir.path()), &staged);
+    let app = records_both(dir.path());
+    let source = app.join("app.contract");
+    let preview = std::fs::read_to_string(&source)
+        .unwrap()
+        .replace("use start", "use Viewfinder as camera-view, takeStillPhoto, start")
+        .replace("  action begin:", "  mutation shot as shape string\n  action capture:\n    send shot = takeStillPhoto()\n  action begin:")
+        .replace("press=begin", "press=begin\n      button \"Photo\" press=capture")
+        .replace("column:", "column:\n      camera-view width=320 height=240");
+    std::fs::write(source, preview).unwrap();
+    stage_package(&app, &staged);
     // The doubles of the test take the place of these classes of the SDK.
     let jdk = tools::Jdk::resolve(&["java"]);
     let output = compile_generated_calls(&jdk, &staged, &[activity_types(dir.path())])
@@ -113,6 +122,80 @@ fn a_movie_through_generated_calls() {
         tools::diagnostic(&output.stderr)
     );
     std::fs::remove_dir_all(dir.path().join("classes")).unwrap();
-    let doubles = [tests().join("android-video"), dir.path().join("Host.kt")];
+    let doubles = [
+        tests().join("android-video"),
+        tests().join("android-still/Views.kt"),
+        tests().join("android-still/Graphics.kt"),
+        tests().join("android-still/Widgets.kt"),
+        tests().join("android-still/Factory.kt"),
+        tests().join("android-still/Reader.kt"),
+        tests().join("../../barcode-scanner/tests/android/Json.kt"),
+        dir.path().join("Host.kt"),
+    ];
     run_staged(&staged, "exact.modules.exact_media.VideoTestKt", &doubles);
+}
+
+#[test]
+fn still_camera_links_only_the_view_and_shutter() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = dir.path().join("still");
+    stage_package(&tests().join("still"), &staged);
+    let read = |name| std::fs::read_to_string(staged.join(name)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    assert!(manifest.contains("android.permission.CAMERA") && manifest.contains(FEATURE));
+    assert!(!manifest.contains("RECORD_AUDIO"));
+    assert!(read("nv_entry.kt").contains("exact-viewfinder"));
+    assert!(read("calls.kt").contains("local/@exact/media"));
+    let preview = read("Viewfinder.kt");
+    assert!(!preview.contains("borrowCamera") && !preview.contains("recording"));
+    assert!(!staged.join("MoviePreview.kt").exists());
+    assert!(!staged.join("StillPhoto.kt").exists());
+    assert!(!staged.join("VideoProvider.kt").exists());
+    assert!(!staged.join("RecordingProvider.kt").exists());
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn still_camera_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = stage_still(dir.path());
+    let mut doubles = vec![
+        activity_types(dir.path()),
+        tests().join("android-still"),
+        tests().join("../../barcode-scanner/tests/android/Json.kt"),
+    ];
+    for file in ["App", "Camera2", "Content", "Params", "Util", "View", "Os"] {
+        doubles.push(tests().join(format!("android-video/{file}.kt")));
+    }
+    run_staged(
+        &staged,
+        "exact.modules.exact_media.photo.StillTestKt",
+        &doubles,
+    );
+}
+
+#[test]
+fn still_output_is_optional_and_needs_only_the_camera() {
+    let dir = tempfile::tempdir().unwrap();
+    let staged = stage_still(dir.path());
+    let manifest = std::fs::read_to_string(staged.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains("android.permission.CAMERA"));
+    assert!(!manifest.contains("RECORD_AUDIO"));
+    assert!(staged.join("StillPhoto.kt").exists());
+}
+
+fn stage_still(dir: &Path) -> PathBuf {
+    let app = dir.join("app");
+    std::fs::create_dir(&app).unwrap();
+    let fixture = tests().join("still");
+    std::fs::copy(fixture.join("app.json"), app.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        source.replace("takePhoto", "takeStillPhoto"),
+    )
+    .unwrap();
+    let staged = dir.join("out");
+    stage_package(&app, &staged);
+    staged
 }

@@ -187,3 +187,72 @@ fn a_positioned_box_at_its_static_position_takes_the_fast_path() {
     }
     assert_eq!(cases, 288);
 }
+
+/// The general path's places are Chromium's (the `safe-alignment` controls of the corpus).
+#[test]
+fn safe_alignment_takes_the_fast_path() {
+    let positions = [
+        AlignSelf::Center,
+        AlignSelf::End,
+        AlignSelf::FlexStart,
+        AlignSelf::FlexEnd,
+    ];
+    for direction in [
+        FlexDirection::Row,
+        FlexDirection::RowReverse,
+        FlexDirection::Column,
+        FlexDirection::ColumnReverse,
+    ] {
+        for (at, position) in positions.into_iter().enumerate() {
+            for wrap in [FlexWrap::Nowrap, FlexWrap::Wrap] {
+                for (own, positioned) in [(false, false), (true, false), (true, true)] {
+                    for size in [31.5, 140.25] {
+                        let style = BoxStyle {
+                            flex_direction: direction,
+                            flex_wrap: wrap,
+                            position: Position::Relative,
+                            justify_content: [
+                                JustifyContent::SafeCenter,
+                                JustifyContent::SafeEnd,
+                                JustifyContent::SafeFlexStart,
+                                JustifyContent::SafeFlexEnd,
+                            ][at],
+                            align_content: [
+                                AlignContent::SafeCenter,
+                                AlignContent::SafeEnd,
+                                AlignContent::SafeFlexStart,
+                                AlignContent::SafeFlexEnd,
+                            ][at],
+                            align_items: AlignItems::SafeCenter,
+                            size: [LengthValue::Px(100.), LengthValue::Px(90.)],
+                            ..container()
+                        };
+                        let child = BoxStyle {
+                            size: [LengthValue::Px(size); 2],
+                            flex_shrink: 0.,
+                            align_self: if own {
+                                position.safe()
+                            } else {
+                                AlignSelf::Auto
+                            },
+                            position: if positioned {
+                                Position::Absolute
+                            } else {
+                                Position::Static
+                            },
+                            display: Display::Flex,
+                            ..Default::default()
+                        };
+                        let build = || flat(style.clone(), &[child.clone(), child.clone()]);
+                        let (fast, reference, took_fast) = solve(build);
+                        let case = format!(
+                            "{direction:?} {position:?} {wrap:?} {own} {positioned} {size}"
+                        );
+                        assert_eq!(fast, reference, "{case}");
+                        assert!(took_fast, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}

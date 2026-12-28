@@ -111,7 +111,11 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         &stamp,
         &revision,
         include_str!("host-edit.js"),
-        include_str!("host-dev.js"),
+        &select_template(
+            include_str!("host-dev.js"),
+            "lazy",
+            census.list_windows.lazy,
+        ),
         selection,
     ] {
         runtime.push_str(part);
@@ -171,6 +175,7 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         "instances",
         plan.repeated_mutations(),
     );
+    let end = select_template(&end, "across", census.list_windows.across);
     let end = select_template(&end, "windows", census.list_windows.enabled());
     runtime.push_str(&host_reply(&end, reply_cause)?);
     runtime.push_if(
@@ -835,8 +840,13 @@ return routeSettled.has(i);}}));routeAsk=null;"
 }
 
 /// What a turn does for the guards: ask them after its writes, and undo their notes if it is refused.
-/// What cannot be undone waits for the commit. A `reset` `forgets` the stored answers.
-pub(super) fn guarded_turn(plan: &Plan, forgets: bool) -> Checked<[(&'static str, String); 6]> {
+/// What cannot be undone waits for the commit. A `reset` `forgets` the stored answers and runs
+/// `restart`, also in a tab that hears of it.
+pub(super) fn guarded_turn(
+    plan: &Plan,
+    forgets: bool,
+    restart: &str,
+) -> Checked<[(&'static str, String); 6]> {
     let guards = !plan.route_guards.is_empty();
     let settled = crate::resource::sources::guards_wait(plan);
     let part = crate::routes::codec::keeps_part(plan);
@@ -868,13 +878,23 @@ pub(super) fn guarded_turn(plan: &Plan, forgets: bool) -> Checked<[(&'static str
     enforce.push_if(guards, "routeGuardEnforce();");
     // A guard can refuse a tab and start a reset itself.
     enforce.push_if(forgets && fence, "saved.forget||=routeFenceNext;");
-    let code = |codes: [(bool, &str); 4]| codes.map(|(on, code)| pick(on, code)).concat();
+    // One fact decides whether the page hears of a `reset` and whether a turn acts on it.
+    let restores = plan.facts.route_options.restored.is_some();
+    if restores {
+        enforce.push_str(&format!(
+            "if(routeFenceNext||routeRestart){{{restart}routeRestart=false;}}"
+        ));
+    }
+    // In a full storage the number of the reset found no room, and the other tabs need it.
+    let forget =
+        "if(saved.forget){keptDrop();const last=routeAfRead();if(last)routeAfStore(last);}";
+    let code = |codes: [(bool, &str); 5]| codes.map(|(on, code)| pick(on, code)).concat();
     Ok([
         ("/*guard.enforce*/", enforce),
         (
             "/*guard.commit*/",
             pick(calls, "if(saved.ended)routeFenceEnd();").to_owned()
-                + pick(forgets, "if(saved.forget)keptDrop();")
+                + pick(forgets, forget)
                 + pick(tabs, "routeCleanStore();"),
         ),
         (
@@ -884,6 +904,7 @@ pub(super) fn guarded_turn(plan: &Plan, forgets: bool) -> Checked<[(&'static str
                 (calls, "calls:routeCalls,"),
                 (refused, "refused:routeRefused,"),
                 (tabs, "clean:routeClean,"),
+                (restores, "restart:routeRestart,"),
             ]),
         ),
         (
@@ -893,6 +914,8 @@ pub(super) fn guarded_turn(plan: &Plan, forgets: bool) -> Checked<[(&'static str
                 (calls, "routeCalls=saved.calls;"),
                 (refused, "routeRefused=saved.refused;"),
                 (tabs, "routeClean=saved.clean;"),
+                // The page can also have heard of a `reset` during this turn.
+                (restores, "routeRestart||=saved.restart;"),
             ]),
         ),
         (

@@ -5,6 +5,9 @@ The field keeps focus by default. To dismiss the keyboard, for example to show t
 results of a search, call `blur()` in that action, as in the
 [number field](number-field.md) recipe.
 
+For a plain field with a Clear button that keeps the keyboard up, see the
+[standalone iOS hatch example](../../../../docs/site/pages/access-hatches.md).
+
 Here Return adds a guest and leaves the field ready for another name. The **Done**
 button in the header dismisses the keyboard.
 

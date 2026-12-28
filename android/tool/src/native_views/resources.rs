@@ -41,9 +41,12 @@ impl Resources {
         let tmp = dir.join(".resources");
         let resources = tmp.join("res");
         let archives = self.0.values().map(|a| tmp.join(&a.digest).join("res"));
-        // Without a library's resources, the builder compiles the icon itself.
-        let icon = std::env::var_os("EXACT_ANDROID_ICON").filter(|_| !self.0.is_empty());
-        for (idx, input) in archives.chain(icon.map(Into::into)).enumerate() {
+        // Without a library's resources, the builder compiles the icon and the widgets itself.
+        let own = ["EXACT_ANDROID_ICON", "EXACT_ANDROID_WIDGETS"].into_iter();
+        let own = own
+            .filter_map(std::env::var_os)
+            .filter(|_| !self.0.is_empty());
+        for (idx, input) in archives.chain(own.map(Into::into)).enumerate() {
             for kind in fs::read_dir(&input).map_err(io)? {
                 let kind = kind.map_err(io)?.file_name();
                 let folder = resources.join(&kind);
@@ -270,7 +273,7 @@ impl Receipt {
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
                     && match file.rsplit_once('.') {
                         None => raw,
-                        Some((stem, "binarypb")) => raw && !stem.contains('.'),
+                        Some((stem, "binarypb" | "glsl")) => raw && !stem.contains('.'),
                         Some((_, ext)) => EXTENSIONS.contains(&ext),
                     }
             })
@@ -296,7 +299,13 @@ impl Receipt {
             let own = |name: &String| {
                 name == "resources.arsc"
                     || name == super::network::FILE
+                    || name == super::car::FILE
+                    || name == crate::activity::LOCALES
                     || name.contains("/exact_app_icon.")
+                    || ["res/drawable-", "res/mipmap-"]
+                        .iter()
+                        .any(|kind| name.starts_with(kind) && name.contains("/exact_app_icon_"))
+                    || name.contains("/exact_widget")
                     || name == crate::hybrid_verify::TV_BANNER
                     || name.starts_with(&sounds)
                     || name.contains(&icon)

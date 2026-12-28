@@ -28,6 +28,12 @@ pub struct InteractivePreview {
 
 pub struct Resident;
 impl Resident {
+    pub(crate) fn accepts_edits(plan: &exact_plan::Plan, bundle: &Path) -> bool {
+        !publication::supports_multiple_scenes(plan)
+            && !bundle.join("canvas-drawers.json").exists()
+            && !bundle.join("app.ibc").exists()
+    }
+
     pub fn app_sources(bytes: &[u8]) -> Result<Vec<String>> {
         crate::selection::app_sources(bytes)
     }
@@ -201,7 +207,7 @@ pub(super) fn check_canvas(plan: &exact_plan::Plan) -> Result<()> {
     let build = crate::admit::STANDALONE_BUILD;
     reject_if!(exact_core_plan::has_app_sources(plan) =>
     Failure::environment(format!(
-        "The prebuilt host of `exact dev ios` cannot run `app.ts` {app}. A standalone app runs it. {build}"
+        "The prebuilt host of `exact dev ios` cannot run `app.ts` or a Rust crate {app}. A standalone app runs either. {build}"
     )));
     return_if!(plan.fetches.is_empty() => Ok(()));
     let name = plan.str(plan.source(plan.fetches[0].source).name);
@@ -534,14 +540,24 @@ fn inspect(
             admission.push(error, located(AdmissionSite::Node(node), &message));
         }
     }
+    let live_core = live && canvas.drawers.is_empty();
+    if !live_core && exact_core_plan::clipboard_writer_required(plan) {
+        let message = if canvas.drawers.is_empty() {
+            "The socket-driven iOS simulator has no clipboard writer for copyText, writeText or copyImage. Run the app with `exact dev ios` or build a standalone UIKit app."
+        } else {
+            "The iOS Canvas host has no clipboard writer for copyText, writeText or copyImage. Remove the Canvas drawer to copy from a UIKit app."
+        };
+        admission.push(message.into(), message.into());
+    }
     let checks = [
         sharing::command_refusal(plan, !canvas.drawers.is_empty(), false),
         classify::unlinked_list_placement(plan),
+        classify::unlinked_list_pins(plan),
         classify::unlinked_list_selection(plan),
         classify::unlinked_geometry(plan),
         classify::unlinked_wakelock(plan),
         // Only the host that a person runs links the player.
-        classify::unlinked_sounds(plan).filter(|_| !live || !canvas.drawers.is_empty()),
+        classify::unlinked_sounds(plan).filter(|_| !live_core),
         classify::unlinked_audio(plan),
         classify::unlinked_video_policy(plan),
         classify::unlinked_video_seek(plan),
@@ -557,11 +573,18 @@ fn inspect(
     for (_, message) in checks.into_iter().flatten() {
         admission.push(message.into(), message.into());
     }
-    if swift_hooks::needs_gesture_bridge(plan) {
-        let message = "Gesture programs, drag handles and reorder lists require a per-app iOS gesture bridge. Build a standalone app with `exact-apple-tool build simulator core --app <path/to/app.contract>`.";
+    if exact_apple_stamp::gesture::needs_gesture_or_drag(plan)
+        || (!canvas.drawers.is_empty() && exact_apple_stamp::gesture::needs_reorder(plan))
+    {
+        let feature = if canvas.drawers.is_empty() {
+            "Gesture programs and drag handles"
+        } else {
+            "Gesture programs, drag handles and reorder lists"
+        };
+        let message = format!("{feature} require a per-app iOS gesture bridge. Build a standalone app with `exact-apple-tool build simulator core --app <path/to/app.contract>`.");
         admission.push(
-            Failure::finding(message, &["exact", "open", "ios", "/"]),
-            message.into(),
+            Failure::finding(&message, &["exact", "open", "ios", "/"]),
+            message,
         );
     }
     for (site, message) in crate::admit::development_styles(plan, !canvas.drawers.is_empty()) {

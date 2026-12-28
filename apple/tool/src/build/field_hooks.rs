@@ -18,6 +18,25 @@ pub(in super::super) struct FieldScope<'a> {
 }
 
 impl SwiftHooks {
+    pub(in super::super) fn emit_field_strings(
+        &self,
+        companion: bool,
+        header: &mut String,
+        registry: &mut String,
+    ) {
+        let prefix = if companion { "exact_images_" } else { "exact_" };
+        for (selected, symbol, function) in [
+            (self.keyboard_context, "keyboard_context", "keyboardContext"),
+            (self.suggestions, "suggestion", "suggestion"),
+        ] {
+            if selected {
+                let read = format!("{prefix}snapshot_{symbol}");
+                *header += &format!("const uint8_t *{read}(const void *, uint32_t, size_t *);\n");
+                *registry += &format!("func {function}(_ scene: Snapshot, _ id: UInt32) -> String {{ stringBytes {{ {read}(scene.raw, id, $0) }} }}\n");
+            }
+        }
+    }
+
     /// Selects the hooks and adds the sources. Returns whether the host links the `textarea`.
     pub(in super::super) fn select_fields(
         &mut self,
@@ -45,17 +64,21 @@ impl SwiftHooks {
             "accent/CaretColour",
         );
         let textarea = self.field && enabled(selection::textarea);
-        self.field_decorations = config.uikit.field_decorations;
+        self.field_decorations = config.field_decorations;
         self.decoration_checks = simulator && app == "field-decorations" && self.field_decorations;
         if simulator {
             let pads_runs = enabled(exact_core_plan::pads_runs);
             self.select_text_checks(app, config, pads_runs, sources);
         }
+        self.keyboard_context = self.field && enabled(selection::keyboard_context);
+        config.uikit.keyboard_context = self.keyboard_context;
         config.uikit.keyboard_accessory = textarea && enabled(selection::keyboard_accessory);
         sources.swift(
             config.uikit.keyboard_accessory,
             "keyboard/TextAreaAccessory",
         );
+        config.vertical_input = enabled(exact_core_link::plan_uses_vertical_input);
+        self.vertical_input = self.field && config.vertical_input;
         self.growing_textarea = textarea && enabled(selection::growing_textarea);
         sources.swift(
             textarea && enabled(selection::textarea_dismissal),
@@ -78,16 +101,20 @@ impl SwiftHooks {
 }
 
 #[cfg(test)]
-fn field_sources(plan: &Plan, canvas: bool, reloadable: bool) -> (CoreArchivePlan, Vec<PathBuf>) {
+fn field_sources(
+    plan: &Plan,
+    canvas: bool,
+    reloadable: bool,
+) -> (CoreArchivePlan, Vec<PathBuf>, SwiftHooks) {
     let commands = super::super::sharing::select(plan, canvas, false, reloadable).unwrap();
     let mut config = CoreArchivePlan::default();
     let mut sources = Vec::new();
-    SwiftHooks {
+    let mut hooks = SwiftHooks {
         field: commands.field,
         colour_scopes: reloadable || selection::colour_scopes(plan),
         ..Default::default()
-    }
-    .select_fields(
+    };
+    hooks.select_fields(
         &mut config,
         FieldScope {
             plan,
@@ -100,7 +127,7 @@ fn field_sources(plan: &Plan, canvas: bool, reloadable: bool) -> (CoreArchivePla
         },
         &mut sources,
     );
-    (config, sources)
+    (config, sources, hooks)
 }
 
 #[test]
@@ -115,7 +142,7 @@ fn keyboard_accessory_links_only_for_the_opt_in_or_reload() {
             "component App:\n  view:\n    textarea aria-label=\"Words\" {attribute}\n"
         ))
         .unwrap();
-        let (config, sources) = field_sources(&plan, false, reloadable);
+        let (config, sources, _) = field_sources(&plan, false, reloadable);
         assert_eq!(config.uikit.keyboard_accessory, expected);
         assert_eq!(
             sources
@@ -143,11 +170,67 @@ fn caret_colour_links_only_with_a_field_and_a_caret_declaration() {
             "component App:\n  view:\n    column {style}=\"#123456\":\n      {child}\n"
         ))
         .unwrap();
-        let (_, sources) = field_sources(&plan, canvas, false);
+        let (_, sources, _) = field_sources(&plan, canvas, false);
         assert_eq!(
             sources.iter().any(|p| p.ends_with("CaretColour.swift")),
             expected,
             "{style} on the parent of {child}"
+        );
+    }
+}
+
+#[test]
+fn only_a_wrapping_input_links_the_axis() {
+    for (field, wraps) in [
+        ("input", false),
+        (r#"textarea field-sizing="content""#, false),
+        (
+            r#"input -exact-text-axis="vertical" field-sizing="content""#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state address = \"\"\n  view:\n    {field} bind=address aria-label=\"Address\"\n"
+        )).unwrap();
+        let (config, _, _) = field_sources(&plan, false, false);
+        assert_eq!(
+            selection::textarea(&plan),
+            field.starts_with("textarea") || wraps
+        );
+        assert_eq!(
+            config
+                .product_rustflags()
+                .iter()
+                .any(|flag| flag.contains("exact_vertical_input")),
+            wraps,
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn keyboard_context_emits_the_override_and_reader_together() {
+    for (tag, attrs, reloadable) in [
+        ("input", "", false),
+        ("input", r#"-exact-keyboard-context="word""#, false),
+        ("textarea", r#"-exact-keyboard-context="definition""#, false),
+        ("input", "", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    {tag} aria-label=\"Word\" {attrs}\n"
+        ))
+        .unwrap();
+        let selected = reloadable || !attrs.is_empty();
+        let (config, _, hooks) = field_sources(&plan, false, reloadable);
+        assert_eq!(config.uikit.keyboard_context, selected);
+        let (mut header, mut swift) = (String::new(), String::new());
+        hooks.emit_field_strings(false, &mut header, &mut swift);
+        hooks.emit_control_hooks(&mut swift);
+        assert_eq!(header.contains("exact_snapshot_keyboard_context"), selected);
+        assert_eq!(swift.contains("func keyboardContext("), selected);
+        assert_eq!(
+            swift.contains("override var textInputContextIdentifier"),
+            selected
         );
     }
 }

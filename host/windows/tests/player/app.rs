@@ -647,9 +647,23 @@ fn seeded_video_frames_belong_to_the_active_clip() {
             .unwrap();
     };
     seeks.borrow_mut().clear();
-    for event in [Input::Down(x, y), Input::Drag(x + 100), Input::Drag(x)] {
+    let down = Input::MouseDown(x, y, Held::default());
+    let drag = |x| Input::MouseMove(x, y, Held::default(), exact_windows::Button::Dragged);
+    app.dispatch(down, show).unwrap();
+    let stale = app
+        .targets()
+        .capture(Input::Stroke("ArrowRight", Held::default(), false));
+    app.dispatch(drag(x + 100), show).unwrap();
+    let preview = app.host.text("time");
+    app.deliver(stale, show).unwrap();
+    assert_eq!(app.host.text("time"), preview);
+    assert_ne!(app.host.text("time").as_deref(), Some("0:09 / 1:03"));
+    app.dispatch(Input::Cancel, show).unwrap();
+    assert_eq!(app.host.text("time").as_deref(), Some("0:09 / 1:03"));
+    for event in [down, drag(x + 100), drag(x)] {
         app.dispatch(event, show).unwrap();
     }
+    assert_eq!(app.host.text("time").as_deref(), Some("0:32 / 1:03"));
     assert!(seeks.borrow().is_empty());
     app.dispatch(Input::Up(x, y), show).unwrap();
     let paused = track(&app);
@@ -766,6 +780,10 @@ fn seeded_player_advances_and_rejects_a_late_end() {
         .audio_event(&last, AudioEvent::DurationChange(12.0))
         .unwrap();
     app.dispatch(Input::Tick, show).unwrap();
+    let (x, y) = center(&app, "timeline");
+    app.dispatch(Input::MouseDown(x, y, Held::default()), show)
+        .unwrap();
+    assert_eq!(time(&app), "0:06 / 0:12");
     app.host.audio_event(&last, AudioEvent::Ended).unwrap();
     app.dispatch(Input::Tick, show).unwrap();
     assert!(track(&app).paused);

@@ -8,6 +8,6 @@ let videoReturns: Notification.Name? = nil
 @MainActor func reportMacVideo(_ view: SceneVideoView, _ host: SessionView, _ id: UInt32) {
   VideoReports.attach(view) { [weak host, weak view] event, seconds, source in
     guard let host, let view, host.views[id] === view else { return }
-    postMacVideo(host, id, event, request: seconds.bitPattern, source)
+    postMacMedia(host, id, event, request: seconds.bitPattern, source)
   }
 }

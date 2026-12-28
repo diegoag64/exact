@@ -5,7 +5,7 @@ use contract_syntax::{select_multiple, Attr, Expr, Node, Span};
 use std::collections::HashSet;
 
 pub(super) const MULTIPLE_OWNER: &str =
-    "`multiple` belongs to `select`, `input type=\"file\"` or `input type=\"email\"`";
+    "`multiple` belongs to `select`, `input type=\"file\"`, `input type=\"date\"` or `input type=\"email\"`";
 
 /// A `select multiple` has no one value: each option says whether it is chosen, and `change`
 /// reports them all.

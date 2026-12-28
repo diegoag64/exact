@@ -260,6 +260,7 @@ pub(crate) fn lower_plan(
     manifest: &contract::Manifest,
     production: bool,
 ) -> Result<(), Box<Diagnostic>> {
+    crate::web_persist::lower(plan);
     admission::auth::lower(plan, &manifest.json);
     app_data::delivery(plan, manifest, production)?;
     admission::authored_data(&manifest.json)?;

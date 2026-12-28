@@ -49,10 +49,11 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
   let turn = DispatchSpecificKey<Bool>()
   private var client: URLSession!, observer: CFRunLoopObserver?
   private var closed = false
+  public var picture: ((UnsafeMutableRawPointer) -> ((Data) -> Data?)?)?
   /// Runs after each pump, so after each turn, also one that sends and answers nothing.
   public var pumped: (() -> Void)?
   private var tasks: [UInt64: URLSessionDataTask] = [:]
-  private var requests: [Int: UnsafeMutableRawPointer] = [:]
+  private var requests: [Int: (raw: UnsafeMutableRawPointer, picture: ((Data) -> Data?)?)] = [:]
   private var bodies: [Int: Data] = [:], responses: [Int: HTTPURLResponse] = [:],
     refusals: [Int: String] = [:]
   #if !CARRIER_CHECK && !DEVELOPMENT
@@ -462,8 +463,9 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
     var n = 0
     let bytes = exact_carrier_request_body(raw, &n)
     let bodyData = (bytes != nil && n > 0) ? Data(bytes: bytes!, count: n) : Data()
+    let store = picture?(raw)
     #if !CARRIER_CHECK && !DEVELOPMENT
-      if method == "GET" || method == "POST" {
+      if (method == "GET" || method == "POST") && store == nil {
         let key = PreloadKey(
           method: method,
           url: address,
@@ -499,7 +501,7 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
             }
             task.priority = 0.7
             tasks[ticket] = task
-            requests[task.taskIdentifier] = raw
+            requests[task.taskIdentifier] = (raw, store)
             return true
           }
         }
@@ -530,7 +532,7 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
       return false
     }
     tasks[ticket] = task
-    requests[task.taskIdentifier] = raw
+    requests[task.taskIdentifier] = (raw, store)
     bodies[task.taskIdentifier] = Data()
     return true
   }
@@ -546,13 +548,15 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
     let id = dataTask.taskIdentifier
     guard refusals[id] == nil else { return }
     let count = (bodies[id]?.count ?? 0) + data.count
-    var bounded = count > exact_carrier_body_ceiling()
+    let limit = requests[id]?.picture == nil ? exact_carrier_body_ceiling() : 16 * 1024 * 1024
+    var bounded = count > limit
     #if CARRIER_CHECK || DEVELOPMENT
       if seed == "no-bound" { bounded = false }
     #endif
     if bounded {
+      bodies[id] = nil
       refusals[id] =
-        "body-ceiling: \(count) bytes exceeds bound \(exact_carrier_body_ceiling()); reduce the reply or raise the loader body ceiling"
+        "body-ceiling: \(count) bytes exceeds bound \(limit); reduce the reply or raise the loader body ceiling"
       dataTask.cancel()
       return
     }
@@ -577,7 +581,7 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
     _ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?
   ) {
     let id = task.taskIdentifier
-    guard let raw = requests.removeValue(forKey: id) else {
+    guard let (raw, store) = requests.removeValue(forKey: id) else {
       #if !CARRIER_CHECK && !DEVELOPMENT
         if let entry = preloadsByTask.removeValue(forKey: id) {
           entry.task = nil
@@ -598,19 +602,30 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
     let refusal = refusals.removeValue(forKey: id)
     let message = refusal ?? error?.localizedDescription
     let kind: UInt32 = refusal != nil ? 1 : (error as NSError?)?.code == NSURLErrorTimedOut ? 2 : 0
+    let answer: Data?
+    if let store {
+      answer =
+        message == nil && (200..<300).contains(response?.statusCode ?? 0) ? store(body) : Data()
+    } else {
+      answer = body
+    }
     let complete = { [self] in
       defer { exact_carrier_release(raw) }
       guard !closed else { return }
       let live = retire(ticket)
       #if CARRIER_CHECK || DEVELOPMENT
-        if body.count > exact_carrier_body_ceiling() {
+        if (answer?.count ?? 0) > exact_carrier_body_ceiling() {
           violations.append("body-ceiling: excess retained")
         }
         if !live && seed != "late" { return }
       #else
         guard live else { return }
       #endif
-      finish(raw, response, body, message, kind)
+      if let answer {
+        finish(raw, response, answer, message, kind)
+      } else {
+        finish(raw, nil, Data(), "the reply is no picture", 3)
+      }
       changed?()
     }
     #if CARRIER_CHECK || DEVELOPMENT

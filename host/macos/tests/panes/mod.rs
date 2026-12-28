@@ -25,3 +25,13 @@ fn the_menu_hides_the_pane_of_its_tab_alone() {
         include_str!("PaneTabs.swift"),
     );
 }
+
+#[test]
+#[ignore = "narrows a Mac window with two drawing views until one page covers the other"]
+fn a_covered_view_takes_no_frames() {
+    exercise(
+        "../../apple/tool/tests/native_views/frames",
+        "Frames",
+        include_str!("FramesWindow.swift"),
+    );
+}

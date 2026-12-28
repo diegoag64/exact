@@ -2,7 +2,7 @@ export default {
   name: 'look-literals',
   package: 'exact-game-look-rows-literal',
   title: 'Look rows',
-  html: '../web/index.html',
+  html: 'web/index.html',
   tier: 'simple',
   entry: 'plain',
   dist: '../web/plain/dist',

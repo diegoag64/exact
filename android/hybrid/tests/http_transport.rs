@@ -57,6 +57,9 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
     let activity =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactActivity.kt"))
             .unwrap();
+    let replies =
+        std::fs::read_to_string(root.join("app/src/main/java/exact/android/OwnerReplies.kt"))
+            .unwrap();
     let transport =
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/HttpTransport.kt"))
             .unwrap();
@@ -70,6 +73,10 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
         "ExactActivity.kt must stay under 1500 lines"
     );
     assert!(
+        replies.lines().count() < 1500,
+        "OwnerReplies.kt must stay under 1500 lines"
+    );
+    assert!(
         transport.lines().count() < 1500,
         "HttpTransport.kt must stay under 1500 lines"
     );
@@ -80,6 +87,7 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
 
     // 1. Owner retires each outstanding HTTP request once through OwnerHttpCoordinator across
     //    both abort and reply delivery, and settledness reads tracker.isSettled(...).
+    let owner = [activity, replies].join("\n");
     for needle in [
         "httpCoordinator = OwnerHttpCoordinator(",
         "httpCoordinator.abortOnOwner(abuf.long)",
@@ -89,19 +97,19 @@ fn android_http_settlement_redaction_and_handle_registration_contracts_hold() {
         "preload = preloaded",
     ] {
         assert!(
-            activity.contains(needle),
-            "ExactActivity.kt missing HTTP settlement wiring `{needle}`"
+            owner.contains(needle),
+            "Android owner missing HTTP settlement wiring `{needle}`"
         );
     }
     assert!(
-        !activity.contains("pendingHttp.incrementAndGet()"),
-        "ExactActivity.kt must not track pending HTTP with raw Asymmetric AtomicInteger"
+        !owner.contains("pendingHttp.incrementAndGet()"),
+        "Android owner must not track pending HTTP with raw Asymmetric AtomicInteger"
     );
 
     // 2. Routine HTTP failure logs never include request URLs or raw exception messages.
     assert!(
-        !activity.contains("http fail id=$id url=$url"),
-        "ExactActivity.kt must not log full HTTP request URLs on failure"
+        !owner.contains("http fail id=$id url=$url"),
+        "Android owner must not log full HTTP request URLs on failure"
     );
     assert!(
         !platform.contains("error.message ?: \"http engine error\""),

@@ -163,6 +163,11 @@ pub(crate) fn reads_own_resource(c: &Component, expr: &Expr) -> bool {
     c.resources.iter().any(|r| names.contains(r.name.as_str()))
 }
 
+/// Whether `name` is the root's for a device fact that another component reads.
+fn is_hoisted(name: &str) -> bool {
+    name.find('@').is_some_and(|at| at > 0)
+}
+
 /// The page's router by the name that no component can declare, and by its own if `plain`.
 pub(crate) fn router_names(name: &str, at: Ref, plain: bool) -> Vec<(String, Ref, Ty)> {
     let page = contract_syntax::inline::page_router(name);
@@ -503,9 +508,11 @@ impl<'a> Lowerer<'a> {
         let flags = (self.menu_parent, self.button_context);
         // Each call can put the body in a different element.
         let flex = self.parent_horizontal_flex.take();
+        let labels = std::mem::take(&mut self.labels);
         let lowered = self.lower_bodies(&root.slots, &root.resources);
         (self.menu_parent, self.button_context) = flags;
         self.parent_horizontal_flex = flex;
+        self.labels = labels;
         self.components.active_def = None;
         self.swap_mappings(&mut root);
         lowered
@@ -518,6 +525,7 @@ impl<'a> Lowerer<'a> {
     ) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
         let mut child_templates = None;
+        let hoists = self.root.resources.iter().any(|r| is_hoisted(&r.name));
         for def in self.components.defs.values().cloned().collect::<Vec<_>>() {
             let (c, ct) = (def.component, &self.types.components[def.ci]);
             let scope = self.types.component_scope(c, ct);
@@ -554,9 +562,22 @@ impl<'a> Lowerer<'a> {
                 };
                 tables.resources.push(root_resources[i as usize]);
             }
+            let mut scope = scope;
+            // A copy of a child in this body reads the child's device facts by the root's names.
+            if hoists {
+                let mut names = BTreeSet::new();
+                view_reads(&c.view, true, &mut names, &mut Vec::new());
+                crate::components_frames::extra_framed_reads(c, true, &mut names);
+                for name in names.into_iter().filter(|name| is_hoisted(name)) {
+                    if let Some((Ref::Resource(i), ty)) = self.sharing.root_scope.lookup(name) {
+                        let bound = Ref::Resource(tables.resources.len() as u32);
+                        scope.push(vec![(name.to_owned(), bound, ty.clone())]);
+                        tables.resources.push(root_resources[i as usize]);
+                    }
+                }
+            }
             // Only the root owns the media-query viewport: `component_scope` gives every other
             // component an unbound `@exact_rm`, so bind the root's resource here.
-            let mut scope = scope;
             if let (
                 Some((contract_types::Ref::Resource(u32::MAX), ty)),
                 Some((contract_types::Ref::Resource(i), _)),

@@ -1,7 +1,7 @@
 # LLP 1009: The GPU canvas
 
 **Type:** RFC
-**Status:** Partly built: the trait, its test stage, the grid of text cells and the iOS, macOS, Linux, Windows and web hosts
+**Status:** Partly built: the trait, its test stage, the grid of text cells and the iOS, Android, macOS, Linux, Windows and web hosts
 **Systems:** a canvas's drawer (`gpu/surface`); a grid of text cells for one (`gpu/cells`); its adapter to the frame thread (`game/surface`); the build's shader bake (`gpu/bake`); the Apple world table (`apple/world`); the Vulkan library (`game/surface/linux`) and the desktop hosts that load it; the browser's worker (`gpu/surface/web`)
 **Related:** LLP 1172 (P9, P11, P12); LLP 1183 D0 to D2; LLP 1187.000 A14; LLP 1221.000 D6
 **Governs:** `gpu/surface/`, `gpu/cells/`, `game/surface/`, `gpu/bake/src/surface.rs`, `apple/world/src/surface.rs`, `apple/surface/`, `apple/tool/src/build/surface.rs`, `apple/tool/src/build/surface/`, `contract/cli/src/surfaces.rs`, `cli/src/web_surfaces.rs`, `web/src/world_surface.rs`, `game/os-text/src/apple_glyphs.rs`, `game/surface/linux/`, `host/linux/api/src/surfaces.rs`, `host/linux/src/desktop/surface.rs`, `cli/src/ops/linux/surface.rs`, `host/windows/src/surfaces.rs`, `cli/src/ops/windows.rs`, `apps/surface-meter/`, `apps/surface-terminal/`
@@ -13,9 +13,11 @@
 | `1009/rest-draws-nothing` | A surface that returned `Next::Rest` draws nothing until an input, a resize or a wake (D3). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-surface --test stage` | holds |
 | `1009/one-wake-one-draw` | Wakes before a draw ask for one draw together, and a wake during a draw asks for one more (D4). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-surface --test stage` | holds |
 | `1009/arguments-once` | A surface gets the newest arguments once before a draw, before a message of the same turn, and not at all when none changed (D3). | `cargo test --manifest-path game/Cargo.toml -p exact-game-surface` | holds |
+| `1009/colours-of-the-place` | A surface gets the colour that a box in its place shows, and one new set of arguments when the scheme changes it (D6). | `CHROME_NO_SANDBOX=1 bun test gpu/surface/web/tests/surface-browser.test.mjs` | holds |
 | `1009/messages-in-order` | The app gets every message that `send` accepted, in order. The 65th that waits is refused, and `send` never waits (D6). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-surface --test args` | holds |
 | `1009/wheel-as-one` | Wheel and pinch steps that come before a frame arrive as one of each phase, and take no place from a key (D14). | `cargo test --manifest-path game/Cargo.toml -p exact-apple-world --test surface_link` | holds |
 | `1009/contacts-end` | Every contact that a surface heard go down ends with `Up` or `Cancel` (D14). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-surface --test input` | holds |
+| `1009/android-edits` | A tap on an Android canvas with `inputmode="text"` starts an editor for that mount. It sends drafts, commits and deletions only while the mount owns the focus (D14). | `cargo test -p exact-android --test jvm_regressions app_surface:: -- --include-ignored` | holds |
 | `1009/loss-redraws` | After a device loss `device` runs again and the picture is the same (D3). | `cargo test --manifest-path game/Cargo.toml -p exact-apple-world --test metal_surface` | holds |
 | `1009/canvases-apart` | Canvases of one name each get their own arguments and send their own messages, removing one leaves the others, and a fifth is refused by name (D18, D19). | `cargo test -p exact-macos --test surface_panes` | holds |
 | `1009/cells-upload-changes` | A grid uploads its changed rows and no others (D12). | `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-cells --test grid` | holds |
@@ -54,7 +56,7 @@ macOS, and an app can have both there. The adapter links no game session. `toolc
 | `new(cx)` | Once for each mount. State on the CPU only. |
 | `device(gpu)` | After `new`, and again after each device loss. Makes buffers and textures. |
 | `args(args, cx)` | Before the first draw, and when a value changed. The latest values win. |
-| `input(input, cx)` | For each pointer event, wheel or pinch step, key, focus change and message. |
+| `input(input, cx)` | For each pointer event, wheel or pinch step, key, edit, focus change and message. |
 | `draw(view, gpu)` | Once after any of the above, after a resize or a wake, and when `Next` asks. A draw with no pass leaves the picture as it is. |
 
 - `Next` is `Rest`, `At(time)` or `Frame`, at up to 120 Hz.
@@ -62,6 +64,9 @@ macOS, and an app can have both there. The adapter links no game session. `toolc
 - `Gpu` holds the declared pipelines and writes a `gpu/device` `Frame`. k bytes written are k bytes
   uploaded.
 - When the display skips a picture, the adapter presents it again. The author does not see it.
+- On iOS and macOS the page shows through transparent pixels of an app surface. A pass that
+  clears to `[0.0; 4]` leaves the page visible wherever nothing draws. The iOS surface opts
+  into compositing when it attaches, even when the app uses no appearance styles.
 
 A canvas passes numbers, strings and booleans by name. The build checks each known type against
 `ARGS`. Native hosts and the web worker encode a boolean as one byte, 0 for false or 1 for true.
@@ -71,6 +76,10 @@ nothing. The adapter hands a set over at the start of a frame, and before each i
 never meets arguments older than the turn that posted it. A surface with `ARGS` draws nothing until
 it has them. A Contract edited since the build can pass others; the surface then keeps the ones it
 has, and the log gets the refusal.
+
+The `canvas` of a game in `worlds` takes no arguments, and the check of each host with games refuses
+them by name. A game changes only by recorded inputs, so a value goes in as a message. On the web, a
+built game of `web_worlds` takes literal arguments as its start options.
 
 ## 2. Ownership and wake-up
 
@@ -89,6 +98,17 @@ keeps the scrollback. Contract passes settings in and hears events.
 
 - **In:** `surface=name(arg=value)` for settings, and `postMessage(text, name)` for events, within the
   mount's queue of 64 entries and 64 KiB.
+- **A colour** is `surface=name(arg=color("…"))`, with a token, a colour role or a CSS colour as a
+  literal. The app resolves its own tokens, and the surface receives four 8-bit sRGB numbers. The plan
+  keeps the token's name as the argument's text and marks the argument in `surface_colors`, a table
+  that only such a plan has. The host resolves the text for the canvas's place, so the nearest
+  `color-scheme` and `setScheme` count, and a changed result is a changed argument. On Android the
+  engine's scene gives the scheme and the palette gives the roles. On the web each colour is a
+  registered custom property in the style of the canvas. The browser resolves it, and its transition
+  tells the page of a new value. `AccentColor` is the nearest `accent-color`, else the design's colour
+  for it, else the system's. An Android box whose design sets `AccentColor` does not follow the nearest
+  `accent-color` yet, so there the canvas can differ from it. A colour is no value of Contract, so it cannot travel through state as
+  text. A token that follows a mode or a dial is refused, as is every colour on another host.
 - **Out:** `cx.send(text)` runs the action of `message=` for each text, in order. The queue holds 64
   messages and 64 KiB; a full one answers `Err(Full)`, since a frame thread that waited for the app
   would hold up its own drawing. `cx.publish(json)` keeps only the newest object, which
@@ -117,9 +137,34 @@ combine window visibility with app suspension.
 A gesture that starts on the canvas is the surface's, also inside a page that scrolls.
 `touch-action` leaves a direction to the page: `pan-y` the scrolls up and down, `auto` all of them.
 
+On Android, a mounted canvas receives points through the same projection as a local tap.
+The topmost canvas under the mouse receives `Hover`. Moving onto another element or out of
+the view sends `Leave` at the last local point. Hover leaves keyboard focus unchanged. A page
+scroll cancels its contacts on the first move the scroller takes. Until then the scroller alone
+watches the touch, and no element around the canvas is pressed. Back, a hidden window, and a page,
+dialog or sheet over the canvas cancel the contacts too. During a predictive back the surface takes
+no new touch. When the surface loses the focus, its held keys are released once. The frame thread
+takes up to 256 queued contact samples, reserving the last 16 slots for releases.
+
+On Android, a tap on a surface with `inputmode="text"` opens the software keyboard. The page
+makes room as it does for a field. While the keyboard moves, the page scales the last buffer
+to the canvas. Vulkan resizes once when the motion ends. The drawer owns the document and
+cursor. The input method owns only a draft. Each `Input::Edit` replaces the draft and its
+marked range, commits text once or deletes around the cursor.
+Selection, marked text and replacement use UTF-16 offsets. An offset between the halves of
+a surrogate pair moves to the start of the pair. Losing focus, even to another element of
+the same view, cancels the draft and retires the connection. A tap on a second text surface
+keeps the keyboard open. Only an app with a text surface links the editor. A world canvas
+alone selects neither the editor nor keyboard motion. Up to 64 edits and 64 KiB can wait
+together per mount, with the last slot reserved for cancelling a draft.
+
 **D15. The canvas's accessible name is its `aria-label`.** A picture has one value, the newest text of
 `cx.describe`. On iOS a canvas with elements inside it gives those instead, because an element hides
 its children there.
+
+On Android an accessibility service starting or stopping wakes the mounted surface. The page
+exposes the latest text on the canvas node and signals a change only for a visible node of the
+same generation. The polite live region lets a reader finish speaking first.
 
 For a grid on iOS and macOS, VoiceOver or Switch Control starting or stopping wakes the surface.
 While either runs, `Grid::upload` describes the visible rows and the selection or cursor. It sends
@@ -212,8 +257,8 @@ no gap between them.
 | iOS, macOS | Built. A view in the canvas's node, arguments, fingers, mouse, wheel, pinch, keys, focus, `postMessage`, `message=`, `error=`, `exactSurface`, the described text and glyphs. iOS gives no momentum after a scroll with a trackpad. |
 | Linux | Built for the GTK window (D16). As iOS and macOS, except that glyphs come from installed fonts alone. |
 | Web | Built. A worker for each canvas, with all of the above. The browser gives no phase and no momentum of a scroll, and no pinch of a trackpad in Safari. |
-| Android | Built from API 30, the level that a game needs. Vulkan presents to a `TextureView`. The main page draws it at the displayed canvas size, in paint order and inside the same clips as stacked video. Android refuses a surface in a dialog or sheet. An empty canvas keeps its state. A dimension above the device texture limit or 8192 pixels ends the surface and raises `error=` once. Only a new mount can restart it. It has arguments, `postMessage`, `message=`, `error=` and `exactSurface`. It draws glyphs (D11). It receives no touches or keys and supplies no described text. An app has `surfaces` or `worlds`, not both. |
-| Windows | The packaged window uses the Vulkan library of D16. It sends arguments, mouse input, wheel steps, physical keys, focus and messages. It delivers records and failures. GDI draws glyphs from installed fonts. The accessibility tree uses the canvas label. |
+| Android | Built from API 30, the level that a game needs. Vulkan presents to a `TextureView`. The main page draws it at the displayed canvas size, in paint order and inside the same clips as stacked video. Android refuses a surface in a dialog or sheet. An empty canvas keeps its state. A dimension above the device texture limit or 8192 pixels ends the surface and raises `error=` once. Only a new mount can restart it. It has arguments, `postMessage`, `message=`, `error=`, `exactSurface`, contacts, pinch, wheel, mouse hover and physical keys after a press. The canvas is a polite live region with its label and newest description. It draws glyphs (D11). A tap with `inputmode="text"` opens the software keyboard for text and composition (D14). An app has `surfaces` or `worlds`, not both. |
+| Windows | The packaged window uses the Vulkan library of D16. It sends arguments, mouse input, wheel steps, physical keys, focus and messages. It delivers records and failures. DirectWrite selects glyphs from installed fonts. The accessibility tree uses the canvas label. |
 
 On Windows the build writes `surface.dll` beside the app and links its digest into the app's
 program (LLP 1271.008). The program verifies the library before opening the window. Each mounted
@@ -224,8 +269,10 @@ canvases links neither the worker nor the library.
 A press focuses the canvas. The drawer hears physical keys, including Tab. Ctrl+Tab and
 Ctrl+Shift+Tab leave the canvas in either direction. A failed canvas takes no input or focus.
 The page's pointer and `keydown` handlers still run. A wheel step goes only to the drawer unless
-`touch-action` leaves that axis to the page. GDI keeps the last font selected on the surface
-thread and supplies coverage masks. If a font or bitmap cannot be created, the glyph stays blank.
+`touch-action` leaves that axis to the page. DirectWrite shapes each cluster on the surface thread.
+Direct2D draws its colour layers on transparent black. A white glyph gives the drawer an alpha
+mask to tint. A coloured glyph gives it premultiplied RGBA. If the font or bitmap cannot be
+created, the glyph stays blank.
 
 **D16. On Linux the surfaces are a library beside the app.** The window's program comes from the
 toolchain and cannot link the app's crate. `exact build linux` therefore compiles the crate and its

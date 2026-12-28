@@ -124,14 +124,19 @@ fn a_declined_box_leaves_the_boxes_above_it_on_the_fast_path() {
     assert_eq!(columns(4), columns(16));
 }
 
-/// The fast path has no widths for a grid with an item over two columns in `fr`. Where these take
-/// their minimum from the item, the general solver gives the item's, in two steps for each grid.
+/// The fast path has the widths of a grid with an item over two `fr` columns, but not over two
+/// `min-content` columns. The general solver gives those, in six steps for each grid.
 #[test]
 fn a_declined_box_leaves_the_grids_above_it_on_the_fast_path() {
     let zero = GridTrackSize::Length(LengthValue::Px(0.));
     let given = GridTrackSize::MinMax(Box::new((zero, GridTrackSize::Fr(1.))));
     let automatic = GridTrackSize::Fr(1.);
-    for (column, over, each) in [(given, 1, 0), (automatic.clone(), 1, 0), (automatic, 2, 2)] {
+    for (column, over, each) in [
+        (given, 1, 0),
+        (automatic.clone(), 1, 0),
+        (automatic, 2, 0),
+        (GridTrackSize::MinContent, 2, 6),
+    ] {
         let mut grid = BoxStyle {
             display: Display::Grid,
             ..Default::default()

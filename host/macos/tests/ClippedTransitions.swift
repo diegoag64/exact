@@ -13,6 +13,7 @@ final class Snapshot {
   func node(_ id: UInt32) -> ExactSceneNode? { ExactSceneNode() }
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneTransform? { transform }
 }
+func skipsTransitions(_: SessionView) -> Bool { false }
 let macScaleKeyframes = false
 struct MacScaleSample { let value: CGFloat? }
 final class SceneLayerNode: NSView {

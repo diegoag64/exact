@@ -13,8 +13,9 @@ use contract_syntax::{Attr, Expr, Node};
 use exact_kernel_style::NodeType;
 
 /// What each state reads.
-const READS: [(&str, &[&str]); 3] = [
+const READS: [(&str, &[&str]); 4] = [
     ("disabled", &["disabled"]),
+    ("destructive", &["destructive"]),
     (
         "checked",
         &["checked", "aria-checked", "aria-selected", "aria-pressed"],

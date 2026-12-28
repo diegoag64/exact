@@ -9,7 +9,9 @@ use exact_schema::{ControlKind, NodeType, PropId, StyleId};
 
 pub(crate) fn suggestions(plan: &Plan) -> bool {
     use exact_core_plan::{suggests, SuggestionKind};
-    suggests(plan, SuggestionKind::Text) || suggests(plan, SuggestionKind::Date)
+    suggests(plan, SuggestionKind::Text)
+        || suggests(plan, SuggestionKind::Date)
+        || suggests(plan, SuggestionKind::Range)
 }
 
 /// Whether this Apple product needs date or time input.
@@ -20,6 +22,7 @@ pub fn date_picker(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct DatePickers {
     pub day: bool,
+    pub multiple: bool,
     pub time: bool,
     pub date_time: bool,
 }
@@ -27,7 +30,13 @@ pub(crate) struct DatePickers {
 impl DatePickers {
     pub fn select(plan: &Plan, canvas: bool, all: bool) -> Self {
         Self {
-            day: !canvas && (all || native(plan, "Date")),
+            day: !canvas
+                && (all
+                    || plan.nodes.iter().any(|node| {
+                        super::native_kind(plan, &node) == Some(exact_scene_images::Kind::Date)
+                            && !super::has_prop(plan, &node, PropId::Multiple)
+                    })),
+            multiple: !canvas && (all || exact_core_plan::multiple_dates(plan)),
             time: !canvas && (all || native(plan, "Time")),
             date_time: !canvas && (all || native(plan, "DateTimeLocal")),
         }
@@ -36,8 +45,11 @@ impl DatePickers {
     pub fn wall_time(self) -> bool {
         self.time || self.date_time
     }
+    pub fn button(self) -> bool {
+        self.day || self.wall_time()
+    }
     pub fn any(self) -> bool {
-        self.day || self.time || self.date_time
+        self.button() || self.multiple
     }
 }
 
@@ -64,11 +76,12 @@ fn field_property(plan: &Plan, prop: PropId, matches: impl Fn(&BindingsRow) -> b
 
 pub(super) fn textareas(plan: &Plan) -> impl Iterator<Item = NodesRow> + '_ {
     inputs(plan).filter(|node| {
-        node_bindings(plan, node).any(|b| {
-            b.is_prop(PropId::SemanticTag)
-                && literal_string(plan, b.expr)
-                    .is_none_or(|tag| tag.eq_ignore_ascii_case("textarea"))
-        })
+        exact_core_plan::vertical_input(plan, node)
+            || node_bindings(plan, node).any(|b| {
+                b.is_prop(PropId::SemanticTag)
+                    && literal_string(plan, b.expr)
+                        .is_none_or(|tag| tag.eq_ignore_ascii_case("textarea"))
+            })
     })
 }
 
@@ -78,12 +91,13 @@ pub fn textarea(plan: &Plan) -> bool {
 
 pub fn textarea_input(plan: &Plan) -> bool {
     textareas(plan).any(|node| {
-        node.handlers.iter().any(|id| {
-            let handler = plan.handler(id);
-            handler.event == EventKind::Input
-                && (handles(plan, &node, EventKind::Selectionchange)
-                    || plan.takes_record(std::iter::once(handler), 1, |_| true))
-        })
+        !exact_core_plan::vertical_input(plan, &node)
+            && node.handlers.iter().any(|id| {
+                let handler = plan.handler(id);
+                handler.event == EventKind::Input
+                    && (handles(plan, &node, EventKind::Selectionchange)
+                        || plan.takes_record(std::iter::once(handler), 1, |_| true))
+            })
     })
 }
 
@@ -106,9 +120,9 @@ fn markdown_fields(plan: &Plan) -> impl Iterator<Item = exact_plan::NodesRow> + 
     })
 }
 
-/// AppKit also styles read-only previews. The editor's reader finds the atoms of a plain field.
+/// Both hosts draw tasks in read-only previews. Plain fields with atoms need only the reader.
 pub fn markdown_editor(plan: &Plan) -> bool {
-    markdown_fields(plan).next().is_some() || exact_core_plan::field_atoms(plan)
+    markdown_fields(plan).next().is_some()
 }
 
 /// Only a dataset on a field can select the grapheme boundary check.
@@ -126,28 +140,6 @@ pub fn block_moves(plan: &Plan) -> bool {
     block_handles(plan)
         || (plan.strings.iter()).any(|s| matches!(s, "moveBlockUp" | "moveBlockDown"))
             && exact_core_plan::any_command(plan, |name, _| name == "format")
-}
-
-pub(crate) fn markdown_menu(plan: &Plan) -> bool {
-    use exact_plan::{EventKind, Opcode as Op, Value};
-    // Pills are a part of the editor, also in a field that is read only.
-    return_if!(exact_core_plan::field_atoms(plan) => true);
-    markdown_fields(plan).any(|node| {
-        let prop = |id| crate::admit::last_prop(plan, &node, id);
-        let literal = |b| exact_core_plan::literal_value(plan, &b);
-        let blocked = |id| prop(id).and_then(literal) == Some(Value::Bool(true));
-        return_if!(blocked(PropId::Disabled) || blocked(PropId::Inert) => false);
-        if let Some(b) = prop(PropId::Editable) {
-            // Contract lowers readonly to editable = !readonly.
-            let readonly = [Op::Bool as u8, 1, Op::Not as u8, Op::Return as u8];
-            return literal(b) != Some(Value::Bool(false)) && plan.code_at(b.expr) != readonly;
-        }
-        handles(plan, &node, EventKind::Input)
-            || handles(plan, &node, EventKind::Change)
-            || handles(plan, &node, EventKind::Compositionend)
-            || prop(PropId::Value)
-                .is_none_or(|b| exact_plan::is_literal(plan, &plan.code_at(b.expr)))
-    })
 }
 
 /// A text area that grows with its content, or whose lines are not the control's own: one with
@@ -186,6 +178,9 @@ pub fn field_without_value(plan: &Plan) -> bool {
 /// A field that can refuse an edit: it is read-only, or it shows a value that nothing here changes.
 pub(crate) fn field_refuses(plan: &Plan) -> bool {
     use exact_plan::{Opcode as Op, Value};
+    if exact_core_link::plan_uses_vertical_input(plan) {
+        return true;
+    }
     // Contract lowers readonly to editable = !readonly.
     let editable = [Op::Bool as u8, 0, Op::Not as u8, Op::Return as u8];
     let edits = [
@@ -224,11 +219,12 @@ fn field_type_may_be_secure(plan: &Plan, expr: exact_plan::Code) -> bool {
     literal_string(plan, expr).is_none_or(|value| value.eq_ignore_ascii_case("password"))
 }
 
-fn line_fields(plan: &Plan) -> impl Iterator<Item = NodesRow> + '_ {
+pub(super) fn line_fields(plan: &Plan) -> impl Iterator<Item = NodesRow> + '_ {
     inputs(plan).filter(|node| {
-        !node_bindings(plan, node).any(|b| {
-            b.is_prop(PropId::SemanticTag) && literal_string(plan, b.expr) == Some("textarea")
-        })
+        !exact_core_plan::vertical_input(plan, node)
+            && !node_bindings(plan, node).any(|b| {
+                b.is_prop(PropId::SemanticTag) && literal_string(plan, b.expr) == Some("textarea")
+            })
     })
 }
 
@@ -306,6 +302,38 @@ pub(crate) fn alert_nodes(plan: &Plan, selected: impl Fn(&NodesRow) -> bool) -> 
                 && std::iter::once(*id)
                     .chain(mounts.ancestors(field))
                     .any(alert)
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+pub(crate) fn unsupported_keyboard_contexts(plan: &Plan) -> Vec<NodesId> {
+    if !super::keyboard_context(plan) {
+        return Vec::new();
+    }
+    let selected = |node: &NodesRow| super::has_prop(plan, node, PropId::KeyboardContext);
+    let alerts = alert_nodes(plan, selected);
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    (0..)
+        .map(NodesId)
+        .zip(plan.nodes.iter())
+        .filter(|(_, node)| selected(node))
+        .filter(|(id, node)| {
+            if super::native_kind(plan, node) != Some(exact_scene_images::Kind::Field)
+                || alerts.contains(id)
+            {
+                return true;
+            }
+            let search = plan.router.is_some()
+                && node_props(plan, node)
+                    .any(|b| b.is_prop(PropId::Type) && can_have_type(plan, &b, "search"));
+            search
+                && mounts.ancestors(node).into_iter().any(|id| {
+                    let parent = plan.node(id);
+                    is_header(plan, &parent) && projects_bar(plan, &parent)
+                        || super::bars::bottom_toolbar(plan, &parent)
+                })
         })
         .map(|(id, _)| id)
         .collect()

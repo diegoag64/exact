@@ -545,7 +545,7 @@ pub(super) fn check_app_modules(cache: &Path) {
         app.join("app.json"),
         r#"{
         "app":{"id":"org.example.launchparts","name":"LaunchParts"},
-        "modules":["sample-panel","later-panel"],
+        "modules":["sample-panel","route-panel"],
         "launch":["reader","gate"],
         "host":{"macos":{"resources":[{"from":"sample","to":"Resources/Example/data.txt"}]}}
     }"#,
@@ -631,4 +631,17 @@ enum GateLaunch: ExactLaunchPart {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "tabs to the mounted deck picker in an AppKit window"]
+fn tab_reaches_the_deck_picker() {
+    let ws = workspace_root();
+    exercise_window(
+        &ws.join("host/macos/tests/forms"),
+        &ws.join("target/macos-forms"),
+        "Forms",
+        include_str!("../forms/Tab.swift"),
+        false,
+    );
 }

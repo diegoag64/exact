@@ -132,6 +132,7 @@ fn android_platform_enables_the_surface_extension_and_its_own() {
         SurfacePlatform::Headless,
         SurfacePlatform::Xlib,
         SurfacePlatform::Wayland,
+        SurfacePlatform::Win32,
     ];
     for other in others {
         let [surface, own] = other.extensions();
@@ -159,6 +160,7 @@ fn a_missing_window_system_extension_is_named_on_every_platform() {
         SurfacePlatform::Headless,
         SurfacePlatform::Xlib,
         SurfacePlatform::Wayland,
+        SurfacePlatform::Win32,
         SurfacePlatform::Android,
     ];
     let every: Vec<_> = all.iter().flat_map(|p| p.extensions()).collect();

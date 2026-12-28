@@ -1,10 +1,9 @@
-//! State parts (LLP 1121 D8, stage 8 A): a node's or its class's
-//! `:disabled`, `:checked`, `:active`, `:hover` and `:focus-visible`
-//! blocks, carried as attributes named for the state and the row
-//! (`:disabled background-color`, `contract_syntax::state`).
+//! A state block on a node or its class gives each row an attribute named
+//! for the state and the row, such as `:disabled background-color`
+//! (`contract_syntax::state`, LLP 1121 D8).
 //!
-//! - A runner-known state (`:disabled`, `:checked`) folds into the rows an
-//!   author can write today: per longhand, `disabled ? D : (checked ? C : B)`,
+//! - A runner-known state folds into the rows an author can write:
+//!   per longhand, `disabled ? D : checked ? C : destructive ? R : B`,
 //!   where B is the base the class and the node compose (a `border-color` its
 //!   four sides, a side a `border` writes its component), so a state row
 //!   overrides each side the base wrote, longhand or not.
@@ -16,14 +15,13 @@
 //!   CSS's, the scale held: over the node's own `scale` the press row is
 //!   their quotient (`press_row`). A node's own `:active` part written
 //!   before one of its own rows lowers at that place.
-//! - `:hover` and `:focus-visible` are recorded for the hosts to apply on
-//!   their own tracking: their rows by longhand ([`Folded::looks`]).
-//! - Hover and focus looks are literal; active targets may compute.
+//! - Hosts track `:hover`, `:focus-visible` and `:has(:active)` and apply
+//!   their literal rows ([`Folded::looks`]). A node's own `:active` can compute.
 //! - Paint rows only. List rows and native buttons admit active properties;
 //!   other native controls keep their platform states.
 
 use super::*;
-use contract_syntax::state::state_of;
+use contract_syntax::state::{folded as folded_state, state_of};
 use contract_syntax::BinOp;
 
 /// The rows a runner-known state takes, as written (a `border-color` is its
@@ -91,7 +89,8 @@ pub(crate) fn refused_target(target: StateTarget, state: &str, row: &str) -> Opt
                 )
         }
         StateTarget::NativeControl => false,
-        StateTarget::NativeButton | StateTarget::ListRow => state == "active",
+        StateTarget::NativeButton => state == "active",
+        StateTarget::ListRow => matches!(state, "active" | "has(:active)"),
     };
     let why = match target {
         StateTarget::NativeFocusOutline => {
@@ -150,7 +149,7 @@ pub(crate) struct Folded {
 
 /// Where a folded row's value comes from (LLP 1122): the base's attribute that wrote B,
 /// where an author wrote it (its span and name as written; none for what the node takes
-/// unwritten, `none`, a metric the compiler writes), and each `:disabled` or `:checked`
+/// unwritten, `none`, a metric the compiler writes), and each state
 /// part folded over it, at its row.
 #[derive(Clone, Debug, Default)]
 pub struct Fold {
@@ -168,7 +167,8 @@ fn admitted(name: &str, state: &str) -> bool {
         name
     };
     match state {
-        "disabled" | "checked" => RUNNER_ROWS.contains(&name),
+        _ if folded_state(state) => RUNNER_ROWS.contains(&name),
+        "has(:active)" => name == "background-color",
         "active" => ACTIVE_ROWS.iter().any(|(r, _)| *r == name),
         _ => HOST_ROWS.contains(&name),
     }
@@ -176,7 +176,7 @@ fn admitted(name: &str, state: &str) -> bool {
 
 /// The host applies these state rows without evaluating a binding.
 pub(crate) fn literal_rows(state: &str) -> bool {
-    !matches!(state, "active" | "disabled" | "checked")
+    state != "active" && !folded_state(state)
 }
 
 /// Why `state` refuses `row` (its row as written, its span the part's): a
@@ -186,7 +186,8 @@ pub(crate) fn literal_rows(state: &str) -> bool {
 pub(crate) fn refusal(state: &str, row: &Attr, values: bool) -> Option<LowerError> {
     if !admitted(&row.name, state) {
         let rows: Vec<&str> = match state {
-            "disabled" | "checked" => RUNNER_ROWS.to_vec(),
+            _ if folded_state(state) => RUNNER_ROWS.to_vec(),
+            "has(:active)" => vec!["background-color"],
             "active" => ACTIVE_ROWS.iter().map(|(r, _)| *r).collect(),
             _ => HOST_ROWS.to_vec(),
         };
@@ -394,7 +395,7 @@ pub(crate) fn metric_in(e: &Expr) -> bool {
 }
 
 /// Whether `e` is a choice with no value somewhere in it.
-fn unset_in(e: &Expr) -> bool {
+pub(crate) fn unset_in(e: &Expr) -> bool {
     match e {
         Expr::None(_) => true,
         Expr::Ternary(_, a, b, _) => unset_in(a) || unset_in(b),
@@ -431,26 +432,35 @@ fn cases(
     }
 }
 
+pub(crate) fn literal_role(state: Option<&str>, condition: &Expr) -> bool {
+    state == Some("destructive") && matches!(condition, Expr::Bool(true, _))
+}
+
+/// An absent condition applies the row unconditionally.
 /// `condition ? value : under`, a state's row over its base, written as a
 /// node's row may be: an arm of `value` that is no value is `under`'s, and
 /// where `under` is none too the choice is a chain whose last arm alone is
 /// none (`busy && on ? 0.5 : none`), the one place a row takes no value.
 pub(crate) fn choose(
-    condition: Expr,
+    condition: Option<Expr>,
     value: Expr,
     under: Expr,
     span: Span,
 ) -> Result<Expr, LowerError> {
     if !matches!(under, Expr::None(_)) || !unset_in(&value) {
+        let value = over(value, &under);
+        let Some(condition) = condition else {
+            return Ok(value);
+        };
         return Ok(Expr::Ternary(
             Box::new(condition),
-            Box::new(over(value, &under)),
+            Box::new(value),
             Box::new(under),
             span,
         ));
     }
     let mut chosen = Vec::new();
-    if !cases(&value, Some(condition), span, &mut chosen) {
+    if !cases(&value, condition, span, &mut chosen) {
         return err(
             "lower-state-row",
             "a state's row chooses no value in a `match` arm, and the node writes no base row for it to keep: write the row on the node too, or give each arm a value",
@@ -539,6 +549,7 @@ impl Lowerer<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn fold_states(
         &mut self,
+        tag: &str,
         expanded: &[Attr],
         target: Option<StateTarget>,
         implied: &[(&str, Expr)],
@@ -563,6 +574,15 @@ impl Lowerer<'_> {
         let Some((_, first, _)) = parts.first() else {
             return Ok(None);
         };
+        if tag != "button" {
+            if let Some((_, row, _)) = parts.iter().find(|(state, ..)| *state == "destructive") {
+                return err(
+                    "lower-state-target",
+                    format!("`:destructive` reads a button’s `destructive` flag. Use this style on a `button` or remove `:destructive` from the style on `{tag}`."),
+                    row.span,
+                );
+            }
+        }
         if let Some(target) = target {
             let refused = parts
                 .iter()
@@ -609,7 +629,6 @@ impl Lowerer<'_> {
                 .map(|a| a.value.clone())
         };
         let span = first.span;
-        let disabled = written("disabled");
         let mut checked: Option<Expr> = None;
         for name in ["checked", "aria-checked", "aria-selected", "aria-pressed"] {
             let Some(v) = written(name) else { continue };
@@ -651,7 +670,7 @@ impl Lowerer<'_> {
         let mut folded: Vec<(String, Expr, Span, bool, bool, Fold)> = Vec::new();
         let mut looks: Vec<(String, Vec<Attr>)> = Vec::new();
         for (state, row, _) in &parts {
-            if !matches!(*state, "disabled" | "checked" | "active") {
+            if literal_rows(state) {
                 let rows = match looks.iter_mut().find(|(s, _)| s == state) {
                     Some((_, rows)) => rows,
                     None => {
@@ -669,13 +688,15 @@ impl Lowerer<'_> {
                 }
             }
         }
-        // `:checked` under `:disabled`: each state's rows in their order,
-        // the class's then the node's.
-        for state in ["checked", "disabled"] {
-            let condition = match state {
-                "disabled" => disabled.clone(),
-                _ => checked.clone(),
-            };
+        // Later states win per row. Within a state the node follows its class.
+        for (state, condition) in [
+            (
+                "destructive",
+                written("destructive").filter(|e| !matches!(e, Expr::Bool(false, _))),
+            ),
+            ("checked", checked),
+            ("disabled", written("disabled")),
+        ] {
             let Some(condition) = condition else { continue };
             for (_, row, class) in parts.iter().filter(|(s, ..)| *s == state) {
                 for (l, v) in longhands(row)? {
@@ -717,6 +738,7 @@ impl Lowerer<'_> {
                     // (Two parts of one state each stay: a later one with a
                     // `none` arm, or over fewer sides, leaves the earlier's.)
                     fold.parts.push((state, row.span));
+                    let literal = literal_role(Some(state), &condition);
                     if self.sites.is_some() {
                         let base = fold.selection.take().unwrap_or_else(|| match &fold.base {
                             Some((span, _)) => crate::selection::Choice::row(&under, *span),
@@ -733,15 +755,19 @@ impl Lowerer<'_> {
                             None
                         }
                         .unwrap_or_else(|| crate::selection::Choice::row(&v, row.span));
-                        fold.selection = Some(crate::selection::Choice::choose(
-                            condition.clone(),
-                            selected,
-                            base,
-                            Some(state),
-                            None,
-                        )?);
+                        fold.selection = Some(if literal && !unset_in(&v) {
+                            selected
+                        } else {
+                            crate::selection::Choice::choose(
+                                condition.clone(),
+                                selected,
+                                base,
+                                Some(state),
+                                None,
+                            )?
+                        });
                     }
-                    let value = choose(condition.clone(), v, under, row.span)?;
+                    let value = choose((!literal).then(|| condition.clone()), v, under, row.span)?;
                     folded.push((l, value, row.span, row.written && !metric, by_class, fold));
                 }
             }

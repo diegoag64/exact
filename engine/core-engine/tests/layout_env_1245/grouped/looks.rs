@@ -16,7 +16,19 @@ fn open(column: Column, width: f32, list: &str) -> (CoreEngine, Snapshot) {
     ));
     let mut inputs = host(sample_at(width, 700.).viewport());
     inputs.column = column;
-    let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
+    let mut engine = if column == Column::Mac {
+        // AppKit opens a web column session with its own metric reader.
+        inputs.column = Column::Web;
+        CoreEngine::product(
+            &plan,
+            1,
+            inputs,
+            exact_core_link::apple_development(true, false),
+        )
+    } else {
+        CoreEngine::new(&plan, 1, inputs)
+    }
+    .unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -35,17 +47,6 @@ fn rows(column: Column, list: &str, names: &[&str]) -> Vec<(f32, f32)> {
             (y - top, height)
         })
         .collect()
-}
-
-/// The space that ordinary and compact spacing leave between cards with no label between them, and
-/// below a card with no footer.
-fn spaces(column: Column) -> ([f32; 2], [f32; 2]) {
-    match column {
-        Column::Mac => ([10.; 2], [10.; 2]),
-        Column::Neutral => ([24., 12.], [16., 6.]),
-        // UIKit's, measured. Android's look and the terminal's read the same row.
-        _ => ([35., 12.], [17.33, 6.]),
-    }
 }
 
 #[test]
@@ -83,19 +84,13 @@ fn compact_spacing_shrinks_only_the_sides_without_a_label() {
                 );
                 rows(column, &list, &["a", "b", "c", "d", "e"])
             });
-            let ([above, close_above], [below, close_below]) = spaces(column);
-            // Between: no label, a footer, a footer and a heading, a heading.
-            let saved = [
-                above - close_above,
-                above - close_above,
-                0.,
-                below - close_below,
-            ];
-            // The Mac spaces a heading by the section.
-            let saved = if column == Column::Mac {
-                [0.; 4]
-            } else {
-                saved
+            // Space saved between cards with neither label, only a footer, both,
+            // or only a heading. On iOS a bare side adds six points after a footer.
+            let saved = match column {
+                Column::Mac => [0.; 4],
+                Column::Ios => [23., 29., 0., 11.33],
+                Column::Neutral => [12., 12., 0., 10.],
+                _ => [23., 23., 0., 11.33],
             };
             assert_eq!(
                 compact[0], ordinary[0],
@@ -115,6 +110,38 @@ fn compact_spacing_shrinks_only_the_sides_without_a_label() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_section_margin_replaces_the_compact_space_on_its_side() {
+    let list = r#"      list listStyle="inset-grouped compact" flex=1 testId="list":
+        section margin-bottom=0:
+          row testId="a":
+            text "One"
+        section margin-top=8 margin-bottom=0:
+          row testId="b":
+            text "Two"
+        section:
+          row testId="c":
+            text "Three"
+"#;
+    let cards = rows(Column::Ios, list, &["a", "b", "c"]);
+    let gap = |i: usize| cards[i + 1].0 - cards[i].0 - cards[i].1;
+    assert_eq!(gap(0), 8.);
+    assert_eq!(gap(1), 6.);
+    for (choice, expected) in [("true ? 8 : none", 8.), ("false ? 8 : none", 6.)] {
+        let placed = |attrs: &str| {
+            let chosen = list.replace("margin-top=8 margin-bottom=0", attrs);
+            rows(Column::Ios, &chosen, &["a", "b", "c"])
+        };
+        let edges = placed(&format!("margin-top=({choice}) margin-bottom=({choice})"));
+        assert_eq!(edges[1].0 - edges[0].0 - edges[0].1, expected);
+        assert_eq!(
+            placed(&format!("margin-block=({choice})")),
+            edges,
+            "{choice}"
+        );
     }
 }
 
@@ -230,19 +257,23 @@ fn a_strong_heading_takes_the_looks_prominent_type() {
     let header = |attrs: &str, label: &str| {
         format!("header testId=\"header\" {attrs}:\n            {label} testId=\"words\"")
     };
-    for column in [
-        Column::Web,
-        Column::Neutral,
-        Column::Material,
-        Column::Terminal,
-    ] {
+    for column in COLUMNS {
         for style in ["inset-grouped", "grouped", "inset-grouped compact"] {
             let of = |header: &str| heading(column, 390., style, header);
             let ordinary = of(&header("", "text \"This week\""));
             let strong = of(&header("", "strong \"This week\""));
-            // The two rows of the look, written by hand.
+            let own = of(&header("font-size=13", "strong \"This week\""));
+            assert_eq!(own.0, 13., "{column:?} {style}");
+            let medium = of(&header("font-weight=500", "strong \"This week\""));
+            assert_eq!(medium.1, 500, "{column:?} {style}");
+            if column == Column::Mac {
+                // The grouped form already uses bold body type and label ink.
+                assert_eq!(strong, ordinary, "{style}");
+                continue;
+            }
+            let weight = if column == Column::Ios { 600 } else { 700 };
             let by_hand = of(&header(
-                "font-size=\"-exact-title3\" color=\"-exact-label\" font-weight=700",
+                &format!(r#"font-size="-exact-title3" color="-exact-label" font-weight={weight}"#),
                 "text \"This week\"",
             ));
             assert_eq!(strong, by_hand, "{column:?} {style}");
@@ -250,9 +281,6 @@ fn a_strong_heading_takes_the_looks_prominent_type() {
                 strong.0 > ordinary.0,
                 "{column:?} {style}: {strong:?} {ordinary:?}"
             );
-            // The author's own type wins.
-            let own = of(&header("font-size=13", "strong \"This week\""));
-            assert_eq!(own.0, 13., "{column:?} {style}");
         }
         let words = "strong \"This week and every week before it\"";
         let wide = heading(column, 390., "grouped", &header("", words)).3;

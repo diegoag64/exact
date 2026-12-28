@@ -1,5 +1,27 @@
 use super::*;
 
+fn check_canvas_colours(dir: &Path) {
+    let source = |colour: &str| {
+        contract::compile(&format!(
+            "component App\n  state shade = \"display-p3\"\n  view\n    canvas surface=rectangle(2, \"red\") color-space={colour}\n"
+        ))
+        .unwrap()
+    };
+    for (colour, refused) in [("\"display-p3\"", "display-p3"), ("shade", "computed")] {
+        let plan = source(colour);
+        let result = crate::selection::canvas(&plan, dir, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            result.contains("Canvas plan node 0")
+                && result.contains("color-space")
+                && result.contains(refused),
+            "{result}"
+        );
+    }
+    crate::selection::canvas(&source(r#""srgb""#), dir, None).unwrap();
+}
+
 #[test]
 fn resident_preflight_admits_canvas_with_explicit_no_material_and_refuses_active_or_dynamic() {
     let fixture = crate::root().join("apple/tool/tests/canvas/resident");
@@ -49,6 +71,21 @@ fn resident_preflight_admits_canvas_with_explicit_no_material_and_refuses_active
         );
         assert!(!dir.join("canvas-workers").exists());
         assert!(!snapshot.join(".exact").exists());
+
+        // A build shows the children of a GPU surface only beside a registered drawer.
+        let source = include_str!("../../tests/canvas/undrawn.contract");
+        let wide = source.replace("shader()", r#"shader() color-space="display-p3""#);
+        let shown = crate::selection::canvas(&contract::compile(&wide).unwrap(), &dir, None)?;
+        assert_eq!(shown.drawers, ["rectangle"]);
+        assert!(shown.has_undrawn);
+        check_canvas_colours(&dir);
+        let alone = source.replace("rectangle(36, \"#d02020\")", "shader()");
+        let refusal = crate::selection::canvas(&contract::compile(&alone).unwrap(), &dir, None);
+        let refusal = refusal.unwrap_err().to_string();
+        assert!(
+            refusal.contains("Canvas surfaces [\"shader\"]"),
+            "{refusal}"
+        );
 
         // 2. Explicit `backgroundMaterial="none"` on parent preserves admission.
         fs::write(
@@ -193,15 +230,28 @@ fn interactive_canvas_apps_name_the_source_no_host_answers() {
 }
 
 #[test]
-fn a_resident_app_copies_text_only_with_its_grant() {
+fn only_a_live_resident_with_a_grant_can_copy_text() {
     let app = tempfile::tempdir().unwrap();
     let source = "component App:\n  action copy:\n    copyText(\"Diary\")\n  view:\n    button \"Copy\" press=copy\n";
-    fs::write(app.path().join("app.contract"), source).unwrap();
+    let entry = app.path().join("app.contract");
     for (grants, granted) in [("[]", false), ("[\"clipboard.write\"]", true)] {
+        fs::write(&entry, source).unwrap();
         let manifest = format!(
             "{{\"app\":{{\"id\":\"org.example.copy\",\"name\":\"Copy\"}},\"grants\":{grants}}}"
         );
         fs::write(app.path().join("app.json"), manifest).unwrap();
+        let refusal = Resident::preflight("copy", app.path())
+            .unwrap_err()
+            .to_string();
+        let cause = if granted {
+            "exact dev ios"
+        } else {
+            "clipboard.write"
+        };
+        assert!(
+            refusal.contains("copyText") && refusal.contains(cause),
+            "{refusal}"
+        );
         // Linking the whole app would not repair a missing grant, so the launch stops too.
         let launch = Resident::preflight_interactive("copy", app.path()).map(drop);
         for result in [Resident::check("copy", app.path()), launch] {
@@ -210,7 +260,25 @@ fn a_resident_app_copies_text_only_with_its_grant() {
                 Err(error) => assert!(!granted && error.to_string().contains("clipboard.write")),
             }
         }
+        if granted {
+            let data = crate::root().join("apple/tool/tests/canvas/resident/data");
+            crate::tests::link_directory(data, app.path().join("data")).unwrap();
+            let canvas = source.replace(
+                "    button",
+                "    column:\n      canvas surface=rectangle(2, \"red\")\n      button",
+            );
+            fs::write(&entry, canvas).unwrap();
+            let refusal = Resident::preflight_interactive("copy", app.path())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("Canvas host") && refusal.contains("Remove the Canvas drawer"),
+                "{refusal}"
+            );
+        }
     }
+    fs::write(entry, "component App:\n  view:\n    text \"Diary\"\n").unwrap();
+    Resident::preflight("copy", app.path()).unwrap();
 }
 
 /// The prebuilt hosts keep no secrets, with or without the app's Swift, so a checkout links the
@@ -329,5 +397,52 @@ fn ios_packs_and_resident_admission_use_the_running_hosts_column() {
     for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
         let pack = HostPackManifest::default_for(sdk);
         assert_eq!(Some(pack.hosts[0].parse_style_column().unwrap()), running);
+    }
+}
+
+#[test]
+fn only_the_uikit_resident_admits_reorder_lists() {
+    let app = crate::root().join("apple/tool/tests/canvas/resident");
+    let check = |view, draws| {
+        let source = format!(
+            r#"component App:
+  state last = ""
+  action moved(item: string, before: string?):
+    last = item
+  view:
+    {view}
+"#
+        );
+        let (plan, map) =
+            contract::compile_path_source_mapped(&app.join("app.contract"), &source).unwrap();
+        let mut canvas = crate::selection::CanvasSelection::default();
+        if draws {
+            canvas.drawers.push("rectangle".into());
+        }
+        let mut admission = Admission::default();
+        inspect(&plan, &map, &app, canvas, &mut admission, false);
+        admission.finish()
+    };
+    let list = r#"list id="items" virtualized=true height=80 reorderdrop=moved:
+      for item in ["a", "b"] key=item:
+        text item"#;
+    check(list, false).unwrap();
+    for (view, draws, reason) in [
+        (
+            list,
+            true,
+            "Gesture programs, drag handles and reorder lists",
+        ),
+        (
+            r#"view gesture="long-press""#,
+            false,
+            "Gesture programs and drag handles",
+        ),
+    ] {
+        let error = check(view, draws).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("{reason} require a per-app iOS gesture bridge")),
+            "{error}"
+        );
     }
 }

@@ -63,6 +63,87 @@ component App:
     }
 }
 
+/// Neither desktop opens a window of the app from a link, and Linux opens only https addresses.
+#[test]
+fn the_desktops_open_only_a_web_address_with_a_blank_target() {
+    let routed = "routes nav:\n  home \"/\"\n  item \"/item/:id\"\n";
+    let check = |routes: &str, link: &str| {
+        let source = format!(
+            "{routes}component App:\n  state id = \"a\"\n  state place = \"/item/1\"\n  state chosen: string? = none\n  action edit(value: string):\n    place = value\n    chosen = some(value)\n  view:\n    column:\n      input value=place input=edit aria-label=\"Address\"\n      match chosen:\n        some(found):\n          {link}:\n            text \"Open\"\n"
+        );
+        ["linux", "windows"].map(|host| {
+            let files: Files = &[("app.contract", source.as_bytes())];
+            let (out, _) = run(&format!("exact check {host}"), files);
+            let found = out.findings.iter();
+            let refused = found.filter(|f| f.message.contains("in the person's browser. Start"));
+            assert_eq!(
+                out.findings.len(),
+                refused.count(),
+                "{link}: {:?}",
+                out.findings
+            );
+            out.exit_code
+        })
+    };
+    let wrong: Vec<_> = [
+        ("https://example.com/a", [0, 0], [0, 0]),
+        ("https://example.com/${id}", [0, 0], [0, 0]),
+        ("https://example.com/${found}", [0, 0], [0, 0]),
+        (
+            "https://example.com/?q=${encodeURIComponent(id)}#top",
+            [0, 0],
+            [0, 0],
+        ),
+        (
+            r#"https://example.com/${id == "a" ? "de" : id}/${id.length + 1}"#,
+            [0, 0],
+            [0, 0],
+        ),
+        (
+            r#"${id == "a" ? "https://example.com/a" : "https://example.com/b"}"#,
+            [0, 0],
+            [0, 0],
+        ),
+        (
+            r#"${id == "a" ? "https://example.com/a" : ""}"#,
+            [0, 0],
+            [0, 0],
+        ),
+        ("${place}", [0, 0], [1, 1]),
+        ("http://example.com/${id}", [1, 0], [1, 0]),
+        (
+            r#"${id == "a" ? "http://example.com/a" : "https://example.com/b"}"#,
+            [1, 0],
+            [1, 0],
+        ),
+        ("/item/1", [1, 1], [1, 1]),
+        ("mailto:${id}", [1, 1], [1, 1]),
+        (
+            r#"${id == "a" ? "https://example.com/a" : "/item/1"}"#,
+            [1, 1],
+            [1, 1],
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(address, plain, with_routes)| {
+        let whole = address.strip_prefix("${").and_then(|a| a.strip_suffix('}'));
+        let href = whole.map_or_else(|| format!("`{address}`"), |value| format!("({value})"));
+        let link = format!(r#"link href={href} target="_BLANK""#);
+        [("", plain), (routed, with_routes)]
+            .map(|(routes, expected)| (check(routes, &link), expected, link.clone()))
+    })
+    .filter(|(found, expected, _)| found != expected)
+    .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for link in [
+        r#"link href=path("item", id) target="_blank""#,
+        r#"link href="https://example.com/a" target="editor""#,
+        r#"link href="/item/1" window="new""#,
+    ] {
+        assert_eq!(check(routed, link), [1, 1], "{link}");
+    }
+}
+
 /// Every such call would fail.
 #[test]
 fn seeded_windows_refuses_a_module_call_from_typescript() {

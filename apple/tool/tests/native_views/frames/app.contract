@@ -1,0 +1,36 @@
+// The two pages share a session. One drawing view on the list can also disappear on its own.
+routes nav:
+  list "/" split List width=320 minWidth=700:
+    detail "/detail" Detail
+
+component Frames:
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      outlet
+
+component List:
+  state folded = false
+  state empty = false
+  state hidden = false
+  action open:
+    nav = push(nav, "/detail")
+  action fold:
+    folded = !folded
+  action shrink:
+    empty = true
+  action hide:
+    hidden = !hidden
+  view:
+    column padding=80 gap=20:
+      sketch-view sketch="list" testId="list" width=200 height=60
+      column display=(folded ? "none" : "flex"):
+        sketch-view sketch="folded" width=(empty ? 0 : 200) height=(empty ? 0 : 60) display=(hidden ? "none" : "flex")
+      button "Open" press=open testId="open"
+      button "Fold" press=fold testId="fold"
+      button "Shrink" press=shrink testId="shrink"
+      button "Hide" press=hide testId="hide"
+
+component Detail:
+  view:
+    column padding=80:
+      sketch-view sketch="detail" width=240 height=60

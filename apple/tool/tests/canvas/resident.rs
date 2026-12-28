@@ -9,6 +9,7 @@ use exact_session_ios::Ios;
 use serde_json::Value;
 
 mod keys;
+mod queries;
 mod wake;
 use std::{
     fs,
@@ -107,20 +108,6 @@ fn resident_gpu_surface_presents_its_children() -> Result<(), String> {
         include_str!("undrawn.contract"),
     )
     .map_err(|error| error.to_string())?;
-    let release = build_app_from(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
-        "gpu-canvas-release",
-        &staged.join("app.contract"),
-    )
-    .expect_err("standalone release still needs a renderer for every surface");
-    assert!(
-        release.to_string().contains("Canvas surfaces [\"shader\"]"),
-        "{release}"
-    );
     let (mut host, witness) = resident(&staged, &out, "gpu-canvas")?;
     let text = host.send(Record::Texts("surface-child".into())).result;
     assert!(matches!(text, Ok(Answered::Texts(texts)) if texts == ["Child inside surface"]));
@@ -270,23 +257,51 @@ fn release_checked(
     )
     .map_err(|error| error.to_string())?;
     check_link(&product)?;
-    let mut device = Simulator::named(&format!("canvas-release-{}", std::process::id()))
+    presented_pixels(&product)
+}
+
+#[test]
+#[ignore = "reads the unit data source's drawings in a standalone Simulator development build"]
+fn standalone_development_canvas_presents_only_accepted_drawings() -> Result<(), String> {
+    let staged = stage(&output(), "development-app", serde_json::json!({}))?;
+    let product = build_app_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "canvas-development-witness",
+        &staged.join("app.contract"),
+    )
+    .map_err(|error| error.to_string())?;
+    let bytes = fs::read(product.bundle.with_file_name("link.map")).map_err(|e| e.to_string())?;
+    let map = String::from_utf8_lossy(&bytes);
+    let (_, symbols) = map.split_once("# Symbols:").ok_or("missing live symbols")?;
+    let live = symbols
+        .split_once("# Dead Stripped Symbols:")
+        .map_or(symbols, |(live, _)| live);
+    assert!(canvas_symbol_is_live(live, "_exact_host_canvas_session"));
+    for compiler in [
+        "compile_path_mapped",
+        "contract_lower",
+        "contract_syntax",
+        "oxc_parser",
+    ] {
+        assert!(
+            !live.contains(compiler),
+            "the standalone app links {compiler}"
+        );
+    }
+    check_pixels(&presented_pixels(&product)?)
+}
+
+fn presented_pixels(product: &Product) -> Result<Value, String> {
+    let mut device = Simulator::named(&format!("canvas-standalone-{}", std::process::id()))
         .map_err(|error| error.to_string())?;
-    let result = (|| {
-        device
-            .install(&product)
-            .map_err(|error| error.to_string())?;
-        let pid = device
-            .start(&product, &[])
-            .map_err(|error| error.to_string())?;
-        device
-            .tree(&product, "canvas-resident.json", pid)
-            .map_err(|error| error.to_string())
-    })();
-    let deleted = device.delete().map_err(|error| error.to_string());
-    let row = result?;
-    deleted?;
-    Ok(row)
+    device.install(product).map_err(|error| error.to_string())?;
+    let result = device.launch_once(product, "canvas-resident.json", &[]);
+    device.delete().map_err(|error| error.to_string())?;
+    result.map_err(|error| error.to_string())
 }
 
 fn check_pixels(row: &Value) -> Result<(), String> {
@@ -934,7 +949,7 @@ fn image_and_canvas_share_the_acknowledged_revision() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     fs::write(staged.join("app.contract"), concat!(
         "component App\n  view\n    column\n",
-        "      image \"assets/picture.png\" width=96 object-fit=\"contain\" testId=\"picture\"\n",
+        "      image \"assets/picture.png\" alt=\"Picture\" width=96 object-fit=\"contain\" testId=\"picture\"\n",
         "      canvas surface=rectangle(37,\"#d02020\") width=160 height=32 background-color=\"-exact-secondary-grouped-background\" testId=\"drawing\"\n",
     )).map_err(|error| error.to_string())?;
     let (host, witness) = resident(&staged, &out, "image-canvas")?;

@@ -29,12 +29,24 @@ class ImageStore(
 ) {
     fun drainReadyUrls(@Suppress("UNUSED_PARAMETER") out: MutableList<String>) {}
     fun onTrimMemory(@Suppress("UNUSED_PARAMETER") level: Int) {}
-    fun syncSceneNodes(@Suppress("UNUSED_PARAMETER") liveSpecs: List<ImageDemandSpec>) {}
+    fun hasAll(@Suppress("UNUSED_PARAMETER") revision: Long) = false
+    fun syncSceneNodes(
+        @Suppress("UNUSED_PARAMETER") liveSpecs: List<ImageDemandSpec>,
+        @Suppress("UNUSED_PARAMETER") revision: Long,
+    ) {}
     fun getOrFetch(
         @Suppress("UNUSED_PARAMETER") url: String,
         @Suppress("UNUSED_PARAMETER") reqWidthPx: Int,
         @Suppress("UNUSED_PARAMETER") reqHeightPx: Int,
         @Suppress("UNUSED_PARAMETER") fit: Int = 0,
     ): Bitmap? = null
+    fun getUnlessGiven(
+        @Suppress("UNUSED_PARAMETER") url: String,
+        @Suppress("UNUSED_PARAMETER") reqWidthPx: Int,
+        @Suppress("UNUSED_PARAMETER") reqHeightPx: Int,
+        @Suppress("UNUSED_PARAMETER") fit: Int,
+    ): Bitmap? = null
+    fun give(@Suppress("UNUSED_PARAMETER") url: String) {}
+    fun takeBack(@Suppress("UNUSED_PARAMETER") url: String) {}
     fun shutdown() {}
 }

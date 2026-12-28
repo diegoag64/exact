@@ -188,6 +188,7 @@ row_hooks! {
     early_media: String = String::new(),
     layout_pan: bool = false,
     inert: crate::control::Inert = Default::default(),
+    popover_toggles: bool = false,
     /// A row hears its swipe actions open and close.
     swipe_toggles: bool = false,
     /// A layout pan starts only near one side of its box.
@@ -211,6 +212,7 @@ row_hooks! {
     window_rows: bool = false,
     window_items: bool = false,
     window_reach: bool = false,
+    window_across: bool = false,
     window_measured_reach: (bool, bool) = (false, false),
     window_scroll: bool = false,
     /// Hears the document for what the window scrolls, and which elements that is.

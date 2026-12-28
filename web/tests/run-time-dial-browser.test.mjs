@@ -41,7 +41,7 @@ async function open(browser, site, run, { seed = html => html, options = {}, hel
       const html = seed(await file.text(), pathname);
       if (!held?.waits) return new Response(html, { headers });
       // The view, and later the scripts that start the page.
-      const starts = html.indexOf('<script', html.indexOf('<body'));
+      const starts = scripts(html);
       const body = new ReadableStream({
         async start(stream) {
           stream.enqueue(new TextEncoder().encode(html.slice(0, starts)));
@@ -67,6 +67,9 @@ async function open(browser, site, run, { seed = html => html, options = {}, hel
     server.stop(true);
   }
 }
+
+/** Where the scripts begin that follow the view. A page has a short one before it. */
+const scripts = html => html.indexOf('<script', html.indexOf('data-testid', html.indexOf('<body')));
 
 /** Replace `from`, which the page must hold, with `to`. */
 const swap = (from, to) => html => {
@@ -314,22 +317,92 @@ test('a turn that the browser refuses at its history entry writes no value, nor 
   });
 }, 60000);
 
+/** The light and the dark accent of the design at a hue. */
+const accents = { 295: 'oklch(0.565 0.15 295)', 120: 'oklch(0.565 0.15 120)' };
+const dark = { 295: 'oklch(0.8 0.15 295)', 120: 'oklch(0.8 0.15 120)' };
+
+const tints = page => page.evaluate(() => {
+  const style = id => getComputedStyle(document.querySelector(`[data-testid=${id}]`));
+  const read = Object.fromEntries(['box', 'switch', 'level', 'own', 'dark', 'auto', 'alias'].map(id => [id, style(id).accentColor]));
+  for (const id of ['done', 'ink', 'own-fill']) read[id] = style(id).backgroundColor;
+  return { ...read, link: style('link').color };
+});
+
+/** Every control and colour that takes the accent, at `hue`, in a `light` or a dark window. */
+const tinted = (hue, scheme) => {
+  const accent = (scheme === 'dark' ? dark : accents)[hue];
+  const taken = Object.fromEntries(['box', 'switch', 'level', 'done', 'ink', 'link', 'alias'].map(id => [id, accent]));
+  return { ...taken, auto: 'auto', own: 'rgb(204, 68, 17)', 'own-fill': 'rgb(204, 68, 17)', dark: dark[hue] };
+};
+
+/** The pixels of the checkbox that have a green hue, which the accent has only after the drag. */
+const green = async page => {
+  const shot = await page.locator('[data-testid=box]').screenshot();
+  return page.evaluate(async data => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+    const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    canvas.drawImage(image, 0, 0);
+    const pixels = canvas.getImageData(0, 0, image.width, image.height).data;
+    let count = 0;
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 1] > pixels[i] + 20 && pixels[i + 1] > pixels[i + 2] + 20) count++;
+    return count;
+  }, shot.toString('base64'));
+};
+
+test('the accent of controls, links and fills follows the slider, and is there in the first frame', async () => {
+  const shows = async (page, hue, scheme) => expect(await tints(page)).toEqual(tinted(hue, scheme));
+  // Its channels are far above the range for white, and far below it for black.
+  const ink = page => page.evaluate(() => {
+    const { color } = getComputedStyle(document.querySelector('[data-testid=ink]'));
+    return /^color\(xyz\S* -/.test(color) ? 'black' : 'white';
+  });
+  await inBrowsers(async browser => {
+    const follow = (site, colorScheme, seed) => open(browser, site, async page => {
+      await shows(page, 295, colorScheme);
+      expect(await green(page)).toBe(0);
+      await slide(page, 120);
+      await shows(page, 120, colorScheme);
+      expect(await green(page)).toBeGreaterThan(20);
+      // The light accent is lighter at 100 than where the two inks have one contrast, and darker at 270.
+      for (const [hue, light] of [[100, 'black'], [270, 'white']]) {
+        await slide(page, hue);
+        expect(await ink(page)).toBe(colorScheme === 'dark' ? 'black' : light);
+      }
+    }, { options: { colorScheme }, seed });
+    for (const site of ['accent-false', 'accent-true']) for (const scheme of ['light', 'dark']) await follow(site, scheme);
+    // The accent of the design's default hue.
+    const fixed = html => html.replace(/(--exact-accent:[^;]*;)/g, rule => rule.replaceAll('var(--exact-dial-hue)', '295'));
+    await expect(follow('accent-false', 'light', fixed)).rejects.toThrow('toEqual');
+
+    // Only the head's script runs, so the page has what its first frame has.
+    const first = seed => open(browser, 'accent-false', async page => {
+      await page.evaluate(([key, text]) => localStorage.setItem(key, text), [KEY, '120']);
+      await page.reload();
+      await shows(page, 120, 'light');
+    }, { seed: html => seed(html.slice(0, scripts(html))) });
+    await first(html => html);
+    await expect(first(fixed)).rejects.toThrow('toEqual');
+  });
+}, 240000);
+
 test('two copies of an app on one page each keep a value', async () => {
   await inBrowsers(async browser => {
     for (const site of ['fragments', 'shadow', 'light']) await open(browser, site, async page => {
       const copies = () => page.evaluate(() => ['left', 'right'].map(id => {
         const host = document.getElementById(id);
         const row = (host.shadowRoot ?? host).querySelector('[data-testid=row]');
-        return [row.textContent, getComputedStyle(row).backgroundColor];
+        const { accentColor } = getComputedStyle((host.shadowRoot ?? host).querySelector('[data-testid=box]'));
+        return [row.textContent, getComputedStyle(row).backgroundColor, accentColor];
       }));
-      expect(await copies()).toEqual([['Hue 295', fills[295]], ['Hue 295', fills[295]]]);
+      const start = ['Hue 295', fills[295], accents[295]];
+      expect(await copies()).toEqual([start, start]);
       for (const [side, hue] of [['left', 120], ['right', 30]]) {
         await page.locator(`#${side} [data-testid=hue]`).evaluate((input, hue) => {
           input.value = hue;
           input.dispatchEvent(new Event('input', { bubbles: true }));
         }, String(hue));
       }
-      expect(await copies()).toEqual([['Hue 120', fills[120]], ['Hue 30', 'oklch(0.54 0.11 30)']]);
+      expect(await copies()).toEqual([['Hue 120', fills[120], accents[120]], ['Hue 30', 'oklch(0.54 0.11 30)', 'oklch(0.565 0.15 30)']]);
       expect(await page.evaluate(() => document.documentElement.getAttribute('style'))).toBeNull();
     });
   });

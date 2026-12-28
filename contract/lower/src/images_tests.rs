@@ -92,12 +92,12 @@ fn image_hint_lookup_cost_depends_only_on_hint_declarations() {
                                 }
                             }
                             Caller::CheckTag => {
-                                check_tag("column", &ordinary).unwrap();
+                                check_tag("column", &ordinary, None).unwrap();
                                 if known {
                                     for attrs in &hinted {
-                                        check_tag("image", attrs).unwrap();
+                                        check_tag("image", attrs, None).unwrap();
                                         assert_eq!(
-                                            check_tag("column", attrs).unwrap_err().id,
+                                            check_tag("column", attrs, None).unwrap_err().id,
                                             "lower-attr-tag"
                                         );
                                     }

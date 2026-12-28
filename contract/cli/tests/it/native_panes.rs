@@ -94,14 +94,9 @@ fn panes_that_the_system_cannot_arrange_are_told() {
     let split = r#"(open ? "split" : "css")"#;
     for (panes, line, part) in [
         (
-            "scroll flex=1:\n  text \"A\"\ncolumn:\n  text \"B\"",
-            "column:",
-            "this one is a `column`",
-        ),
-        (
-            "scroll flex=1:\n  text \"A\"\nNotes()",
-            "column flex=2:",
-            "this one is a `column`",
+            "scroll flex=1:\n  text \"A\"\ntext \"B\"",
+            "text",
+            "cannot use `text` directly",
         ),
         (
             "scroll flex=1:\n  text \"A\"",
@@ -141,9 +136,97 @@ fn panes_that_can_be_two_are_quiet() {
         );
     }
     // The other panes can belong to the app's own layout.
-    let own = "if open:\n  scroll flex=1:\n    text \"A\"\n  Words()\nelse:\n  Notes()";
+    let own = "if open:\n  scroll flex=1:\n    text \"A\"\n  Words()\nelse:\n  text \"Notes\"";
     for layout in [r#"(open ? "split" : "css")"#, r#"(words.at(0) ?? "css")"#] {
         assert_eq!(told(layout, own, Some("ios")), [], "{layout}");
     }
     assert_eq!(told(r#""split""#, own, Some("ios")).len(), 1);
+}
+
+#[test]
+fn only_fitted_layouts_need_a_scrolling_second_pane() {
+    for layout in [r#""automatic""#, r#""overlay""#, r#""horizontal""#] {
+        for panes in [
+            "Notes()\nWords()",
+            "Words()\nNotes()",
+            "view flex=1\nWords()",
+        ] {
+            assert_eq!(told(layout, panes, Some("ios")), []);
+        }
+    }
+    for layout in [r#""vertical-fit""#, r#""split fit""#] {
+        assert_eq!(told(layout, "Notes()\nWords()", Some("ios")), []);
+        let found = told(layout, "Words()\nNotes()", Some("ios"));
+        assert!(
+            matches!(found.as_slice(), [(line, message)] if line == "column flex=2:" && message.contains("second pane")),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn fixed_panes_require_a_box() {
+    for child in [
+        "text \"B\"",
+        r#"image alt="Sample""#,
+        r#"button "Draw" disabled=true"#,
+        "textarea aria-label=\"Notes\"",
+    ] {
+        let found = told(r#""split""#, &format!("Words()\n{child}"), Some("ios"));
+        assert!(
+            matches!(found.as_slice(), [(_, message)] if message.contains("a box or a `scroll`")),
+            "{child}: {found:?}"
+        );
+    }
+    assert_eq!(
+        told(
+            r#""vertical-fit""#,
+            "if open:\n  Words()\nNotes()",
+            Some("ios")
+        ),
+        []
+    );
+}
+
+#[test]
+fn automatic_panes_need_two_ordered_percentage_ranges() {
+    let valid = r#"(open ? "automatic 0% 33.5% 100% / 40% 40% 50%" : "css")"#;
+    assert_eq!(told(valid, TWO, Some("ios")), []);
+    for ranges in [
+        "20% 50% 45% / 20% 40% 50%",
+        "25% 33% 45% / 41% 40% 50%",
+        "25% 33% 45% / 20% 40% 101%",
+        "-1% 33% 45% / 20% 40% 50%",
+        "NaN% 33% 45% / 20% 40% 50%",
+        "25% 33% 45% / 20% 40% inf%",
+        "25% 33% 45% 20% 40% 50%",
+        "25% 33% 45% / 20% 40% 50",
+        "25% 33% 45% / 20% 40% 50% extra",
+    ] {
+        let warnings = told(&format!(r#""automatic {ranges}""#), TWO, Some("ios"));
+        assert!(
+            matches!(warnings.as_slice(), [(_, message)] if message.contains("minimum") && message.contains("100%")),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn directional_overlay_takes_portrait_and_landscape_edges() {
+    for edges in ["bottom trailing", "top leading", "leading leading"] {
+        assert_eq!(told(&format!(r#""overlay {edges}""#), TWO, Some("ios")), []);
+    }
+    for edges in [
+        "bottom",
+        "top right",
+        "left trailing",
+        "top bottom leading",
+        "horizontal trailing",
+    ] {
+        let warnings = told(&format!(r#""overlay {edges}""#), TWO, Some("ios"));
+        assert!(
+            matches!(warnings.as_slice(), [(_, message)] if message.contains("portrait") && message.contains("landscape")),
+            "{warnings:?}"
+        );
+    }
 }

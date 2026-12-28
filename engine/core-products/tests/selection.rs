@@ -925,7 +925,7 @@ fn an_android_product_admits_a_property_that_only_android_reads() {
                 }
             }
         }
-        let missing = missing!("vertical", "vertical-branch");
+        let missing = missing!("vertical", "vertical-branch", "window-requests");
         assert!(missing.is_empty(), "{name}: {missing:?}");
     }
 }

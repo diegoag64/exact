@@ -141,14 +141,25 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::SearchBarPlacement | P::SearchScopeActivation => Inert("the page shows the authored control"),
         P::SearchResultsPlacement =>
             Inert("the browser lays out the results in the authored tree and exposes aria-controls"),
+        P::AcceptsFirstClick => NotYet("Remove `-exact-accepts-first-click` outside macOS."),
+        P::AccessibilityAction => NotYet("Remove `-exact-accessibility-action` and keep the visible button."),
+        P::NavigationBackDisplay => NotYet("Remove `navigationBackDisplay` outside iOS."),
+        P::TabPlacement => NotYet("Remove `tabPlacement` outside iOS."),
+        P::BarAxis => NotYet("Remove `-exact-bar-axis` outside iOS."),
         P::DeferredGestureEdges => NotYet("Remove `-exact-defer-system-gestures` outside iOS."),
         P::SelectWheel => NotYet("Remove `appearance=\"-exact-wheel\"` to show the menu."),
         P::ListOnly => NotYet("Remove `-exact-list-only` and check the chosen date in the change action. The browser offers listed days as suggestions."),
+        P::KeyboardContext => NotYet("Only iOS remembers keyboards by role. Omit `-exact-keyboard-context` on this host."),
         P::KeyboardAccessory => NotYet("Only iOS presents `-exact-keyboard-accessory`. Omit it and put a Done button beside the editor."),
         P::TextAxis =>
             NotYet("only Android wraps an `input` with `-exact-text-axis`; put a `text` with the same value and `overflow-wrap=\"break-word\"` below it"),
+        P::Screencapture =>
+            NotYet("only Android keeps a window out of screenshots with `screencapture`; put the element under `if page.platform == \"android\":`, and here show the private value only after a press"),
+        P::Screenbrightness =>
+            NotYet("only Android sets the brightness of its window with `screenbrightness`; put the element under `if page.platform == \"android\":`, and here show the code large, dark on white"),
         P::SmartQuotes | P::SmartDashes | P::SmartInsertDelete | P::TextReplacement =>
             Inert("the browser controls text substitutions in its editor"),
+        P::Webkitdirectory => Attribute("webkitdirectory", Printer::Presence, Target::Input),
         P::Accept => Attribute("accept", Printer::String, Target::Input),
         P::Min => Attribute("min", Printer::String, Target::Input),
         P::Max => Attribute("max", Printer::String, Target::Value),
@@ -215,10 +226,11 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::Text => Text,
         P::Markup => Elsewhere("constant reader pieces lower into ordinary child elements"),
         P::Atoms | P::AtomStyles | P::AtomFaces => Elsewhere("the editor projects atoms over source ranges, and read text draws them as labels"),
-        P::Decorations | P::DecorationStyles => Elsewhere("custom highlights paint the ranges of a field's text"),
+        P::Decorations | P::DecorationStyles => Elsewhere("custom highlights paint the ranges of a field's text, and the styled editor draws those that change its letters"),
         P::SemanticTag => Element,
         P::NavigationKey => Route,
         P::NavigationSelectedDetent | P::NavigationDetentRequest | P::NavigationGrabber => Inert("the browser has no native sheet detents or grabber"),
+        P::NavigationFullSizeContent => Inert("the browser has no status bar over a sheet"),
         P::NavigationBack => Inert("browser history owns Back; the native bar hint emits no element"),
         P::FocusGuide => Inert("browser focus and activation own the web path; the native focus guide emits no element"),
         P::FontShorthand => Elsewhere("the compiler expands font shorthand into its style rows"),
@@ -289,7 +301,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::SwipeContent => Elsewhere("the content of a swipe is the first child of its scroll"),
         P::SwipeLeading => Behaviour("swipeLeading needs a row that starts at the end of its leading actions; use swipeTrailing"),
         P::SwipeTrailing => Attribute(crate::swipes::ATTRIBUTE, Printer::String, Target::Any),
-        P::SharedElement => Behaviour("the web does not move an element from the place of another one; keep one element mounted with `-exact-layout-transition`"),
+        P::SharedElement => Attribute("data-exact-shared", Printer::String, Target::Any),
         P::MenuRemove => Behaviour("menuRemove needs a menu controller; use authored dialog buttons"),
         P::MenuKeys => Behaviour("menuKeys needs a menu keyboard controller; use authored dialog buttons"),
         P::MenuOrder => Inert("the browser keeps authored menu rows in document order"),
@@ -310,6 +322,8 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::KeyboardDismissMode => Inert("the browser controls software keyboard dismissal during scroll"),
         P::Refreshing => Attribute("data-exact-refreshing", Printer::Boolean, Target::Any),
         P::Orientationlock => Attribute(crate::orientation_lock::ATTRIBUTE, Printer::String, Target::Any),
+        P::ImagePlaceholder => Attribute(crate::image_fade::STAND_IN, Printer::Image, Target::Image),
+        P::FadeDuration => Attribute(crate::image_fade::FADE, Printer::Number, Target::Image),
         P::MaxZoom => Attribute(crate::scroll_zoom::ATTRIBUTE, Printer::Number, Target::Any),
         P::ListRows => Inert("a browser has no list cell; the rows are drawn as authored"),
         P::ScrollRestoration => Inert("the session of a site with routes reads it"),
@@ -519,6 +533,11 @@ fn unprinted(id: PropId, tag: &str) -> bool {
     inert(id) || id == PropId::Rows && tag == "option"
 }
 
+/// HTML has no `rel` on a button. The compiler accepts one there only with `role="tab"`.
+fn search_tab(id: PropId, tag: &str, rel: &str) -> bool {
+    id == PropId::Rel && tag == "button" && exact_core_plan::rel_search(rel)
+}
+
 pub(crate) fn attribute(
     plan: Option<&Plan>,
     id: PropId,
@@ -535,7 +554,10 @@ pub(crate) fn attribute(
     if id == PropId::Dataset {
         return crate::expr::dataset::attributes(plan, value, &mut String::new());
     }
-    if unprinted(id, tag) || id == PropId::ScrollDocument && value.as_bool() == Some(false) {
+    if unprinted(id, tag)
+        || id == PropId::ScrollDocument && value.as_bool() == Some(false)
+        || value.as_str().is_some_and(|rel| search_tab(id, tag, rel))
+    {
         return Ok(String::new());
     }
     let (name, printer) = row(id, tag, namespace)?;
@@ -643,7 +665,10 @@ fn expression(
     tag: &str,
     namespace: &str,
 ) -> Result<String, String> {
-    if unprinted(id, tag) || id == PropId::ScrollDocument && value == "false" {
+    if unprinted(id, tag)
+        || id == PropId::ScrollDocument && value == "false"
+        || serde_json::from_str::<String>(value).is_ok_and(|rel| search_tab(id, tag, &rel))
+    {
         return Ok("...{}".into());
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
@@ -952,7 +977,7 @@ pub(crate) fn expression_scoped(
     if id == PropId::AlertPart {
         let part: String =
             serde_json::from_str(value).map_err(|_| "alertPart needs a compiler literal")?;
-        if part == "actions" {
+        if matches!(part.as_str(), "actions" | "cancel") {
             return Ok("...{}".into());
         }
         let name = idref::alert_id(plan, site)?;
@@ -1055,18 +1080,20 @@ fn image_attributes(
     out
 }
 
-/// Record up to 2 visible literal `fetchpriority="high"` raster image URLs for `<link rel="preload">`.
+/// Record up to 2 visible `fetchpriority="high"` raster image URLs for `<link rel="preload">`.
+/// A `fixed` one is literal: a build cannot know an address that state or an answer gives.
 pub(crate) fn record_hero_preload(
     plan: &Plan,
     site: usize,
     tag: &str,
     node: &exact_core_engine::SsrNode<'_>,
+    fixed: bool,
     preloads: &mut Vec<String>,
 ) {
     if tag != "img"
         || preloads.len() >= 2
         || node.props.str(PropId::Fetchpriority) != Some("high")
-        || literal(plan, site, PropId::ImageSource).is_none()
+        || fixed && literal(plan, site, PropId::ImageSource).is_none()
     {
         return;
     }
@@ -1169,6 +1196,10 @@ pub(crate) fn attribute_at(
         .view_site_path(node.id)
         .ok_or("property has no plan site")?;
     let site = source.0 as usize;
+    if id == PropId::DecorationStyles {
+        let fonts = crate::decorations::change_letters(plan, site);
+        return Ok(pick(fonts, " data-exact-fonts").into());
+    }
     if matches!(disposition(id), Disposition::GroupedRow) {
         let (name, text) = crate::grouped::row(plan, site, value.as_bool())?;
         return Ok(html_attribute(name, &text));
@@ -1241,7 +1272,9 @@ pub(crate) fn attribute_at(
     };
     if matches!(id, PropId::Id | PropId::AlertPart) {
         let name = if id == PropId::AlertPart {
-            if value.as_str() == Some("actions") || node.props.str(PropId::Id).is_some() {
+            if matches!(value.as_str(), Some("actions" | "cancel"))
+                || node.props.str(PropId::Id).is_some()
+            {
                 return Ok(String::new());
             }
             let dialog = node.parent.ok_or("alert part has no dialog")?;
@@ -1286,14 +1319,27 @@ pub(crate) fn attribute_at(
 }
 
 pub(crate) fn image_runtime(plan: &Plan) -> String {
-    asset_runtime(plan, crate::sanitize::image_runtime_js, "$imageAssets")
+    let blob = plan.facts.modules.enabled() || plan.has_pictures();
+    asset_runtime(
+        plan,
+        crate::sanitize::image_runtime_js,
+        "$imageAssets",
+        blob,
+    )
 }
 pub(crate) fn media_runtime(plan: &Plan) -> String {
-    asset_runtime(plan, crate::sanitize::media_runtime_js, "$mediaAssets")
+    let blob = plan.facts.modules.enabled();
+    asset_runtime(
+        plan,
+        crate::sanitize::media_runtime_js,
+        "$mediaAssets",
+        blob,
+    )
 }
-/// A web module can create object URLs for picked files and media streams.
-fn asset_runtime(plan: &Plan, guard: fn(&[&str]) -> String, name: &str) -> String {
-    let base = guard(pick(plan.facts.modules.enabled(), &["blob"]));
+/// `blob` lets object URLs through: a web module can create them for picked files and media
+/// streams, and the page for the pictures of sources.
+fn asset_runtime(plan: &Plan, guard: fn(&[&str]) -> String, name: &str, blob: bool) -> String {
+    let base = guard(pick(blob, &["blob"]));
     if plan.facts.asset_urls.is_empty() {
         return base;
     }

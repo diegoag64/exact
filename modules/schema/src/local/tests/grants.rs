@@ -406,6 +406,30 @@ fn background_bluetooth_needs_the_foreground_grant_in_the_module_and_the_app() {
 }
 
 #[test]
+fn private_cloud_compute_needs_ios_and_approval() {
+    let app = App::new();
+    let grant = "device.private-cloud-compute";
+    let mut doc = serde_json::json!({"packages": ["local/scanner"], "grants": [grant]});
+    let other = serde_json::json!({"packages": ["local/scanner"], "grants": ["device.login-item"]});
+    let plain = provider_release(&app, "device.login-item", &other).unwrap();
+    let linked = provider_release(&app, grant, &doc).unwrap();
+    assert!(plain.check(&linked).is_err());
+    for target in Target::ALL.into_iter().filter(|t| *t != Target::Ios) {
+        let error = load(&app.0, "local/scanner", target).unwrap_err();
+        assert!(
+            error.contains(grant) && error.contains(target.as_str()),
+            "{error}"
+        );
+    }
+    doc["grants"] = serde_json::json!([]);
+    let error = provider_release(&app, grant, &doc).unwrap_err();
+    assert!(
+        error.contains("Add device.private-cloud-compute"),
+        "{error}"
+    );
+}
+
+#[test]
 fn background_health_needs_the_read_grant_and_is_for_ios() {
     let app = App::new();
     let mut doc = serde_json::json!({
@@ -737,5 +761,115 @@ fn seeded_a_grant_writes_an_optional_text_only_if_the_app_gives_one() {
         // An app that shipped before the build wrote the text keeps its updates.
         let record = |access| serde_json::to_string::<AppleAccess>(access).unwrap();
         assert_eq!(record(&with), record(&without));
+    }
+}
+
+#[test]
+fn gallery_requires_a_press_and_only_add_access() {
+    let app = App::new();
+    for (path, source) in install::files("gallery").unwrap() {
+        app.file(&format!("modules/gallery/{path}"), &source);
+    }
+    let mut doc = serde_json::json!({
+        "packages":["local/gallery"], "grants":["device.photos-add"],
+        "apple":{"permissions":{"NSPhotoLibraryAddUsageDescription":"Save an edited copy."}}
+    });
+    app.file("app.json", &doc.to_string());
+    for target in [Target::Ios, Target::Android] {
+        let schema = load(&app.0, "local/gallery", target).unwrap();
+        let [save] = schema.operations.as_slice() else {
+            panic!("expected only saveImage")
+        };
+        assert_eq!(save.name, "saveImage");
+        // A press runs in Contract, where the app can pass a path but not raw bytes.
+        assert_eq!(save.args.len(), 1);
+        assert_eq!(save.args[0].name, "path");
+        assert!(matches!(save.args[0].ty, TypeRef::String { .. }));
+        assert!(matches!(save.result, TypeRef::String { .. }));
+        assert!(save.requires_user_activation && save.requires_foreground);
+        release_for(&app.0, target, "camera", &["local/gallery"]).unwrap();
+    }
+    assert!(load(&app.0, "local/gallery", Target::Web).is_err());
+    doc["apple"]["permissions"] = serde_json::json!({});
+    app.file("app.json", &doc.to_string());
+    let error = release_for(&app.0, Target::Ios, "camera", &["local/gallery"]).unwrap_err();
+    assert!(
+        error.contains("NSPhotoLibraryAddUsageDescription"),
+        "{error}"
+    );
+}
+
+#[test]
+fn system_audio_needs_only_its_mac_purpose() {
+    let app = App::new();
+    let name = "device.system-audio-recording";
+    let key = "NSAudioCaptureUsageDescription";
+    let required = [GrantSpec::Capability { name: name.into() }];
+    let access = || apple_access(&app.0, "local/system-audio", Target::Macos, &required);
+    let mut doc = serde_json::json!({
+        "packages":["local/system-audio"], "grants":[name],
+        "apple":{"permissions":{(key):" "}}
+    });
+    app.file("app.json", &doc.to_string());
+    assert_eq!(access().err().unwrap().missing_purpose, Some(key));
+    doc["apple"]["permissions"][key] = "Record the meeting.".into();
+    app.file("app.json", &doc.to_string());
+    let approved = access().unwrap();
+    assert_eq!(approved.purposes.len(), 1);
+    assert_eq!(approved.purposes[key], "Record the meeting.");
+    assert!(approved.entitlements.is_empty());
+    for (path, source) in install::files("system-audio").unwrap() {
+        app.file(&format!("modules/system-audio/{path}"), &source);
+    }
+    let release = || release_for(&app.0, Target::Macos, "meeting", &["local/system-audio"]);
+    release().unwrap();
+    for target in Target::ALL.into_iter().filter(|t| *t != Target::Macos) {
+        let error = load(&app.0, "local/system-audio", target).unwrap_err();
+        assert!(error.contains(name) && error.contains("macOS"), "{error}");
+    }
+    doc["grants"] = serde_json::json!(["media.microphone"]);
+    app.file("app.json", &doc.to_string());
+    assert!(release().unwrap_err().contains(name));
+}
+
+#[test]
+fn ios_calls_push_requires_a_selected_transport_and_receiver() {
+    let doc = serde_json::json!({"grants":["media.microphone","device.calls","device.calls-push"]});
+    let mut selected = BTreeSet::new();
+    for name in ["media.microphone", "device.calls", "device.calls-push"] {
+        assert!(check_ios_background(&doc, &selected).is_err());
+        selected.insert(GrantSpec::Capability { name: name.into() });
+    }
+    check_ios_background(&doc, &selected).unwrap();
+    let missing = serde_json::json!({"grants":["device.calls-push"]});
+    let error = check_ios_background(&missing, &selected).unwrap_err();
+    assert!(
+        error.contains("app.json") && error.contains("device.calls "),
+        "{error}"
+    );
+}
+
+#[test]
+fn spotlight_needs_an_apple_host_and_the_apps_approval() {
+    let app = App::new();
+    let doc = |grants: &[&str]| serde_json::json!({"packages":["local/scanner"], "grants":grants});
+    let grant = "app.spotlight";
+    let error = provider_release(&app, grant, &doc(&[])).unwrap_err();
+    assert!(error.contains("Add app.spotlight"), "{error}");
+    provider_release(&app, grant, &doc(&[grant])).unwrap();
+    app.file("modules/scanner/macos/Scanner.swift", "");
+    release_for(&app.0, Target::Macos, "map", &["local/scanner"]).unwrap();
+    for target in [Target::Ios, Target::Macos] {
+        let error = release(&app.0, &exact_plan::Plan::default(), target).unwrap_err();
+        assert!(error.contains("Remove app.spotlight"), "{error}");
+    }
+    for target in Target::ALL {
+        if !matches!(target, Target::Ios | Target::Macos) {
+            let error = load(&app.0, "local/scanner", target).unwrap_err();
+            assert!(
+                error.contains("app.spotlight requires iOS or macOS"),
+                "{error}"
+            );
+        }
     }
 }

@@ -3,8 +3,8 @@
 //! `ExactApp` orders the saves and tells the other windows which slots to read again.
 
 use crate::app::ExactApp;
-use exact_core_plan::{ActionError, RootSettings};
-use exact_engine_api::{Cause, Verdict};
+use exact_core_plan::RootSettings;
+use exact_engine_api::Verdict;
 use exact_plan::{Plan, SlotsId, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,15 +36,26 @@ impl RootSettings for Shared {
         self.store.load(plan, id)
     }
 
-    // Saves run one at a time, so the last one recorded is the value the store holds.
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
+        self.record(id, || self.store.save(plan, id, value));
+    }
+
+    #[cfg(not(exact_core_product))]
+    fn forget(&self, plan: &Plan, id: SlotsId, initial: &Value) {
+        self.record(id, || self.store.forget(plan, id, initial));
+    }
+}
+
+impl Shared {
+    // Saves run one at a time, so the last one recorded is the value the store holds.
+    fn record(&self, id: SlotsId, write: impl FnOnce()) {
         if self.adopting.lock().unwrap().contains(&id) {
             return;
         }
         let saves = &self.app.saves;
         {
             let mut last = saves.last.lock().unwrap();
-            self.store.save(plan, id, value);
+            write();
             let epoch = saves.epoch.load(Ordering::Relaxed) + 1;
             last.insert(id.0, (epoch, self.session));
             saves.epoch.store(epoch, Ordering::Release);
@@ -88,8 +99,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Read again each slot another window saved, and settle the values that
     /// differ in one turn. An absent or invalid stored value and a refused
-    /// turn leave this window's value alone. No window removes a setting, so
-    /// an absent value is a save the store did not keep.
+    /// turn leave this window's value alone. The store gives the
+    /// initial value of a forgotten one, so an absent value is a save it did not keep.
     pub(crate) fn adopt_saved_settings(&mut self) {
         let Some(shared) = &self.shared_settings else {
             return;
@@ -135,53 +146,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         shared.adopting.lock().unwrap().clear();
         if self.record_root_state(settled) == Verdict::Accepted {
             shared.adopted.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Settle the `writes` that differ in one turn. A refused turn leaves every slot alone.
-    pub fn settle_root_state(&mut self, mut writes: Vec<(SlotsId, Value)>) -> Verdict {
-        let Some(session) = self.session.as_ref() else {
-            return Verdict::Dropped;
-        };
-        writes.retain(|(id, value)| session.slot(*id) != Some(value));
-        if writes.is_empty() {
-            return Verdict::Idle;
-        }
-        #[cfg(any(exact_native, exact_engine_development))]
-        self.start_password_turn();
-        let now = self.read_live_now();
-        let session = self.session.as_mut().expect("open session");
-        // A timer that this turn starts counts from the live time.
-        if let Some(now) = now {
-            crate::clock_arm::advance_to(session, now);
-        }
-        let settled = session.write_slots(writes, Vec::new());
-        self.record_root_state(settled)
-    }
-
-    fn record_root_state(&mut self, settled: Result<Vec<SlotsId>, ActionError>) -> Verdict {
-        let cause = Cause::Open(self.url.clone());
-        match settled {
-            Ok(changed) => {
-                #[cfg(any(exact_native, exact_engine_development))]
-                self.sample_passwords();
-                let windows = self.project_changes(&changed, false);
-                let session = self.session.as_ref().expect("committed session");
-                let recorded = changed
-                    .into_iter()
-                    .filter_map(|id| Some(crate::journal::write(&self.plan, id, session.slot(id)?)))
-                    .collect();
-                self.record(cause, Verdict::Accepted, recorded);
-                self.apply_changes(windows);
-                Verdict::Accepted
-            }
-            Err(error) => {
-                let index = self.log.next_index();
-                let (reason, verdict) = crate::refusal::Reason::delivery(None, error);
-                self.log.refused.push((index, reason));
-                self.record(cause, verdict, Vec::new());
-                verdict
-            }
         }
     }
 }

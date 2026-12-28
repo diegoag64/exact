@@ -43,6 +43,10 @@ struct Passed {
     messages: VecDeque<String>,
     bytes: usize,
     steps: Steps,
+    #[cfg(feature = "edits")]
+    edits: Vec<crate::Edit>,
+    #[cfg(feature = "edits")]
+    edit_bytes: usize,
     described: Option<Rows>,
     read: bool,
     /// Whether the last reader has stopped since the last frame.
@@ -71,7 +75,7 @@ impl Link {
         let mut passed = self.passed();
         std::mem::take(&mut passed.fresh).then(|| passed.args.clone())?
     }
-    /// Adds a hover, a wheel or a pinch step to those that wait. It takes no place in the
+    /// Adds a contact, hover, wheel or pinch step to those that wait. It takes no place in the
     /// mount's queue.
     pub fn step(&self, step: Input<'_>) {
         self.passed().steps.add(step);
@@ -79,6 +83,33 @@ impl Link {
     pub fn take_steps(&self) -> Vec<Input<'static>> {
         self.passed().steps.take()
     }
+    /// Edits wait in order. Reserve a slot for cancelling a draft when the editor leaves.
+    #[cfg(feature = "edits")]
+    pub fn edit(&self, edit: crate::Edit) -> bool {
+        use crate::Edit;
+        let mut passed = self.passed();
+        let bytes = match &edit {
+            Edit::Compose { text, .. } | Edit::Commit(text) => text.len(),
+            Edit::Delete { .. } => 0,
+        };
+        let cancel = matches!(&edit, Edit::Commit(text) if text.is_empty());
+        if passed.edits.len() >= MAX_MESSAGES - usize::from(!cancel)
+            || bytes > MAX_MESSAGE_BYTES - passed.edit_bytes
+        {
+            return false;
+        }
+        passed.edit_bytes += bytes;
+        passed.edits.push(edit);
+        true
+    }
+
+    #[cfg(feature = "edits")]
+    pub fn take_edits(&self) -> Vec<crate::Edit> {
+        let mut passed = self.passed();
+        passed.edit_bytes = 0;
+        std::mem::take(&mut passed.edits)
+    }
+
     pub(crate) fn describe(&self, rows: Rows) {
         let rows = rows.cut();
         let mut passed = self.passed();

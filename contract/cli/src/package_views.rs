@@ -308,8 +308,13 @@ fn declared_view(
             span: Span::default(),
             written: true,
         };
-        // On a map the authored zoom controls the camera. Style rules still scale the box.
-        let camera = package == exact_module_schema::local::MAPS_PROVIDER && name == "zoom";
+        // On these views the authored zoom controls the camera. Style rules still scale the box.
+        let camera = name == "zoom"
+            && matches!(
+                package,
+                exact_module_schema::local::MAPS_PROVIDER
+                    | exact_module_schema::local::MEDIA_PROVIDER
+            );
         if !camera
             && contract_lower::tags::rows(&attr)
                 .iter()

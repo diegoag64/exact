@@ -66,20 +66,21 @@ pub(super) fn tested(tests: &[(bool, &str)], joiner: &str, then: &str) -> String
 }
 
 impl ColdControls {
-    /// Keeps what a document outside admission needs. Only a large one keeps
-    /// presses and choices.
-    pub(crate) fn leave(&mut self, large: bool) {
+    /// Keeps what a document outside admission needs. With `keeps`, it records early presses and
+    /// choices.
+    pub(crate) fn leave(&mut self, keeps: bool) {
         *self = Self {
             pressed: self.pressed,
-            queued: large && self.pressed,
-            labelled: large && self.labelled,
+            queued: keeps && self.pressed,
+            labelled: keeps && self.labelled,
+            focuses: keeps && self.focuses,
             picked: self.picked,
             // A press reads the text that a field had, so the page keeps that text too.
             picks: self
                 .picked
                 .or((self.pressed && self.mounted_reader).then_some(Picks { still: true }))
-                .filter(|_| large),
-            press_point: large && self.press_point,
+                .filter(|_| keeps),
+            press_point: keeps && self.press_point,
             routed: self.routed,
             discrete: self.discrete,
             login: self.login,

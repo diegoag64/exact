@@ -25,7 +25,7 @@ component Terminals:
         button "Lines" press=does("lines") disabled=(work == "lines") testId="lines"
         button "Rest" press=does("rest") disabled=(work == "rest") testId="rest"
         button "Measure" press=does("measure") disabled=(work == "measure") testId="measure"
-      row flex-wrap="wrap" flex-grow=1 min-height=0 gap=8:
+      row flex-wrap="wrap" flex="1 1 0%" min-height=0 gap=8:
         for id in panes.slice(0, 5) key=id:
           Pane(id=id, work=work, close=close(id))
 
@@ -47,4 +47,4 @@ component Pane:
       row gap=8 align-items="center":
         text (failure == "" ? title : failure) font-size=12 flex-grow=1 min-width=0 testId=`title-${id}`
         button "Close" press=close flex-shrink=0 testId=`close-${id}`
-      canvas surface=terminal(name=`shell ${id}`, work=work) message=named error=failed width="100%" flex-grow=1 min-height=0 aria-label=`Shell ${id}` testId=`terminal-${id}`
+      canvas inputmode="text" surface=terminal(name=`shell ${id}`, work=work) message=named error=failed width="100%" height=0 flex-grow=1 min-height=0 aria-label=`Shell ${id}` testId=`terminal-${id}`

@@ -18,6 +18,9 @@ extension NSControl {
   }
 }
 
+private func applyBoxEdges(_: some NSView, _: UInt32) {}
+private func boxEdgeFace(_ view: some NSView) -> NSView { view }
+
 final class MacBoxContent: SceneIdentifiedView {
   weak var owner: SceneBoxView?
 }
@@ -27,6 +30,7 @@ final class MacBoxContent: SceneIdentifiedView {
 class SceneBoxView: SceneLayerNode {
   var backgroundTransition = MacBackground()
   var paint: ExactScenePaint?
+  var paintSurface: NSView { boxEdgeFace(self as NSView) }
   var hasAuthoredPaint: Bool { paint != nil }
 
   private var hasLayerExtras: Bool {
@@ -34,6 +38,13 @@ class SceneBoxView: SceneLayerNode {
   }
   var canReusePaint: Bool { painted != nil && !headerFace.pinned && !hasLayerExtras }
   func invalidateLayer() { painted = nil }
+  /// Takes the paint off `paintSurface` before the box draws on another layer.
+  final func clearSurface() {
+    if let layer = paintSurface.layer { MacBoxBorder.paintUniform(layer) }
+    MacBoxBorder.clear(&borderLayers)
+    backgroundTransition.detach()
+    (fillLayer, painted, needsDisplay) = (nil, nil, true)
+  }
 
   var headerFace = MacHeaderFace()
   var groupedLines = MacGroupedLines()
@@ -135,6 +146,8 @@ class SceneBoxView: SceneLayerNode {
   }
 
   func resetForRecycle(newId: UInt32) {
+    clearMacCollection()
+    applyBoxEdges(self, 0)
     // The old view's resize rule must not move or stretch the next row.
     autoresizingMask = []
     // Only a live row can keep paint. A detached leaf returns to the pool empty.
@@ -214,7 +227,7 @@ class SceneBoxView: SceneLayerNode {
   }
 
   override func updateLayer() {
-    guard !macosIsCanonical, let layer else { return }
+    guard !macosIsUniform, let layer = paintSurface.layer else { return }
     let dark = macViewIsDark(self)
     let scale = macRasterScale(
       self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
@@ -326,10 +339,14 @@ class SceneBoxView: SceneLayerNode {
   }
 
   func applyClip(_ clip: ExactSceneClipRect?) {
-    guard clip != nil || clipMaskLayer != nil || childContainer != nil, let layer else { return }
+    guard clip != nil || clipMaskLayer != nil || childContainer != nil else { return }
+    let face = paintSurface
+    guard let layer = face.layer else { return }
     var masked: NSView = self
-    // Only a border needs the mask off the box. A glass group has a container already.
-    if clip != nil, let p = paint, max(p.top, p.right, p.bottom, p.left) > 0 {
+    // Keep the clip inside an extension and off a painted border.
+    if face !== self, let childContainer {
+      masked = childContainer
+    } else if clip != nil, let p = paint, max(p.top, p.right, p.bottom, p.left) > 0 {
       if childContainer == nil { addSubview(makeContent()) }
       masked = makeContent()
     } else if let content = childContainer, content.superview === self {
@@ -397,7 +414,8 @@ class SceneBoxView: SceneLayerNode {
 
   override func isAccessibilityElement() -> Bool {
     guard !axHidden else { return false }
-    return isPressable || axRole == .list || axRole == .button || axRole == .checkBox
+    return isPressable || macCollectionElement(axRole) || axRole == .list || axRole == .button
+      || axRole == .checkBox
       || axRole == .radioButton || isMacHeading(axRole)
       || !axLabel.isEmpty
   }
@@ -520,8 +538,40 @@ func macControlSize(_ raw: UInt32) -> NSControl.ControlSize {
   switch raw {
   case 1: return .mini
   case 2: return .small
+  case 5:
+    if #available(macOS 26, *) { return .extraLarge }
+    fallthrough
   case 4: return .large
   default: return .regular
+  }
+}
+
+struct MacControlSample {
+  let inset, height, font: CGFloat
+
+  func write(
+    _ x: UnsafeMutablePointer<Float>, _ y: UnsafeMutablePointer<Float>,
+    _ points: UnsafeMutablePointer<Float>
+  ) {
+    x.pointee = Float(inset)
+    y.pointee = Float(height)
+    points.pointee = Float(font)
+  }
+}
+
+// Only numbers cross to the worker. Subtract the rounded title advance to isolate the bezel.
+let macButtonSamples = MainActor.assumeIsolated {
+  (UInt32(1)...5).map { raw in
+    let cell = NSButtonCell(textCell: "Sample")
+    cell.isBordered = true
+    cell.bezelStyle = .push
+    cell.controlSize = macControlSize(raw)
+    let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: cell.controlSize))
+    cell.font = font
+    let label = (cell.title as NSString).size(withAttributes: [.font: font])
+    let fit = cell.cellSize
+    return MacControlSample(
+      inset: fit.width - ceil(label.width), height: fit.height, font: font.pointSize)
   }
 }
 
@@ -576,14 +626,22 @@ final class MacButtonFace: SceneBitmapView {
     }
   }
 
-  override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
+  override func draw(_ dirtyRect: NSRect) { drawMacButtonCell(self) }
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func isAccessibilityElement() -> Bool { false }
 }
 
+@inline(__always) private func macButtonFocus<T>(_: T) -> Bool { false }
+
+@MainActor @inline(__always) private func drawMacButtonCell<T: SceneBitmapView>(_ face: T) {
+  guard let face = face as? MacButtonFace else { return }
+  face.cell.draw(withFrame: face.bounds, in: face)
+}
+
 func macCaptionColor(_ light: UInt32, _ dark: UInt32) -> NSColor {
-  NSColor(name: nil) { appearance in
+  // AppKit finds two dynamic colors equal by their name.
+  NSColor(name: "\(light) \(dark)") { appearance in
     packedNSColor(macAppearanceIsDark(appearance) ? dark : light)
   }
 }
@@ -614,6 +672,7 @@ class SceneControlView: MacInterestControl {
   override var focusRingMaskBounds: NSRect { bounds }
 
   override func drawFocusRingMask() {
+    if let face, macButtonFocus(face) { return }
     if face?.faceSpec.circle == true {
       NSBezierPath(ovalIn: bounds).fill()
       return
@@ -893,3 +952,5 @@ final class SceneProgressView: SceneBoxView {
 
 // An app with a heading links the concrete overload.
 @inline(__always) private func isMacHeading<T>(_: T) -> Bool { false }
+
+@inline(__always) private func macCollectionElement<T>(_: T) -> Bool { false }

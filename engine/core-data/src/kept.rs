@@ -444,9 +444,12 @@ impl KeptImage {
         };
         if fetch_row_uses_secret(plan, fetch)
             && self.account_key.as_deref().is_none_or(str::is_empty)
-            || measure(sizes, i, &next.value, landing) > KEPT_ENTRY_BYTES
         {
             return false;
+        }
+        if measure(sizes, i, &next.value, landing) > KEPT_ENTRY_BYTES {
+            // The next launch must not show an answer that this one replaced.
+            return self.remove_resource(plan, i);
         }
         next.etag = next.etag.and_then(|v| valid_validator(&v));
         next.last_modified = next.last_modified.and_then(|v| valid_validator(&v));

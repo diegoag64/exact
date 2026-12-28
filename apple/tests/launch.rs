@@ -46,6 +46,7 @@ func installAppTransport(_: UIViewController, _: SessionView) {}
 func installIbexCarrier(_: UIViewController, _: SessionView) {}
 func followPage(_: UIViewController, _: SessionView) {}
 func followPlacedWidgets(_: SessionView) {}
+func followWatchState(_: SessionView) {}
 
 @main struct Check {
   @MainActor static func main() {

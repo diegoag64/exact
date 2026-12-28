@@ -761,7 +761,10 @@ pub(crate) fn copied_command(
     // The id belongs to the component that wrote the command, which can be a parent of `source`.
     let author = action
         .zip(component_copies(plan).ok())
-        .and_then(|(action, copies)| copies.commands.get(&(action, ops[at].pc)).copied());
+        .and_then(|(action, copies)| {
+            let place = plan.authored_place(action, ops[at].pc);
+            copies.commands.get(&(action, place)).copied()
+        });
     let copy = copied_dialog(plan, author.or(source), writes, &target)?;
     let key = crate::commands::row_key(source.is_some());
     Some(format!(

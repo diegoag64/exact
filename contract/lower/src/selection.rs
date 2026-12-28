@@ -98,6 +98,7 @@ impl Choice {
         let span = condition.span();
         // State overrides fall through to their base. A class arm with
         // no declaration has no winner, even if another arm sets the row.
+        let literal = crate::states::literal_role(name, &condition);
         let value = if class.is_some() {
             Expr::Ternary(
                 Box::new(condition.clone()),
@@ -106,13 +107,21 @@ impl Choice {
                 span,
             )
         } else {
-            crate::states::choose(condition.clone(), yes.value, no.value, span)?
+            crate::states::choose(
+                (!literal).then(|| condition.clone()),
+                yes.value,
+                no.value,
+                span,
+            )?
         };
-        let mut inputs = vec![Input {
-            name,
-            condition,
-            class,
-        }];
+        let mut inputs = Vec::new();
+        if !literal {
+            inputs.push(Input {
+                name,
+                condition,
+                class,
+            });
+        }
         inputs.extend(yes.inputs);
         inputs.extend(no.inputs);
         Ok(Self {

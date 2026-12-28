@@ -129,11 +129,10 @@ extension CAShapeLayer {
   }
 
   /// Cut dashes along a new outline, under an offset that still moves.
-  func redash(_ s: VectorShape, along outline: CGPath) -> Bool {
+  func redash(_ s: VectorShape, along outline: CGPath) {
     let old = dashUnit
-    let drawn = dash(s, along: outline)
+    dash(s, along: outline)
     if dashUnit != old { restate(.dashOffset) { ($0 as! CGFloat) * self.dashUnit / old } }
-    return drawn
   }
 
   func shift(to next: CGFloat, _ timing: VectorTiming?, by animate: VectorAnimation?) {

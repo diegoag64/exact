@@ -42,7 +42,7 @@ import UIKit
     entry.presentation == ScenePresentation.sheet.rawValue
       || entry.presentation == ScenePresentation.inspector.rawValue,
     let row = host.chrome(id), row.implicit_backgrounds & 1 != 0,
-    host.modals.inspectorFills.route != id,
+    host.modals.inspectorFills.route != id, !sheetMaterial(host, id),
     let content = host.controllers[entry.visit]?.viewIfLoaded
   else { return }
   var color: UIColor = .systemBackground
@@ -60,5 +60,7 @@ import UIKit
 ) -> UITraitCollection {
   host.traitCollection
 }
+
+private func sheetMaterial(_: some UIView, _: UInt32) -> Bool { false }
 
 @inline(__always) private func refreshInspectorCards<T: UIView>(_: T, _: UInt32, force: Bool) {}

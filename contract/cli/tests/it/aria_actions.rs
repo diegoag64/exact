@@ -105,3 +105,52 @@ component Row(label: string):
         assert!(error.contains(says), "{to}: {error}");
     }
 }
+
+#[test]
+fn actions_need_a_reachable_owner() {
+    let nested = |parent: &str| {
+        PLAYER.replace(
+            "text \"Example sentence\"",
+            &format!("{parent}:\n        text \"Example sentence\""),
+        )
+    };
+    for parent in [
+        r#"view role="button" aria-label="Play" press=play"#,
+        r#"view role="group" a11y-merge=true"#,
+        r#"view aria-hidden="true""#,
+        r#"view role="switch" aria-label="Player" aria-checked="false""#,
+        r#"view role="img" aria-label="Player""#,
+        r#"view role="tab" aria-label="Play""#,
+        r#"view role="checkbox" aria-label="Play""#,
+        r#"view role=(playing ? "button" : "link") aria-label="Play" press=play"#,
+    ] {
+        let Err(error) = contract::compile(&nested(parent)) else {
+            panic!("accepted actions under {parent}");
+        };
+        let error = error.to_string();
+        assert!(error.contains("Move `aria-actions`"), "{parent}: {error}");
+    }
+    contract::compile(&nested(r#"view role="group" aria-label="Player""#)).unwrap();
+    contract::compile(&nested("view aria-hidden=playing")).unwrap();
+    contract::compile(&nested(
+        r#"view role=(playing ? "button" : "group") aria-label="Play""#,
+    ))
+    .unwrap();
+    let hidden_box = PLAYER.replace(r#"text "Example sentence""#, r#"column aria-hidden="true""#);
+    let error = contract::compile(&hidden_box).unwrap_err().to_string();
+    assert!(error.contains("does not stop on this element"), "{error}");
+    contract::compile(&nested(r#"view role="group" a11y-merge=true"#).replace(
+        "text \"Example sentence\"",
+        "text \"Summary\"\n        button \"Read\" press=play",
+    ))
+    .unwrap();
+    for parent in [
+        r#"view role="button" aria-label="Play" press=play"#,
+        r#"view role="group" a11y-merge=true"#,
+    ] {
+        let source = nested(parent)
+            .replace(" aria-actions=\"listen\"", "")
+            .replace(parent, &format!("{parent} aria-actions=\"listen\""));
+        contract::compile(&source).unwrap();
+    }
+}

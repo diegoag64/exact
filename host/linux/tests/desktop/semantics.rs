@@ -249,6 +249,7 @@ fn seeded_scroll_content_follows_the_document_allocation() {
             hide_bars: true,
             leftward: false,
             joins_press: false,
+            across: false,
             quiet: None,
             rows: None,
             program: None,
@@ -279,6 +280,7 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
         hide_bars: true,
         leftward: false,
         joins_press: true,
+        across: false,
         quiet: None,
         program: None,
         rows: None,
@@ -369,21 +371,31 @@ fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() 
 
 #[test]
 fn seeded_links_dispatch_only_current_web_activations_to_the_window() {
+    links_dispatch(());
+    #[cfg(feature = "reader")]
+    links_dispatch(reader::Documents::default());
+}
+
+fn links_dispatch(pages: impl crate::Http + 'static) {
     let plan = contract::compile(
-        r#"component Reader:
+        r#"routes nav:
+  home "/"
+  blocked "/blocked"
+component Reader:
   state chosen = false
   action choose():
     chosen = true
   view:
     column:
+      text `at ${top(nav).name} ${top(nav).id}`
       link testId="choose" href="https://example.invalid/blocked" press=choose():
         text "Choose"
-      link testId="read" href=(chosen ? "https://example.invalid/current?p=1#top" : "https://example.invalid/old"):
+      link testId="read" target="_blank" href=(chosen ? "https://example.invalid/current?p=1#top" : "https://example.invalid/old"):
         text "Read"
 "#,
     )
     .unwrap();
-    let host = Host::boot(plan, "/", (), (), (320, 180)).unwrap();
+    let host = Host::boot(plan, "/", (), pages, (320, 180)).unwrap();
     let choose = target(&host, "choose");
     let read = target(&host, "read");
     let (send, opened) = mpsc::channel();
@@ -395,7 +407,7 @@ fn seeded_links_dispatch_only_current_web_activations_to_the_window() {
         Action::Press(read),
         Action::End,
     ];
-    worker_frames(Options::default(), actions, |mut channels| {
+    let frames = worker_frames(Options::default(), actions, |mut channels| {
         channels.open_web = Box::new(move |url| send.send(url).unwrap());
         drive::<false, _>(
             host,
@@ -414,6 +426,12 @@ fn seeded_links_dispatch_only_current_web_activations_to_the_window() {
         opened.try_iter().collect::<Vec<_>>(),
         ["https://example.invalid/current?p=1#top"]
     );
+    let route = |frame: &Frame| {
+        let mut texts = frame.controls.iter().map(|c| c.title.clone());
+        texts.find(|text| text.starts_with("at home "))
+    };
+    let first = route(&frames[0]);
+    assert!(first.is_some() && frames.iter().all(|frame| route(frame) == first));
 }
 
 #[test]
@@ -1118,6 +1136,8 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
         commands: None,
         #[cfg(feature = "commands")]
         workspace: None,
+        #[cfg(feature = "commands")]
+        unshown: Default::default(),
         #[cfg(feature = "tray")]
         tray: None,
         gesture: None,
@@ -1130,6 +1150,7 @@ pub(super) fn button_window(input: Sender<Action>) -> WindowState {
         #[cfg(feature = "world-trial")]
         game_output: None,
         fixed,
+        pins: Default::default(),
         layers: layers::Display::new(&root, &window, input.clone(), Default::default()),
         editors: Rc::default(),
         body: gtk4::ScrolledWindow::new(),
@@ -1277,6 +1298,10 @@ fn seeded_bare_caption_shares_only_matching_runs_in_one_window() {
         text("Café", color="#006400", font-size=16)
       button(appearance="none", display="flex", press=pick, width=240, height=40):
         text("Cafés", color="#006400", font-size=16)
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Sale", text-decoration="underline #00ff00")
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Sale", text-decoration="underline #ff0000")
 "##,
     )
     .unwrap();
@@ -1297,20 +1322,28 @@ fn seeded_bare_caption_shares_only_matching_runs_in_one_window() {
         button.apply(c, 0, sources);
         let attrs = button.caption_attributes();
         assert_eq!(attrs, text::attrs(c));
-        attrs
+        (attrs, button)
     };
     let rows: Vec<_> = controls
         .iter()
         .filter(|c| c.kind == Kind::Pressable)
         .collect();
-    let attrs: Vec<_> = rows.iter().map(|c| bind(c, &mut sources)).collect();
-    assert_eq!(attrs.len(), 4);
+    let mut attrs: Vec<_> = rows.iter().map(|c| bind(c, &mut sources).0).collect();
+    assert_eq!(attrs.len(), 6);
+    // Only the colour of its line changes.
+    let [green, red] = [rows[4], rows[5]];
+    assert!(green.title == red.title && green.runs == red.runs);
+    let (_, mut button) = bind(green, &mut sources);
+    button.apply(red, 0, &mut sources);
+    assert_eq!(button.caption_attributes(), attrs[5]);
+    assert_ne!(attrs[4], attrs[5]);
+    attrs.truncate(4);
     assert_eq!(attrs[0].as_ptr(), attrs[1].as_ptr(), "rebuilt the same run");
     assert_ne!(attrs[1], attrs[2]);
     assert_ne!(attrs[2], attrs[3]);
     assert_ne!(
         attrs[3].as_ptr(),
-        bind(rows[3], &mut Default::default()).as_ptr()
+        bind(rows[3], &mut Default::default()).0.as_ptr()
     );
     for (attrs, row) in attrs.iter().zip(rows) {
         assert_eq!(*attrs, text::attrs(row));

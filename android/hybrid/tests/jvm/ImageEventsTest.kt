@@ -10,6 +10,7 @@ import exact.android.images.ImageResults
 import exact.android.images.ImageStore
 import exact.android.images.imageDataBytes
 import exact.android.images.imageDataHeader
+import exact.android.images.loadSize
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -122,6 +123,7 @@ internal object ImageEventsTest {
                 delivered.add("$rev/${mount.id}/${mount.generation}/${request.kind.get()}")
                 pending.addLast(settle)
             }
+            store.observeSizes(scene) { _, _, settle -> settle(false) }
             fun show(
                 vararg nodes: Pair<Int, String>,
                 generation: Int = 1,
@@ -748,6 +750,55 @@ internal object ImageEventsTest {
             expect("${scene.revision}/1/1/$IMAGE_LOAD")
             val large = store.getOrFetch("assets/large.png", 2100, 2100, scene.imageFit(scene.nodes.getValue(1), 1f))
             check(large?.width == 2048 && large.height == 2048) { "${large?.width} by ${large?.height}" }
+
+            // A load tells the size of the file, whatever the size of its bitmap.
+            fun size(request: ImageRequest, expected: String) {
+                val told = store.loadSize(request.key)
+                check(told == expected) { "${request.key} is $told, not $expected" }
+            }
+            val big = queued
+            size(big, "2200,2200")
+            check(store.loadSize(null) == "")
+            show(good)
+            drain()
+            expect("${scene.revision}/1/1/$IMAGE_LOAD")
+            size(queued, "2,1")
+            size(big, "")
+            show()
+            size(queued, "")
+            // The second mount finds its bitmap in memory.
+            show(good)
+            drain()
+            expect("${scene.revision}/1/1/$IMAGE_LOAD")
+            size(queued, "2,1")
+
+            // A result that waits for the owner keeps its size when its route is covered,
+            // though a no-store bitmap is let go.
+            val private = "https://example.invalid/covered.png"
+            show(1 to private)
+            checkNotNull(replies.poll(5, TimeUnit.SECONDS))(reply(halves, "no-store"))
+            drain()
+            val posted = scene.revision
+            cover(true)
+            size(queued, "64,64")
+            expect("$posted/1/1/$IMAGE_LOAD")
+
+            // The app replaces a file while a result waits for the owner, then shows it a second
+            // time with a blur, which reads it again. Each load tells the size of its own picture.
+            val swapped = "app:/data/swapped.png"
+            png.copyTo(File(data, "swapped.png"))
+            show(1 to swapped)
+            drain()
+            val first = queued
+            val told = scene.revision
+            File(assets, "halves.png").copyTo(File(data, "swapped.png"), overwrite = true)
+            show(1 to swapped, 2 to swapped, blurs = mapOf(2 to 4f))
+            while (store.getOrFetch(swapped, 32, 32, scene.imageFit(scene.nodes.getValue(2), 1f)) == null) batch()
+            size(first, "2,1")
+            expect("$told/1/1/$IMAGE_LOAD")
+            if (delivered.isEmpty()) drain()
+            size(queued, "64,64")
+            expect("${scene.revision}/2/1/$IMAGE_LOAD")
 
             // Too little memory is a failed image. A method missing from the framework is not.
             show(1 to "assets/too-large.png")

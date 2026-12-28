@@ -272,7 +272,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
-    /// Leave a call pending because its HTTP reply is withheld.
+    /// Leave a call pending because its reply is withheld.
     pub fn withhold(&mut self, ticket: Ticket) {
         self.withheld.insert(ticket);
     }
@@ -304,7 +304,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         Some(asking.work.clone())
     }
 
-    /// Withheld calls wait for HTTP, so a replay reads them as outstanding too.
+    /// A replay reads withheld calls as outstanding too.
     pub(super) fn outstanding(&self) -> Vec<Seen> {
         let calls = self.withheld.intersection(&self.books.outstanding);
         let calls = calls.map(|ticket| self.books.held[ticket].1.clone());

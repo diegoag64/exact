@@ -577,7 +577,9 @@ fn intrinsic_measure_and_final_text_leaf() {
         )
     };
     assert_eq!(
-        ask(QuestionKind::Intrinsic(IntrinsicInput::default())),
+        ask(QuestionKind::Intrinsic(IntrinsicInput::new(
+            HeightKnown::First
+        ))),
         FrameAnswer::Intrinsic(MinMaxSizes {
             min_content: px(48),
             max_content: px(96)
@@ -648,7 +650,7 @@ fn emergency_minimums_match_text_intrinsics() {
                 Question {
                     node: root,
                     solver: Solver::Block,
-                    kind: QuestionKind::Intrinsic(IntrinsicInput::default())
+                    kind: QuestionKind::Intrinsic(IntrinsicInput::new(HeightKnown::First))
                 }
             ),
             FrameAnswer::Intrinsic(expected)
@@ -1105,7 +1107,7 @@ fn ask_intrinsic(tree: &SimpleTree, root: NodeKey) -> MinMaxSizes {
         Question {
             node: root,
             solver: Solver::Block,
-            kind: QuestionKind::Intrinsic(IntrinsicInput::default()),
+            kind: QuestionKind::Intrinsic(IntrinsicInput::new(HeightKnown::First)),
         },
     ) else {
         panic!("expected intrinsic sizes");
@@ -1316,9 +1318,11 @@ fn float_run_intrinsic_max_content_matches_chrome_across_all_child_classes() {
             ))
         };
         let arena = FragmentArena::default();
-        let mut frame =
-            (r.factory(Solver::Block))(root, &QuestionKind::Intrinsic(IntrinsicInput::default()))
-                .unwrap();
+        let mut frame = (r.factory(Solver::Block))(
+            root,
+            &QuestionKind::Intrinsic(IntrinsicInput::new(HeightKnown::First)),
+        )
+        .unwrap();
         let mut child: Option<FrameAnswer> = None;
         let mut shaping = Vec::new();
         loop {

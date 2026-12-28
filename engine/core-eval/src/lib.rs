@@ -555,6 +555,8 @@ pub enum Demand {
     Retry,
     MoreOrRetry,
     Refresh,
+    /// Close the resource and show its first value, whatever its gate says.
+    Close,
 }
 
 impl Demand {

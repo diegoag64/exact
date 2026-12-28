@@ -5,7 +5,7 @@ use crate::active::events::replace_once;
 use crate::control_emission::{choose, pick};
 use crate::diagnostic::reject_if;
 use crate::events::Template;
-use crate::expr::request_expr;
+use crate::expr::{request_expr, request_refusal};
 use crate::plan::Plan;
 use crate::routes::select_template;
 use exact_plan::{Code, MutationMode, ResourcesId, TypeKind, TypesId};
@@ -92,6 +92,7 @@ pub(crate) fn extended(plan: &Plan) -> bool {
         })
         || plan.mutations.iter().any(|m| rich(plan, m.ty))
         || has_pointers(plan)
+        || plan.has_pictures()
 }
 fn holds_record(plan: &Plan, mut ty: TypesId) -> bool {
     for _ in 0..=64 {
@@ -669,6 +670,9 @@ pub(crate) fn wire(
             );
             gates.before(update, reuse)?;
         }
+        if (plan.resources.iter()).any(|r| !r.each.is_empty() && r.gate.len == 2) {
+            gates = gates.replace("f.gate(item)", "f.gate(item,row)");
+        }
         replace_section(&mut runtime, head, GATES_END, &gates)?;
     } else if !bare {
         runtime = scalar_gate_rows(plan, runtime)?;
@@ -789,6 +793,7 @@ pub(crate) fn wire(
         runtime = share_answers(plan, runtime, !asked.is_empty())?;
     }
     runtime = before_scenes(plan, runtime, !asked.is_empty())?;
+    runtime = hear_resets(plan, runtime)?;
     if !extended {
         if !has_record(plan) {
             replace_section(&mut runtime, "function field(", "function snapshot(", "")?;
@@ -824,6 +829,32 @@ pub(crate) fn drops_answers(plan: &Plan) -> bool {
         && (crate::admission::auth::declared(plan)
             || !plan.route_guards.is_empty()
             || plan.router.is_some() && crate::routes::operations(plan).reset)
+}
+
+/// Let a page drop its answers when another tab calls `reset`, since they can be the last person's.
+/// The other tab may still tell its server of the sign-out. An answer that is asked for now is
+/// therefore not stored, and the fence asks for the sources of the guards (`note_answers`).
+fn hear_resets(plan: &Plan, mut runtime: String) -> Checked<String> {
+    let (mut first, guards) = (String::new(), guard_sources(plan));
+    for (index, row) in plan.resources.iter().enumerate() {
+        let other =
+            exact_plan::host_owned_source(plan.str(row.source)) || guards.contains(&(index as u32));
+        if !other && !platform(plan, row) && !crate::world::resource(plan, row) {
+            first += &format!("{index}:{},", resource(plan, &family_member(plan, row)?)?);
+        }
+    }
+    if first.is_empty() || plan.facts.route_options.fresh.is_none() {
+        return Ok(runtime);
+    }
+    let source = include_str!("reset-answers.js").replace("/*first*/", &first);
+    let source = source.replace("/*gates*/", gate_call(&runtime));
+    let source = select_template(&source, "drops", drops_answers(plan));
+    // The first accepted turn has shown the answers that the page started from.
+    runtime.after(
+        "function release(){",
+        "if(!$started){$started=true;queueMicrotask($hearReset);}",
+    )?;
+    Ok(runtime + &crate::events::compact_script(&source))
 }
 
 /// The call that asks what the turn needs.
@@ -1102,9 +1133,19 @@ pub(crate) fn gates(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<Vec<
         .collect()
 }
 
+/// Why the web cannot read this resource.
+pub(crate) fn refusal(plan: &Plan, row: &exact_plan::ResourcesRow) -> Option<String> {
+    let admitted = resource(plan, row).and_then(|_| identified(plan, row));
+    admitted.err().or_else(|| {
+        row.args
+            .iter()
+            .find_map(|a| request_refusal(plan, plan.arg(a).expr))
+    })
+}
+
 /// Outside a route's existing input mechanism, changing request arguments
 /// still needs an input identity; immutable state is a constant argument here.
-pub(crate) fn arguments(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+fn identified(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<()> {
     if plan.resource_pages.is_empty() && !crate::routes::enabled(plan) && !keyed(plan) {
         let written = crate::active::writable(plan);
         for arg in row.args.iter() {
@@ -1116,6 +1157,11 @@ pub(crate) fn arguments(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
             }
         }
     }
+    Ok(())
+}
+
+pub(crate) fn arguments(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    identified(plan, row)?;
     row.args
         .iter()
         .map(|a| request_expr(plan, plan.arg(a).expr))
@@ -1339,7 +1385,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
             format!(",origin:{}", quote(plan.str(plan.fetches[source].origin))),
         )
     };
-    let gate = crate::mutation::keyed_gate(&gates(plan, row)?);
+    let gate = crate::mutation::keyed_gate(&gates(plan, row)?, !row.each.is_empty());
     Ok(format!(
         "{{each:{},entries:()=>{entries},members:[],initial:()=>{initial},value:{},pending:false,failed:false,failure:null,gate:{gate},args:p0=>[{args}],{carrier},decode:v=>{},source:{}{origin}}}",
         !row.each.is_empty(),

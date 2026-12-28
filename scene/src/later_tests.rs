@@ -157,6 +157,9 @@ impl App {
             let [own, name, _] = row.ids.map(|(node, _)| node);
             let text = format!("Row {}", row.words);
             t.sides.texts.insert(name.into(), (Text { node: name, ..Text::default() }, text));
+            #[cfg(exact_inset_clip)]
+            InsetClip::of_mut(&mut t.sides)
+                .insert(name.into(), (InsetClip::new(name, 1., 2., 3., 4., 0), String::new()));
             if row.raised {
                 raise(&mut t, own);
             }

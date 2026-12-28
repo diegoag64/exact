@@ -42,6 +42,42 @@ final class Observe: XCTestCase {
     XCTAssertEqual(opened?["Ok"], "/", String(decoding: bytes, as: UTF8.self))
   }
 
+  func testKeyboardRoles() throws {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "FIELD_IDENTIFIER")
+    app.launch()
+    defer { app.terminate() }
+    let word = app.textFields["Word"]
+    let definition = app.textViews["Definition"]
+    let board = app.keyboards.firstMatch
+    func visibleKey(_ key: String) -> XCUIElement {
+      board.keys.matching(NSPredicate(format: "label ==[c] %@", key)).firstMatch
+    }
+    func expect(_ key: String) {
+      XCTAssertTrue(visibleKey(key).waitForExistence(timeout: 5), board.debugDescription)
+    }
+    func choose(_ key: String, in field: XCUIElement) {
+      field.tap()
+      XCTAssertTrue(board.waitForExistence(timeout: 5))
+      // Romaji also has a Q key. Choose each layout by name.
+      app.buttons["Next keyboard"].press(forDuration: 1)
+      app.cells[key == "か" ? "日本語かな" : "English (US)"].tap()
+      expect(key)
+    }
+    XCTAssertTrue(word.waitForExistence(timeout: 10))
+    choose("か", in: word)
+    choose("q", in: definition)
+    app.buttons["Next"].tap()
+    XCTAssertEqual(word.value as? String, "花")
+    word.tap()
+    expect("か")
+    definition.tap()
+    expect("q")
+    choose("q", in: word)
+    definition.tap()
+    expect("q")
+  }
+
   func testResidentKeyboardReturn() throws {
     for session in ["with-submit", "without-submit"] {
       let app = XCUIApplication(
@@ -198,5 +234,29 @@ final class Observe: XCTestCase {
       app.terminate()
     }
     XCTAssertEqual(findings, [])
+  }
+}
+
+extension Observe {
+  func testVerticalInput() {
+    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.vertical-input-core.release")
+    app.launch()
+    defer { app.terminate() }
+    let editor = app.textViews["address"]
+    XCTAssertTrue(editor.waitForExistence(timeout: 5), app.debugDescription)
+    let height = editor.frame.height
+    let url = "https://example.org/" + String(repeating: "a", count: 82)
+    editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    let done = app.keyboards.buttons["Done"]
+    XCTAssertTrue(done.waitForExistence(timeout: 5), app.debugDescription)
+    editor.typeText(url)
+    XCTAssertGreaterThan(editor.frame.height, height)
+    done.tap()
+    let receipt = app.staticTexts["receipt"]
+    XCTAssertTrue(receipt.wait(for: \.label, toEqual: "1 " + url, timeout: 5), app.debugDescription)
+    XCTAssertEqual(editor.value as? String, url)
+    editor.typeText("\n")
+    XCTAssertTrue(receipt.wait(for: \.label, toEqual: "2 " + url, timeout: 5), app.debugDescription)
+    XCTAssertEqual(editor.value as? String, url)
   }
 }

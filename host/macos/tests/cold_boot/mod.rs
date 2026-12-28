@@ -184,7 +184,8 @@ fn appkit_draws_before_showing_and_starts_early_without_links_or_documents() {
     )
     .unwrap();
     let executable = macos.join("LaunchChecks");
-    let compiled = Command::new("xcrun")
+    let mut compiler = Command::new("xcrun");
+    compiler
         .args([
             "--sdk",
             "macosx",
@@ -199,28 +200,22 @@ fn appkit_draws_before_showing_and_starts_early_without_links_or_documents() {
         .arg(host.join("WindowInsets.swift"))
         .arg(host.join("SystemScheme.swift"))
         .arg(host.join("Text.swift"))
+        .arg(host.join("NoAccessSets.swift"))
         .arg(host.join("../../../apple/swift/FittingWidth.swift"))
         .arg(host.join("../../../apple/fonts/FaceOptionsStub.swift"))
         .arg(&harness)
         .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        compiled.status.success(),
-        "compile LaunchChecks harness:\n{}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-    for (declares, args) in [
-        ("", &[][..]),
-        ("CFBundleURLTypes", &["--waits"]),
-        ("CFBundleDocumentTypes", &["--waits"]),
-        ("UTExportedTypeDeclarations", &["--waits"]),
-        ("", &["--delays", "0.75", "0.25", "0.75"]),
-        ("", &["--delays", "0.25", "1.5", "1"]),
-        ("", &["--delays", "inf", "0.25", "0.25"]),
-        ("", &["--delays", "-1", "nan", "0"]),
-    ] {
+        .arg(&executable);
+    let compile = |command: &mut Command| {
+        let compiled = command.output().unwrap();
+        assert!(
+            compiled.status.success(),
+            "compile LaunchChecks harness:\n{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+    };
+    compile(&mut compiler);
+    let run = |declares: &str, args: &[&str]| {
         let types = if declares.is_empty() {
             String::new()
         } else {
@@ -253,7 +248,26 @@ fn appkit_draws_before_showing_and_starts_early_without_links_or_documents() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    };
+    for (declares, args) in [
+        ("", &[][..]),
+        ("CFBundleURLTypes", &["--waits"]),
+        ("CFBundleDocumentTypes", &["--waits"]),
+        ("UTExportedTypeDeclarations", &["--waits"]),
+        ("", &["--delays", "0.75", "0.25", "0.75"]),
+        ("", &["--delays", "0.25", "1.5", "1"]),
+        ("", &["--delays", "inf", "0.25", "0.25"]),
+        ("", &["--delays", "-1", "nan", "0"]),
+    ] {
+        run(declares, args);
     }
+    let folder = workspace_root().join("apple/spotlight");
+    compile(
+        compiler
+            .arg(folder.join("Spotlight.swift"))
+            .arg(folder.join("MacSpotlight.swift")),
+    );
+    run("", &["--spotlight"]);
 }
 
 #[test]

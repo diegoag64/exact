@@ -52,8 +52,9 @@ const FORMS: &str = r#"component App:
 
 /// What a build for `target` finds, and whether that refuses the app.
 fn found(source: &str, target: Option<&str>) -> (bool, Vec<CompileError>) {
-    // Tests run on threads of one process, and each source is a file of its own.
-    let name = format!("exact-undescribed-{}-{}", std::process::id(), source.len());
+    // Tests run on threads of one process.
+    let thread = std::thread::current().id();
+    let name = format!("exact-undescribed-{}-{thread:?}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("app.contract");
@@ -72,7 +73,7 @@ fn found(source: &str, target: Option<&str>) -> (bool, Vec<CompileError>) {
 }
 
 #[test]
-fn every_target_finds_the_same_images_and_dialogs_and_only_the_web_refuses() {
+fn every_target_refuses_the_same_images_and_dialogs() {
     let (_, expected) = found(FORMS, None);
     let lines: Vec<_> = expected.iter().map(|e| e.span.line).collect();
     assert_eq!(
@@ -80,10 +81,12 @@ fn every_target_finds_the_same_images_and_dialogs_and_only_the_web_refuses() {
         [7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 23],
         "{expected:?}"
     );
-    for target in exact_plan::page::PLATFORMS {
+    // A phone's build compiles its watch companion, so the watch is no target of its own.
+    let builds = exact_plan::page::PLATFORMS.into_iter();
+    for target in builds.filter(|target| *target != "watchos") {
         let (refused, found) = found(FORMS, Some(target));
-        assert_eq!(refused, target == "web", "{target}: {found:?}");
-        assert!(found.iter().all(|e| e.is_warning() != refused), "{target}");
+        assert!(refused, "{target}: {found:?}");
+        assert!(found.iter().all(|e| !e.is_warning()), "{target}");
         let said = |all: &[CompileError]| -> Vec<_> {
             let each = all.iter();
             each.map(|e| (e.id.clone(), e.span, e.message.clone()))
@@ -172,4 +175,84 @@ fn only_the_web_refuses_an_alert_whose_title_it_cannot_refer_to() {
     let (refused, found) = found(source, Some("web"));
     assert!(refused);
     assert_eq!(found[0].id, "lower-dialog-unnamed");
+}
+
+/// The calls of a shared component can each pass another alternative. Only white space is refused:
+/// an empty one marks decoration.
+#[test]
+fn a_blank_alternative_is_found_at_the_call_that_passes_it() {
+    for calls in [1, 3, 12] {
+        for blank in [0, calls - 1] {
+            let mut source = String::from("component App:\n  view:\n    column:\n");
+            for i in 0..calls {
+                let label = match i {
+                    i if i == blank => " ",
+                    i if i % 2 == 0 => "",
+                    _ => "A harbour",
+                };
+                source += &format!("      Photo(label=\"{label}\")\n");
+            }
+            source += "component Photo(label: string):\n  derive alternative = label\n  view:\n    column:\n      image \"/a.png\" alt=alternative\n";
+            let (_, found) = found(&source, Some("ios"));
+            let [image] = found.as_slice() else {
+                panic!("{calls} calls, {blank}: {found:?}")
+            };
+            assert!(image.message.contains("only whitespace"), "{image}");
+            let at: Vec<_> = image.related.iter().map(|r| r.span.line).collect();
+            assert_eq!(at, [4 + blank as u32], "{calls} calls: {image}");
+        }
+    }
+}
+
+/// One image can be wrong in one way for one call and in another way for the next.
+#[test]
+fn each_call_is_refused_for_the_alternative_that_it_passes() {
+    for calls in [2, 12] {
+        for first in ["", " "] {
+            let second = if first.is_empty() { " " } else { "" };
+            let labels = [first, second];
+            let mut source = String::from("component App:\n  view:\n    column:\n");
+            for i in 0..calls {
+                let label = labels.get(i).unwrap_or(&"A harbour");
+                source += &format!("      Photo(label=\"{label}\")\n");
+            }
+            source += "component Photo(label: string):\n  view:\n    column:\n      image \"/a.png\" alt=label tabindex=0\n";
+            for target in ["ios", "web"] {
+                let (_, found) = found(&source, Some(target));
+                let mut said: Vec<_> = (found.iter())
+                    .map(|e| {
+                        let at: Vec<_> = e.related.iter().map(|r| r.span.line).collect();
+                        (e.message.contains("only whitespace"), at)
+                    })
+                    .collect();
+                said.sort();
+                let (empty, blank) = if first.is_empty() { (4, 5) } else { (5, 4) };
+                assert_eq!(
+                    said,
+                    [(false, vec![empty]), (true, vec![blank])],
+                    "{calls} calls, {target}: {found:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Only `alt=""` marks decoration, as in HTML.
+#[test]
+fn an_empty_label_does_not_make_an_image_decorative() {
+    let page = |image: &str| format!("component App:\n  view:\n    column:\n      {image}\n");
+    for (attrs, accepted) in [
+        ("aria-label=\"\"", false),
+        ("aria-label=\"\" alt=\"\"", true),
+        ("alt=\"\" aria-label=\"\"", true),
+        ("aria-label=\"\" alt=\"A harbour\"", true),
+        ("aria-label=\"\" aria-hidden=true", true),
+    ] {
+        for target in ["android", "ios", "web"] {
+            let (refused, found) = found(&page(&format!("image \"/a.png\" {attrs}")), Some(target));
+            assert_eq!(!refused, accepted, "{attrs}, {target}: {found:?}");
+            let missing = |e: &CompileError| e.message.contains("no text alternative");
+            assert!(found.iter().all(missing), "{attrs}, {target}: {found:?}");
+        }
+    }
 }

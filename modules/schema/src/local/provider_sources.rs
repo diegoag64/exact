@@ -22,16 +22,26 @@ fn tree_inputs(
         ));
     }
     let candidate = dir.join(name);
-    if target == Target::Macos && matches!(depth, 3 | 4) && candidate.is_symlink() {
-        let framework = if depth == 3 {
-            dir
-        } else {
+    if target.is_apple() && candidate.is_symlink() {
+        let framework = if dir.ends_with("Versions") {
             dir.parent().unwrap_or(dir)
+        } else {
+            dir
         };
-        if framework
-            .parent()
-            .is_some_and(|p| p.ends_with("macos/Frameworks/macosx"))
-        {
+        let manual = target == Target::Macos
+            && framework
+                .parent()
+                .is_some_and(|p| p.ends_with("macos/Frameworks/macosx"));
+        let sdk = candidate
+            .ancestors()
+            .nth(depth as usize)
+            .is_some_and(|p| p.ends_with("SDK"))
+            && framework
+                .ancestors()
+                .nth(2)
+                .and_then(Path::extension)
+                .is_some_and(|ext| ext == "xcframework");
+        if manual || sdk {
             mac_framework_alias(&candidate)?;
             consulted.insert(candidate);
             return Ok(());
@@ -119,7 +129,7 @@ fn provider_files(
             Target::Tvos => false,
             _ => name.ends_with(".swift"),
         };
-        if (folder != "apple"
+        if ((folder != "apple" || name == "SDK")
             && matches!(target, Target::Ios | Target::Macos)
             && matches!(
                 name.as_str(),
@@ -210,11 +220,21 @@ pub(super) fn add_sources(
             .grants
             .iter()
             .find_map(|grant| match grant {
-                GrantSpec::Capability { name } if target != Target::Ios => install::group_id(name),
+                GrantSpec::Capability { name } => install::group_id(name).filter(|id| {
+                    target != Target::Macos && !(target == Target::Ios && id.starts_with("group."))
+                }),
                 _ => None,
             })
         {
-            refusal = Some(format!("{} cannot sign for App Group {group}. Use the group on iOS or remove the group provider.",target.as_str()));
+            let remedy = if group.starts_with("group.") {
+                "Use iOS or macOS, or remove the group provider."
+            } else {
+                "Team-prefixed groups require macOS. For iOS, install the provider with a registered identifier such as group.org.example.shared."
+            };
+            refusal = Some(format!(
+                "{} cannot sign for App Group {group}. {remedy}",
+                target.as_str()
+            ));
             vec![]
         } else if let Some(reason) =
             starts_no_program(&schema.package_id, &schema.slices[0].grants, target)
@@ -267,6 +287,9 @@ pub(super) fn add_sources(
                     if slug == "desktop-window" && places && target == Target::Linux {
                         return "Wayland does not let an app place its window.".into();
                     }
+                    if slug == "window-resize" && schema.streams.iter().any(|s| s.name == "windowResize") {
+                        return "The installed windowResize stream works in standalone apps on macOS and iOS 26 or later. For the size alone, read exactViewport().".into();
+                    }
                     let file = match target {
                         Target::Tvos | Target::Web => String::new(),
                         Target::Linux | Target::Windows => {
@@ -284,8 +307,14 @@ pub(super) fn add_sources(
                         reason += r#". For a fixed caption, use `text "24" aria-hidden=true` and keep the full name on the column."#;
                     }
                     let reads = schema.views.iter().any(|view| view.name == "reading-text");
-                    if slug == "reading-text" && reads && target != Target::Web {
-                        reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";
+                    if slug == "reading-text" && reads && !matches!(target, Target::Web | Target::Ios | Target::Macos) {
+                        reason += ". `exact module install` has one for iOS, macOS and the web. On this host, show the sentence in a `text` without its readings.";
+                    }
+                    if slug == "scenes" && schema.operations.iter().any(|op| op.name == "requestScene") {
+                        reason += ". The installed requestScene and sceneState work on standalone iOS. Use openWindow here if opening in place is acceptable.";
+                    }
+                    if slug == "gamepad" && schema.streams.iter().any(|s| s.name == "gamepadShortcuts") {
+                        reason += ". The installed gamepadShortcuts stream works on iOS, macOS and the web. Show the buttons without hints on this host.";
                     }
                     let taps = schema.operations.iter().any(|op| op.name == "readMicrophone");
                     if slug == "microphone" && taps && !matches!(target, Target::Web | Target::Android) {

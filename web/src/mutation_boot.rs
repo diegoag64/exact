@@ -47,14 +47,23 @@ pub(super) fn activate(
     let part = crate::routes::codec::keeps_part(plan);
     let opening = guards.then(|| crate::routes::requests::guard_opening(foreign, waits, part));
     let mut opening = opening.unwrap_or_default();
-    if crate::request_answers::enabled(plan, census) {
-        let reader = crate::request_answers::reader(plan, js);
-        let read = crate::request_answers::READ;
-        opening = format!("{reader}{read}{opening}{}", pick(guards, read));
-    }
+    let answers = crate::request_answers::enabled(plan, census);
     let asks = js.len();
-    if guards && data_module && plan.facts.route_options.client_shell {
-        js.push_str(&crate::routes::requests::opening_views(plan, startup));
+    let views = guards && data_module && plan.facts.route_options.client_shell;
+    if answers {
+        let reader = crate::request_answers::reader(plan, js, views);
+        let read = crate::request_answers::READ;
+        opening = format!("{read}{opening}{}", pick(guards, read));
+        if views {
+            js.push_str(&reader);
+        } else {
+            opening.insert_str(0, &reader);
+        }
+    }
+    if views {
+        js.push_str(&crate::routes::requests::opening_views(
+            plan, startup, answers,
+        ));
     }
     js.push_if(!startup, &opening);
     if plan.facts.tx_split {
@@ -72,7 +81,7 @@ pub(super) fn activate(
         && !cooperative
         && !routed
         && !controls.activates_early();
-    let mut adoption = crate::routes::requests::adopt(plan).to_owned();
+    let mut adoption = crate::routes::requests::adopt(plan, answers);
     if isolated {
         let capture = locals.then_some(instance_slots);
         adoption_inputs.wire(plan, (head, js), &projection, defer, capture)?;
@@ -96,7 +105,7 @@ pub(super) fn activate(
             &adoption,
             launch,
             development,
-            !crate::route_scroll::scroll_kinds(plan).is_empty(),
+            crate::route_scroll::places(plan),
             restore_controls,
             page.cold.actions(),
             crate::control::large_presses::forget(page.cold),

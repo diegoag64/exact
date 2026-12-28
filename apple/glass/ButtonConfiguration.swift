@@ -94,7 +94,7 @@ func buttonConfiguration(style: UInt32, size: UInt32) -> UIButton.Configuration 
   case 1: configuration.buttonSize = .mini
   case 2: configuration.buttonSize = .small
   case 3: configuration.buttonSize = .medium
-  case 4: configuration.buttonSize = .large
+  case 4, 5: configuration.buttonSize = .large
   default: break
   }
   return configuration

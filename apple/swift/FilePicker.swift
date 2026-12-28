@@ -21,7 +21,7 @@ final class DocumentRequest {
 }
 
 final class SceneFilePicker: ScenePickerButton, UIDocumentPickerDelegate {
-  private var request: DocumentRequest?
+  fileprivate var request: DocumentRequest?
   private var types: [UTType] = []
   private var flags: UInt32 = 0
 
@@ -121,4 +121,10 @@ final class SceneFilePicker: ScenePickerButton, UIDocumentPickerDelegate {
       }
     }
   }
+}
+
+@MainActor func openFilePicker(_ button: UIButton) -> UIViewController? {
+  guard let file = button as? SceneFilePicker, file.request?.active != true else { return nil }
+  file.sendActions(for: .primaryActionTriggered)
+  return file.request?.picker
 }

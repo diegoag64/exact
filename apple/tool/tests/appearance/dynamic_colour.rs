@@ -36,7 +36,7 @@ extension Snapshot {
   // Mirrors MotionHost.resetRecycled(id, view:on:) clearing layer.backgroundColor.
   view.layer.backgroundColor = nil
 }
-@MainActor func refreshGradient(_ view: UIView) {}
+@MainActor func refreshGradient(_ view: some UIView) {}
 @MainActor func routeScopeRoot(_ host: SessionView, _ visit: UInt32) -> UIView? { nil }
 extension SessionView {
   var entryByNode: [UInt32: (node: UInt32, visit: UInt32)] { [:] }
@@ -105,6 +105,37 @@ fn inherited_caret_colour_clears_and_follows_recycled_fields() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+// LLP 1172.020 E3: an alert takes its tint from the window, which holds the built accent.
+#[test]
+#[ignore = "compiles the colour scopes and tints a window on an iOS Simulator"]
+fn the_window_takes_the_accent_of_the_root_only_where_it_follows_a_dial() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("Harness.swift");
+    let bin = tmp.path().join("window");
+    let probe = include_str!("WindowAccentProbe.swift");
+    fs::write(&harness, [BOX_HOST, COLOUR_SCOPE_HOST, probe].concat()).unwrap();
+    compile_scene_with_defines(
+        &[
+            &root().join("apple/swift/Style.swift"),
+            &root().join("apple/swift/ColourScopes.swift"),
+            &root().join("apple/swift/RowRecycle.swift"),
+            &root().join("apple/accent/WindowAccent.swift"),
+            &harness,
+        ],
+        &bin,
+        false,
+        true,
+        &["COLOUR_SCOPES"],
+    );
+    let sim = Simulator::named("window-accent").unwrap();
+    let key = "<key>ExactAccentFollowsDial</key><true/>";
+    for (key, mode) in [("", "fixed"), (key, "follows")] {
+        let plist = format!("<plist version=\"1.0\"><dict>{key}</dict></plist>");
+        fs::write(tmp.path().join("Info.plist"), plist).unwrap();
+        simctl(&["spawn", &sim.id, bin.to_str().unwrap(), mode]).unwrap();
+    }
 }
 
 const DYNAMIC_DIRECT_HARNESS: &str = r#"
@@ -649,4 +680,185 @@ fn dynamic_scene_box_paints_directly_under_colour_scopes_with_w1_seeds() {
             ),
         "unexpected failure in seeded ColourScopes.swift: {scopes_failure}"
     );
+}
+
+#[test]
+#[ignore = "runs the UIKit paint and row reuse paths on the simulator"]
+fn extended_box_keeps_its_paint_children_and_clip_together() {
+    let tmp = tempfile::tempdir().unwrap();
+    let harness = tmp.path().join("Harness.swift");
+    let bin = tmp.path().join("chart");
+    let chart = r#"
+final class Field: UIView {
+  override var canBecomeFirstResponder: Bool { true }
+}
+@main @MainActor
+struct Chart {
+  static func main() {
+    guard #available(iOS 26, *) else { return }
+    let window = UIWindow(frame: UIScreen.main.bounds)
+    let owner = UIViewController()
+    let host = SessionView(frame: window.bounds)
+    owner.view = host
+    window.rootViewController = owner
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let scene = host.snapshot!
+    var node = ExactSceneNode()
+    node.node = 7
+    node.width = 150
+    node.height = 40
+    scene.nodes[7] = node
+    let box = SceneBox(frame: .zero)
+    box.tag = 7
+    host.views[7] = box
+    host.addSubview(box)
+    let bar = UIButton(frame: box.bounds)
+    box.addSubview(bar)
+    applyBoxEdges(box, 10)
+    let content = boxEdgeContent(box)
+    var failures: [String] = []
+    func check(_ ok: Bool, _ name: String) {
+      if !ok { failures.append(name) }
+    }
+    check(content !== box && content.subviews == [bar], "existing bar")
+    bar.removeFromSuperview()
+    let target = boxEdgeContent(box)
+    check(target.tag == 7, "parent id for child ordering")
+    var clip = ExactSceneClipRect()
+    clip.width = node.width
+    clip.height = node.height
+    scene.clips[7] = clip
+    var gradient = ExactSceneLinearGradient()
+    gradient.node = 7
+    scene.gradient = gradient
+    host.style(7)
+    check(!box.layer.masksToBounds && box.layer.mask == nil && target.layer.masksToBounds, "clip")
+    // A new box receives its style before the first frame.
+    box.frame = node.frame
+    refreshGradient(box as UIView)
+    window.layoutIfNeeded()
+    let fill = NativeGradient.current(box)?.layer
+    check(fill?.superlayer === target.superview?.layer && fill?.frame == box.bounds, "gradient")
+    var paint = ExactScenePaint()
+    paint.top = 2
+    paint.background_light = 0xffff_ffff
+    scene.paints[7] = paint
+    host.style(7)
+    check(host.layers[7]?.superlayer === target.superview?.layer && host.independentPaint(7) == nil, "border")
+    scene.paints[7] = nil
+    scene.gradient = nil
+    host.style(7)
+    check(host.poolRemovedView(7, box), "pool")
+    let plain = host.takePooledView(SceneBox.self)
+    check(plain === box && box.subviews.isEmpty, "pooled mirror")
+    applyBoxEdges(box, 8)
+    let paired = host.detachRecycledViews([(7, 9)])
+    host.adoptRecycledViews(paired)
+    check(box.subviews.isEmpty && box.tag == 9, "paired mirror")
+    host.views[7] = box
+    host.addSubview(box)
+    let field = Field(frame: box.bounds)
+    box.addSubview(field)
+    check(field.becomeFirstResponder(), "focus")
+    applyBoxEdges(box, 8)
+    check(field.isFirstResponder && field.superview === boxEdgeContent(box), "focus at the start")
+    host.adoptRecycledViews(host.detachRecycledViews([(7, 9)]))
+    check(field.isFirstResponder && field.superview === box, "focus of a paired row")
+    applyBoxEdges(box, 8)
+    check(field.isFirstResponder && field.superview === boxEdgeContent(box), "focus of the next row")
+    // Each paint moves whole when the extension stops and starts again.
+    host.views[7] = box
+    var plainFill = ExactScenePaint()
+    plainFill.background_light = 0xff00_00ff
+    plainFill.background_dark = 0xff00_00ff
+    func own(_ layer: CALayer) -> [CALayer] {
+      (layer.sublayers ?? []).filter { !($0.delegate is UIView) }
+    }
+    for (name, row) in [("fill", plainFill), ("border", paint), ("gradient", nil)] {
+      (scene.paints[7], scene.gradient) = (row, row == nil ? gradient : nil)
+      for edges: UInt32 in [8, 0, 8] {
+        let old = boxEdgeFace(box).layer
+        applyBoxEdges(box, edges)
+        host.style(7)
+        let face = boxEdgeFace(box).layer
+        let shown = name == "fill" ? face.backgroundColor != nil
+          : name == "border"
+            ? host.layers[7]?.superlayer === (edges == 0 ? box.superview!.layer : face)
+          : own(face).contains { $0 is CAGradientLayer && $0.frame == box.bounds }
+        check(shown, "\(name) for \(edges)")
+        check(edges == 0 || old === face || (old.backgroundColor == nil && own(old).isEmpty), "\(name) left behind")
+      }
+    }
+    // The bands follow the page that the box or an ancestor moves to.
+    let pages = [CGFloat(40), 15].map { inset in
+      let page = UIViewController()
+      page.view.frame = host.bounds
+      page.additionalSafeAreaInsets.left = inset
+      owner.addChild(page)
+      host.addSubview(page.view)
+      page.didMove(toParent: owner)
+      return page
+    }
+    let line = UIView(frame: host.bounds)
+    func bands(_ inset: CGFloat, _ step: String) {
+      window.layoutIfNeeded()
+      let mirror = box.subviews[0]
+      check(mirror.frame.minX == -inset && mirror.frame.maxX == box.bounds.maxX, "\(step) \(mirror.frame)")
+    }
+    box.frame.origin = .zero
+    pages[0].view.addSubview(box)
+    bands(40, "mount")
+    pages[1].view.addSubview(box)
+    bands(15, "box moved")
+    pages[0].view.addSubview(line)
+    line.addSubview(box)
+    bands(40, "box moved into a row")
+    pages[0].view.addSubview(box)
+    line.addSubview(box)
+    bands(40, "box moved within the page")
+    pages[1].view.addSubview(line)
+    bands(15, "row moved")
+    pages[0].additionalSafeAreaInsets.left = 15
+    pages[0].view.addSubview(line)
+    bands(15, "row moved to the same inset")
+    pages[0].additionalSafeAreaInsets.left = 30
+    bands(30, "the new page changed its inset")
+    // The old owner stays an ancestor of the scroller.
+    let scroll = UIScrollView(frame: CGRect(x: 10, y: 0, width: 300, height: 300))
+    pages[0].view.addSubview(scroll)
+    scroll.addSubview(line)
+    bands(20, "row moved into a scroller")
+    pages[0].view.addSubview(line)
+    bands(30, "row moved out of a scroller")
+    if !failures.isEmpty {
+      print("Failed", failures)
+      exit(2)
+    }
+    print("Chart passed")
+  }
+}
+"#;
+    fs::write(&harness, [BOX_HOST, COLOUR_SCOPE_HOST, chart].concat()).unwrap();
+    let apple = root().join("apple");
+    compile_scene_with_defines(
+        &[
+            &apple.join("swift/Style.swift"),
+            &apple.join("swift/ColourScopes.swift"),
+            &apple.join("swift/RowRecycle.swift"),
+            &apple.join("gradient/NativeGradient.swift"),
+            &apple.join("gradient/UIKitGradient.swift"),
+            &apple.join("shadow/GroupOpacity.swift"),
+            &apple.join("image-pipeline/EdgeBands.swift"),
+            &apple.join("image-pipeline/BoxEdges.swift"),
+            &harness,
+        ],
+        &bin,
+        false,
+        true,
+        &["COLOUR_SCOPES"],
+    );
+    let sim = Simulator::named("extended-box").unwrap();
+    let out = simctl(&["spawn", &sim.id, bin.to_str().unwrap()]).unwrap();
+    assert!(out.contains("Chart passed"));
 }

@@ -13,6 +13,7 @@ object Native {
     @JvmStatic external fun destroy(h: Long)
     @JvmStatic external fun appCreate(plan: ByteArray): Long
     @JvmStatic external fun appDestroy(app: Long)
+    @JvmStatic external fun syncAuthFence(h: Long, now: Long): Boolean
     @JvmStatic external fun appAuthEpoch(app: Long): Long
     @JvmStatic external fun createInApp(app: Long, session: Long, primary: Boolean, rooted: Boolean, url: String,
         nav: ByteArray?, kept: ByteArray?, width: Float, height: Float, font: Float,

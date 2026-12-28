@@ -110,6 +110,13 @@ impl HeadSources {
         Ok(())
     }
 
+    /// Pictures of sources have `blob:` addresses. A policy without `img-src` already takes them.
+    pub fn pictures(&mut self) {
+        if let Some(values) = self.0.get_mut("img-src") {
+            values.push("blob:".into());
+        }
+    }
+
     pub fn active(&self) -> bool {
         !self.0.is_empty()
     }

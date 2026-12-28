@@ -64,7 +64,7 @@ const OWN_BUILD_ONLY: [(&str, &str); 20] = [
 ];
 
 /// Files that stand in for a reader the app does not use.
-const STAND_INS: [&str; 10] = [
+const STAND_INS: [&str; 11] = [
     "apple/accessibility/FlatAccessibility.swift",
     "apple/excerpt/Plain.swift",
     "apple/fonts/FaceOptionsStub.swift",
@@ -72,6 +72,7 @@ const STAND_INS: [&str; 10] = [
     "apple/motion/NoReorder.swift",
     "apple/scene/PastePlain.swift",
     "apple/selection/NoParagraphLinks.swift",
+    "apple/share-preview/None.swift",
     "apple/swift/NoLeftwardScrolls.swift",
     "apple/swift/NoTestIdentifiers.swift",
     "apple/swift/TextMeasureLabel.swift",
@@ -189,11 +190,7 @@ fn files(dir: &str, extension: &str) -> Vec<PathBuf> {
     found
 }
 
-/// Build each fixture that the device template accepts as an app of its own, up to its list of
-/// Swift files. The template must link the same readers. A reader that only a plan selects
-/// fails here: select it with `enabled`, or refuse its apps in `classify.rs`.
-#[test]
-fn the_device_template_links_the_readers_of_every_app_it_accepts() {
+fn included_sources() -> Included {
     let mut included = Included::new();
     for path in files("apple", "swift") {
         let text = fs::read_to_string(&path).unwrap();
@@ -202,6 +199,15 @@ fn the_device_template_links_the_readers_of_every_app_it_accepts() {
         let same = included.entry(longest.to_owned()).or_default();
         same.push((name, text));
     }
+    included
+}
+
+/// Build each fixture that the device template accepts as an app of its own, up to its list of
+/// Swift files. The template must link the same readers. A reader that only a plan selects
+/// fails here: select it with `enabled`, or refuse its apps in `classify.rs`.
+#[test]
+fn the_device_template_links_the_readers_of_every_app_it_accepts() {
+    let included = included_sources();
     let placeholder = root().join("apple/development/app.contract");
     let options = Options::development(false);
     let template = BuildAction::LinkOwn(Own::DynamicCore);
@@ -283,6 +289,56 @@ fn the_module_sdk_links_the_hooks_of_the_device_template() {
 }
 
 #[test]
+fn a_press_can_read_elapsed_time_without_a_wake() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"org.example.clock","name":"Clock"}}"#,
+    )
+    .unwrap();
+    let wall = "resource time = exactTime()";
+    let timer = "task tick mount:\n    every(1000, sample)";
+    for (resource, read, task, elapsed_only) in [
+        (wall, "time.epochAtZero + performanceNow()", "", true),
+        ("", "performanceNow()", "", true),
+        (wall, "time.epochAtZero", "", false),
+        ("", "performanceNow()", timer, false),
+    ] {
+        fs::write(
+            &source,
+            format!(
+                r#"component App:
+  {resource}
+  state sampled = 0
+  action sample:
+    sampled = {read}
+  {task}
+  view:
+    column:
+      button "Read clock" press=sample
+      text sampled
+"#
+            ),
+        )
+        .unwrap();
+        let build = BuildAction::LinkOwn(Own::Core);
+        let linked = Linked::of(build, Options::release(true), &source, &Included::new()).unwrap();
+        assert_eq!(
+            linked
+                .links
+                .contains("exact_session_install_elapsed_clock(session)"),
+            elapsed_only,
+            "{read} {task}"
+        );
+        assert_eq!(
+            linked.names.contains("apple/swift/Wake.swift"),
+            !task.is_empty()
+        );
+    }
+}
+
+#[test]
 fn each_control_alone_links_the_input_that_it_sends() {
     let app = tempfile::tempdir().unwrap();
     let source = app.path().join("app.contract");
@@ -352,6 +408,59 @@ fn unrelated_apps_share_only_the_files_that_every_app_links() {
 }
 
 #[test]
+fn only_a_decorative_title_image_links_the_wordmark() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    for (src, alt, heading, nested, selected) in [
+        ("assets/logo.png", "", "h2", false, true),
+        ("assets/logo.png", "Profile", "h2", false, false),
+        ("symbol:add", "", "h2", false, false),
+        ("assets/logo.png", "", "h1", false, false),
+        ("assets/logo.png", "", "h2", true, false),
+    ] {
+        let group = if nested {
+            "column:\n              row:"
+        } else {
+            "row:"
+        };
+        let indent = if nested { "  " } else { "" };
+        fs::write(
+            &source,
+            format!(
+                r#"routes nav:
+  home "/"
+component App:
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+          header:
+            {group}
+              {indent}image "{src}" alt="{alt}" height=24
+              {indent}{heading} "Library"
+"#
+            ),
+        )
+        .unwrap();
+        let build = BuildAction::LinkOwn(Own::Core);
+        let linked = Linked::of(build, Options::release(false), &source, &Included::new()).unwrap();
+        assert_eq!(
+            linked.names.contains("apple/title/Wordmark.swift"),
+            selected,
+            "{src} {alt} {heading} nested={nested}"
+        );
+        if selected {
+            for file in ["title/TitleView", "swift/Chrome", "swift/ImageHost"] {
+                assert!(
+                    linked.names.contains(&format!("apple/{file}.swift")),
+                    "{file}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn only_segmented_controls_link_repeat_taps() {
     let tests = root().join("apple/tool/tests");
     for (source, radio, title) in [
@@ -417,5 +526,94 @@ fn tab_menu_readers_follow_the_presentation_and_action() {
             template.names.contains(&format!("apple/{file}.swift")),
             "{file}"
         );
+    }
+}
+
+#[path = "../../tests/appearance/hit.rs"]
+mod hit;
+
+#[test]
+fn only_a_restore_with_transitions_links_the_motion_transaction() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    for (command, timing) in [(true, true), (true, false), (false, true)] {
+        let policy = if command {
+            "motion(transition=\"none\")\n    "
+        } else {
+            ""
+        };
+        let style = if timing {
+            "scale=(picked ? 1.2 : 1) transition=\"scale 200ms ease\""
+        } else {
+            ""
+        };
+        fs::write(
+            &source,
+            format!(
+                r#"component App:
+  state picked = false
+  action restore:
+    {policy}picked = true
+  view:
+    column:
+      button "Restore" press=restore
+      box width=48 height=48 {style}
+"#
+            ),
+        )
+        .unwrap();
+        let build = BuildAction::LinkOwn(Own::Core);
+        let linked = Linked::of(build, Options::release(false), &source, &Included::new()).unwrap();
+        assert_eq!(
+            linked
+                .names
+                .contains("apple/transform/MotionTransaction.swift"),
+            command && timing,
+        );
+    }
+}
+
+#[test]
+fn only_motion_actions_override_vector_timing_after_creation() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    let host = include_str!("../../../vectors/Host.swift");
+    let (creation, update) = host.split_once("guard let vector = view.vector").unwrap();
+    assert_eq!(creation.matches("vector.animation =").count(), 1);
+    assert!(!update.contains("vector.animation ="));
+    for policy in ["", "motion(transition=\"none\")\n    "] {
+        fs::write(
+            &source,
+            format!(
+                r#"component App:
+  state radius = 2
+  action grow:
+    {policy}radius = 4
+  view:
+    column:
+      button "Grow" press=grow
+      svg width=9 height=9:
+        circle r=radius transition="r 1s"
+"#
+            ),
+        )
+        .unwrap();
+        let linked = Linked::of(
+            BuildAction::LinkOwn(Own::Core),
+            Options::release(false),
+            &source,
+            &Included::new(),
+        )
+        .unwrap();
+        assert!(linked.names.contains("apple/vectors/Timing.swift"));
+        assert_eq!(
+            linked.links.contains("vector.animation ="),
+            !policy.is_empty()
+        );
+        // A build with the image archive reads the policy from that archive's revision.
+        let link = BuildAction::LinkOwn(Own::Seed);
+        let linked = Linked::of(link, Options::release(false), &source, &Included::new()).unwrap();
+        let reader = "let exact_revision_still = exact_images_revision_still";
+        assert_eq!(linked.links.contains(reader), !policy.is_empty());
     }
 }

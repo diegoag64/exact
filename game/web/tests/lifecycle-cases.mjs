@@ -80,7 +80,7 @@ export function gameWorker(source, options = {}) {
   };
   raw = { destroy() { options.events?.push('destroy'); dead = true; loss.resolve(); waiting?.resolve(); operations = operations.filter(o => o !== waiting); waiting = null; }, limits: {}, lost: loss.promise };
   const asked = options.asked ?? Promise.resolve(raw);
-  const env = { ...flags, ...options.flags, ...options.env, record, onmessage: null, self: {}, WorkerGlobalScope: undefined,
+  const env = { ...flags, gpuTimestamps: false, computeCommands: false, webGpuDeviceDescriptor: () => undefined, ...options.flags, ...options.env, record, onmessage: null, self: {}, WorkerGlobalScope: undefined,
     postMessage: data => { options.receive?.(data); if (data.type === 'reply') options.events?.push('reply:' + data.id); messages.push(data); },
     navigator: { gpu: { requestAdapter: async () => {
       if (options.adapter) return options.adapter.promise;
@@ -100,7 +100,6 @@ export function gameWorker(source, options = {}) {
     decodeReport: bytes => JSON.parse(new TextDecoder().decode(bytes)), encode: () => new Uint8Array(), input: {}, argumentsShape: {}, seed: 1n, tickRate: 60, OMITTED_PUBLICATIONS: [],
     crypto: { subtle: { digest: async () => new ArrayBuffer(32) } },
     encodeWire() {}, decodeRefusal: () => 'E0112: invalid phase; fix: use 0 through 1', decodeReplies: bytes => bytes, recordedFrame: bytes => bytes,
-    gpuTimestamps: false, webGpuDeviceDescriptor: () => undefined,
     bindEncoder: (raw, module, encoderOptions) => (factory = encoderOptions.request, { wasm, pointer: 1, device, draw(id, view, phase) {
       access('frame'); if ((options.losses && submits < options.losses) || options.failDraw?.()) { submits++; dead = true; loss.resolve(); }
       if (dead) { lostDraws++; throw Error('device lost; fix: recover'); }

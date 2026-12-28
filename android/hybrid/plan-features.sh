@@ -26,6 +26,7 @@ read_plan_features() {
         has_composition:--has-composition \
         has_context:--has-context-menus \
         has_date_picker:--has-date-picker \
+        has_delivery_refusals:--has-delivery-refusals \
         has_descriptions:--has-descriptions \
         has_dialog_backdrop:--has-dialog-backdrop \
         has_dialogs:--has-dialogs \
@@ -38,11 +39,15 @@ read_plan_features() {
         has_field_commands:--has-field-commands \
         has_field_decorations:--has-field-decorations \
         has_field_sizing:--has-field-sizing \
+        has_file_input:--has-file-input \
         has_focus_pairs:--has-focus-pairs \
+        has_focus_stops:--has-focus-stops \
         has_font_typography:--has-font-typography \
         has_fonts:--has-fonts \
+        has_frame_counts:--has-frame-counts \
         has_frame_tabs:--has-frame-tabs \
         has_frames:--has-frames \
+        has_full_size_sheets:--has-full-size-sheets \
         has_gradients:--has-gradients \
         has_haptics:--has-haptic-commands \
         has_head:--has-head \
@@ -50,6 +55,7 @@ read_plan_features() {
         has_hover_look:--has-hover-look \
         has_hrefs:--has-hrefs \
         has_image_blur:--has-image-blur \
+        has_image_fade:--has-image-fade \
         has_image_events:--has-image-events \
         has_image_sizes:--has-image-sizes \
         has_images:--has-images \
@@ -63,11 +69,13 @@ read_plan_features() {
         has_layout_motion:--has-layout-motion \
         has_line_room:--has-line-room \
         has_link_role:--has-link-role \
+        has_load_sizes:--has-load-sizes \
         has_pinch:--has-pinch \
         has_placement:--has-list-placement \
         has_list_reveals:--has-list-reveals \
         has_live_options:--has-live-options \
         has_markdown:--has-markdown \
+        has_markdown_field:--has-markdown-field \
         has_media_artwork:--has-media-artwork \
         has_media_seek:--has-media-seek \
         has_motion_transaction:--has-motion-transaction \
@@ -76,10 +84,13 @@ read_plan_features() {
         has_orientationlock:--has-orientationlock \
         has_own_spinbutton:--has-own-spinbutton \
         has_page:--has-page \
+        has_page_keyframes:--has-page-keyframes \
+        has_page_scroll:--has-page-scroll \
         has_pan:--has-pan \
         has_paragraphs:--has-paragraphs \
         has_player_events:--has-player-events \
         has_pointer_events:--has-pointer-events \
+        has_pointers:--has-pointers \
         has_popover_anchor:--has-popover-anchor \
         has_popovers:--has-popovers \
         has_press_detail:--has-press-detail \
@@ -88,6 +99,7 @@ read_plan_features() {
         has_pull_refresh:--has-pull-refresh \
         has_reduced_motion:--has-reduced-motion \
         has_resize:--has-resize \
+        has_restoration_state:--has-restoration-state \
         has_reveal_results:--has-reveal-results \
         has_root_settings:--has-root-settings \
         has_rounded_clips:--has-rounded-clips \
@@ -95,8 +107,11 @@ read_plan_features() {
         has_route_zoom:--has-route-zoom \
         has_routes:--has-routes \
         has_scene_overflow:--has-scene-overflow \
+        has_screen_turn:--has-screen-turn \
         has_scroll_clip:--has-scroll-clip \
         has_scroll_drags:--has-scroll-drags \
+        has_scroll_metrics:--has-scroll-metrics \
+        has_point_reads:--has-point-reads \
         has_scroll_snap:--has-scroll-snap \
         has_scroll_zoom:--has-scroll-zoom \
         has_select:--has-select \
@@ -105,6 +120,7 @@ read_plan_features() {
         has_share:--has-share \
         has_shared_elements:--has-shared-elements \
         has_shared_settings:--has-shared-settings \
+        has_show_picker:--has-show-picker \
         has_sizing_titles:--has-sizing-titles \
         has_slider:--has-slider \
         has_snap_changes:--has-snap-changes \
@@ -116,6 +132,7 @@ read_plan_features() {
         has_text_decoration:--has-text-decoration \
         has_text_groups:--has-text-groups \
         has_text_language:--has-text-language \
+        has_text_line_ink:--has-text-line-ink \
         has_text_selection:--has-text-selection \
         has_tile_reorder:--has-tile-reorder \
         has_time_picker:--has-time-picker \
@@ -132,6 +149,7 @@ read_plan_features() {
         has_video_policy:--has-video-policy \
         has_video_poster:--has-video-poster \
         has_wakelock:--has-wakelock \
+        has_window_requests:--has-window-requests \
         has_wall_clock:--has-wall-clock \
         material_sp:--material-sp \
         has_tier2:--tier2-text
@@ -161,3 +179,9 @@ read_plan_features() {
 read_plan_features
 # The paragraph's measurer takes the language of a plain text too.
 if [ "$has_text_language" = 1 ]; then has_paragraphs=1; fi
+# A font file in the app counts, whether or not a style names its family.
+if [ "$has_fonts" != "1" ] && [ -d "$app_dir/assets/fonts" ] && [ ! -L "$app_dir/assets/fonts" ]; then
+    if find "$app_dir/assets/fonts" -maxdepth 4 -type f \( -iname '*.ttf' -o -iname '*.otf' \) -print -quit 2>/dev/null | grep -q .; then
+        has_fonts="1"
+    fi
+fi

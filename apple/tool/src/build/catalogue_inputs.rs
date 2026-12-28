@@ -31,6 +31,7 @@ fn declared_sources(package: &str) -> &'static [&'static str] {
             "apple/src/image_sizes.rs",
             "apple/src/observation.rs",
             "apple/src/revision.rs",
+            "apple/src/scroll_clip.rs",
             "apple/src/snapshot.rs",
         ],
         "exact-core-plan" => &["modules/packages/clipboard/src/identity.rs"],

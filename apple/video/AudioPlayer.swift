@@ -87,7 +87,7 @@ import AVFoundation
 
   func configure(
     source: String, flags: UInt32, volume: Float, rate: Float, position: Float = -1,
-    bundle: URL = Bundle.main.bundleURL
+    bundle: URL = Bundle.main.bundleURL, mac: (String, String)? = nil
   ) {
     var raw = source
     var start = CMTime.invalid
@@ -129,7 +129,7 @@ import AVFoundation
     if pressedPlay { (held, owesPause) = (false, false) }
     if stops { hold() }
     if changed && !source.isEmpty {
-      guard let url = Self.url(source, bundle: bundle) else { return send(.mediaerror) }
+      guard let url = Self.url(source, bundle: bundle, mac: mac) else { return send(.mediaerror) }
       let next = AVPlayerItem(url: url)
       if MediaPlayback.audioPart {
         partStart = start
@@ -446,7 +446,9 @@ import AVFoundation
     player?.replaceCurrentItem(with: nil)
   }
 
-  static func url(_ source: String, bundle: URL = Bundle.main.bundleURL) -> URL? {
+  static func url(
+    _ source: String, bundle: URL = Bundle.main.bundleURL, mac: (String, String)? = nil
+  ) -> URL? {
     if let url = URL(string: source), let scheme = url.scheme?.lowercased(), scheme != "app" {
       guard ["https", "http"].contains(scheme), url.host?.isEmpty == false else { return nil }
       return url
@@ -454,7 +456,7 @@ import AVFoundation
     var path = source
     if path.hasPrefix("app:/") {
       path.removeFirst(5)
-      let files = ExactAppFiles(home: NSHomeDirectory(), mac: nil)
+      let files = ExactAppFiles(home: NSHomeDirectory(), mac: mac)
       // A missing file must not play a bundled one with the same name.
       let folder = String(decoding: path.utf8.prefix { $0 != UInt8(ascii: "/") }, as: UTF8.self)
       if files.root(folder) != nil { return files.url(source) }

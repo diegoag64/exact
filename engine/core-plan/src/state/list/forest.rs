@@ -481,7 +481,7 @@ impl<'a> Sites<'a> {
         #[cfg(not(test))]
         let previews = false;
         if !(previews || (panels && site.node.is_empty()))
-            && !(update_site && old.list.options.follow_reader.is_some())
+            && !(update_site && old.list.options.policy.is_some())
             && !refresh_keys
             && !refresh_rows
             && !local
@@ -1300,8 +1300,8 @@ impl Subscriptions {
             if delta
                 && Rc::ptr_eq(&a.subject, &b.subject)
                 && Rc::ptr_eq(&a.body_reads, &b.body_reads)
-                && a.options.follow_reader.as_ref().map(|r| &r.reads)
-                    == b.options.follow_reader.as_ref().map(|r| &r.reads)
+                && a.options.policy.as_ref().map(|r| &r.reads)
+                    == b.options.policy.as_ref().map(|r| &r.reads)
                 && !b.measured_reads.reset
                 && b.measured_reads.toggled.is_empty()
             {
@@ -1313,7 +1313,7 @@ impl Subscriptions {
         let mut cells = BTreeSet::new();
         for list in [old, new].into_iter().flatten() {
             cells.extend(list.subject.iter().copied());
-            if let Some(reader) = &list.options.follow_reader {
+            if let Some(reader) = &list.options.policy {
                 cells.extend(&reader.reads);
             }
             cells.extend(list.body_reads.iter().copied());

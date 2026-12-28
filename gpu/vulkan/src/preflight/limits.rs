@@ -2,13 +2,11 @@
 use crate::{convert as cv, *};
 use ash::vk;
 
-/// The interface's comparison limit for buffer-binding offsets, which the reference and the
-/// Metal preflight apply; a device's own alignment can only make it stricter.
-const BINDING_ALIGNMENT: u64 = 256;
+use crate::storage::BINDING_ALIGNMENT;
 
-/// Each format's image limits for every usage the executor asks for, and the features of every
-/// texture and vertex format, read once at device creation so the preflight makes no Vulkan
-/// call.
+/// Each format's 2D image limits for every usage the executor asks for, and the features of
+/// every texture and vertex format, read once at device creation. The preflight makes no other
+/// Vulkan call than the limits of a volume texture it checks.
 #[derive(Default)]
 pub(crate) struct Formats {
     pub(super) images: BTreeMap<(vk::Format, vk::ImageUsageFlags), vk::ImageFormatProperties>,
@@ -53,14 +51,20 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
         Format::Rgba16Float,
         Format::Rg16Float,
         Format::R32Uint,
+        Format::R64Uint,
         Format::R32Float,
         Format::Astc4x4Unorm,
         Format::Astc4x4UnormSrgb,
         Format::Astc8x8Unorm,
         Format::Astc8x8UnormSrgb,
+        Format::Bc4RUnorm,
+        Format::Bc5RgUnorm,
         Format::Bc7RgbaUnorm,
         Format::Bc7RgbaUnormSrgb,
     ] {
+        if format.is_atomic_image() && !cx.visibility.supports_image_atomic64() {
+            continue;
+        }
         let format = cv::format(format);
         // Only combinations the format's features allow are queried; others are unsupported.
         let properties = cx.format_features(format);
@@ -71,9 +75,10 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
             let (usage, needs) = chosen.fold((U::TRANSFER_DST, F::TRANSFER_DST), |(u, f), i| {
                 (u | usages[i].0, f | usages[i].1)
             });
-            if features.contains(needs)
-                && let Ok(limits) = cx.image_limits(format, usage)
-            {
+            if !features.contains(needs) {
+                continue;
+            }
+            if let Ok(limits) = cx.image_limits(format, usage, vk::ImageType::TYPE_2D) {
                 formats.images.insert((format, usage), limits);
             }
         }
@@ -83,7 +88,7 @@ pub(crate) fn formats(cx: &ffi::Context) -> Formats {
         ] {
             let transient_usage = att_usage | U::TRANSIENT_ATTACHMENT;
             if features.contains(att_feat)
-                && let Ok(limits) = cx.image_limits(format, transient_usage)
+                && let Ok(limits) = cx.image_limits(format, transient_usage, vk::ImageType::TYPE_2D)
             {
                 formats.images.insert((format, transient_usage), limits);
             }
@@ -98,9 +103,43 @@ pub(crate) fn check_shader_capabilities(
     artifact: &BakedVulkanShader,
     caps: Capabilities,
 ) -> Result<(), String> {
+    if !caps.contains(Capabilities::COMPUTE_SUBGROUPS)
+        && artifact
+            .modules
+            .iter()
+            .any(|m| exact_gpu_manifest::vulkan::spirv_uses_subgroups(m))
+    {
+        return Err(
+            "Vulkan shader requires ComputeSubgroups; request it or select a portable shader"
+                .into(),
+        );
+    }
     if artifact.requires_shader_f16() && !caps.contains(Capabilities::SHADER_F16) {
         return Err(
             "Vulkan shader declares F16/16-bit SPIR-V capability without granted ShaderF16; fix: request Capabilities::SHADER_F16 or bake without f16"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Refuses a shader whose SPIR-V needs a feature that the device was not created with, which
+/// `vkCreateShaderModule` requires.
+pub(crate) fn check_shader_features(
+    artifact: &BakedVulkanShader,
+    cx: &ffi::Context,
+) -> Result<(), String> {
+    use exact_gpu_manifest::vulkan::{spirv_uses_extended_storage, spirv_uses_texture_heaps};
+    let uses = |needs: fn(&[u32]) -> bool| artifact.modules.iter().any(|m| needs(m));
+    if !cx.sampled_indexing && uses(spirv_uses_texture_heaps) {
+        return Err(
+            "Vulkan texture heap unavailable: the device lacks non-uniform sampled image indexing; fix: bind each texture on its own"
+                .into(),
+        );
+    }
+    if !cx.extended_storage && uses(spirv_uses_extended_storage) {
+        return Err(
+            "Vulkan storage texture format unavailable: the device lacks shaderStorageImageExtendedFormats; fix: use a core WebGPU storage format"
                 .into(),
         );
     }
@@ -214,20 +253,20 @@ pub(super) fn layout_totals(
     let mut stages = [[0u32; 5]; 3];
     let mut layout = [0u32; 5];
     for entry in sets.iter().flat_map(|s| s.iter()) {
-        let class = match entry.kind {
-            BindingKind::Uniform => 0,
-            BindingKind::StorageRead | BindingKind::StorageReadWrite => 1,
-            BindingKind::Texture
-            | BindingKind::DepthTexture
-            | BindingKind::TextureArray
-            | BindingKind::TextureUnfilterable
-            | BindingKind::TextureUint => 2,
-            BindingKind::StorageTextureWriteRgba16Float
-            | BindingKind::StorageTextureWriteR32Float
-            | BindingKind::StorageTextureWriteRgba8Unorm => 3,
-            BindingKind::Sampler | BindingKind::ComparisonSampler => 4,
+        let class = match cv::binding(entry.kind) {
+            vk::DescriptorType::UNIFORM_BUFFER => 0,
+            vk::DescriptorType::STORAGE_BUFFER => 1,
+            vk::DescriptorType::SAMPLED_IMAGE => 2,
+            vk::DescriptorType::STORAGE_IMAGE => 3,
+            vk::DescriptorType::SAMPLER => 4,
+            _ => unreachable!("unexpected descriptor type"),
         };
-        layout[class] += 1;
+        let count = if entry.kind == BindingKind::TextureHeap {
+            4
+        } else {
+            1
+        };
+        layout[class] += count;
         for (stage, counts) in [Stages::Vertex, Stages::Fragment, Stages::Compute]
             .into_iter()
             .zip(&mut stages)
@@ -236,7 +275,7 @@ pub(super) fn layout_totals(
                 || (entry.visibility == Stages::VertexFragment
                     && matches!(stage, Stages::Vertex | Stages::Fragment))
             {
-                counts[class] += 1;
+                counts[class] += count;
             }
         }
     }

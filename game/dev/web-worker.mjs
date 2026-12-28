@@ -19,6 +19,7 @@ let sent; // the last message, and the tick that takes it
 let held = true;
 let staged = false;
 let stopped = false;
+const presentation = null;
 let raf = null;
 let canvasSize = [640, 360, 1];
 let currentArgs = new Uint8Array(0);
@@ -222,11 +223,21 @@ const handlers = {
       ptr = wasm.session_new(generation, BigInt(generation));
     }
     if (!ptr) throw new Error('session_new returned null');
+    if (!!wasm.presentation !== !!presentation)
+      throw Error('presentation loader and export disagree; fix: pair presentation in page.mjs with presentation = prepare in export!');
+    if (presentation) {
+      if (device) wasm.set_capabilities(ptr, device.capabilities());
+      await presentation.prepare(work => work, putBytes, callWasm);
+    }
     const { actions, publications, bridgeWire, messagesIn, messagesOut } = schema;
-    if (config.observe?.[1] && !(bridgeWire && wasm.messages_attach)) {
+    const [publishes, receives] = config.observe ?? [];
+    if (receives && !(bridgeWire && wasm.messages_attach)) {
       throw new Error('the game exports no messages for onMessage; fix: call exact_game_web::export_bridge!() and export_messages!() in the game, and declare each topic in examples/schema.rs with schema::Bridge');
     }
-    observe = bridgeWire && config.observe?.some(Boolean) ? config.observe : null;
+    if (publishes && !(bridgeWire && wasm.bridge_new)) {
+      throw new Error('the game exports no publications for onPublish; fix: call exact_game_web::export_bridge!() in the game, and declare each publication in examples/schema.rs with schema::Bridge');
+    }
+    observe = publishes || receives ? config.observe : null;
     const shapes = observe && { publications, bridgeWire, messagesOut };
     return { generation, surface: Boolean(device), actions, shapes, messagesIn };
   },
@@ -377,6 +388,7 @@ const handlers = {
 
 self.onmessage = ({ data }) => {
   const { id, op, payload = {} } = data;
+  if (op === 'end') presentation?.lifetime.abort();
   enqueueWork(async () => {
     try {
       const fn = handlers[op];

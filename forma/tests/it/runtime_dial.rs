@@ -5,7 +5,8 @@
 use crate::common::vocab;
 use exact_color::dial::{Colour, Formula, Hue};
 use exact_color::Rgba8;
-use exact_forma::{check, format, Folding, Half, Op, Value};
+use exact_forma::{accent_as_text, check, format, white_over};
+use exact_forma::{AccentContrast, Folding, Half, Op, Value};
 
 const DIAL: &str = "  hue: number = 295  in 0..360  step=1  runtime persist\n";
 const LOBE: &str = "calc(0.11 + 0.1 * pow(max(0, cos((hue - 295) * 1deg)), 3))";
@@ -405,11 +406,54 @@ fn a_token_and_its_pair_follow_one_dial() {
 }
 
 #[test]
-fn a_colour_role_cannot_follow_yet() {
-    for role in ["AccentColor", "-exact-secondary-label"] {
+fn no_colour_role_but_the_accent_can_follow() {
+    for role in ["LinkText", "-exact-secondary-label"] {
         let (id, line, why) = refusal(&design(DIAL, &format!("  {role} = oklch(0.5 0.1 hue)\n")));
         assert_eq!((id, line), ("forma-dial-runtime", 7));
         assert_eq!(why, format!("`{role}` replaces a colour role and cannot follow `hue` yet. Give the colour a name of its own, such as `accent.fill`"));
+    }
+}
+
+/// The two warnings name the step where the accent has its lowest contrast, which the default
+/// does not have.
+#[test]
+fn the_accent_is_judged_at_every_step() {
+    let accent = |side: &str| folded(&design(DIAL, &format!("  AccentColor = {side}\n")));
+    let at = |low: &AccentContrast| (low.dark, low.at.clone().unwrap());
+    let both = "light-dark(oklch(0.54 0.21 hue), oklch(0.8 0.15 hue))";
+    let sides = [(0.54, 0.21), (0.8, 0.15)];
+    // Every step, by the formulas written out by hand.
+    let lowest = |under: [&str; 2]| {
+        let steps = (0..=360).flat_map(|hue| [0, 1].map(|side| (f64::from(hue), side)));
+        let hex = |c: Rgba8| format!("#{:08x}", c.packed());
+        let read = steps.map(|(hue, side)| {
+            let (l, c) = sides[side];
+            let ink = exact_color::Wide::new(exact_color::Space::Oklch, [l, c, hue], 1.0);
+            let ratio = exact_forma::ratio(&hex(ink.srgb8()), under[side]).unwrap();
+            ((ratio * 100.).floor() / 100., side == 1, hue)
+        });
+        read.reduce(|a, b| if b.0 < a.0 { b } else { a }).unwrap()
+    };
+    for (low, under) in [
+        (
+            white_over(&accent(both), "AccentColor").unwrap(),
+            ["#ffffff", "#ffffff"],
+        ),
+        (
+            accent_as_text(&accent(both)).unwrap(),
+            ["#ffffff", "#121212"],
+        ),
+    ] {
+        let (ratio, dark, hue) = lowest(under);
+        assert!((low.ratio - ratio).abs() < 1e-9, "{} {ratio}", low.ratio);
+        assert_eq!(at(&low), (dark, ("hue".to_owned(), hue)));
+        assert_ne!(hue, 295.0, "the default");
+        let scheme = if dark { "dark" } else { "light" };
+        assert_eq!(low.place(), format!("{scheme} at hue={hue}"));
+    }
+    let fixed = accent("light-dark(#c8102e, #ff453a)\n  ui.fill = oklch(0.5 0.1 hue)");
+    for low in [white_over(&fixed, "AccentColor"), accent_as_text(&fixed)] {
+        assert_eq!(low.unwrap().at, None);
     }
 }
 

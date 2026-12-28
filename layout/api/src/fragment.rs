@@ -87,7 +87,30 @@ impl Fragment {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// When the heights in a question for widths became known. Browsers do not ask a grid for its widths
+/// again for a percentage `min-height` alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeightKnown {
+    /// Before any widths, or there are none.
+    First,
+    /// After the first widths: a grid leaves out its percentage `min-height`.
+    Late,
+    /// After the first widths, from the rows of a grid with a maximum height: that minimum counts.
+    Limited,
+}
+
+impl HeightKnown {
+    /// For what is in a box with this style: a height that is a length is known at once.
+    pub fn inside(self, style: &crate::BoxStyle, calc: &crate::CalcTable) -> Self {
+        if style.size[1].is_auto() || style.size[1].reads_basis(calc) {
+            self
+        } else {
+            Self::First
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IntrinsicInput {
     pub writing: Writing,
     pub epoch: Epoch,
@@ -113,8 +136,28 @@ pub struct IntrinsicInput {
     /// The caller fits a nested table to these sizes, and does not add them to its own:
     /// the percentages of the table's columns count.
     pub fits_nested_table: bool,
+    pub height_known: HeightKnown,
 }
 impl IntrinsicInput {
+    /// A question about a box with nothing around it. There is no `Default`, so that whoever gives it
+    /// a height also says when that became known.
+    pub fn new(height_known: HeightKnown) -> Self {
+        Self {
+            writing: Writing::default(),
+            epoch: Epoch::default(),
+            env: EnvRevision::default(),
+            percent_basis: [None; 2],
+            orthogonal_flow: false,
+            stretch_fit: [None; 2],
+            definite_block: None,
+            ignore_preferred_inline_size: false,
+            ignore_preferred_block_size: false,
+            ignore_inline_bounds: false,
+            max_content_only: false,
+            fits_nested_table: false,
+            height_known,
+        }
+    }
     /// Strip fields that `node` and its subtree cannot read when computing intrinsic sizes.
     #[inline]
     pub fn normalize_for(
@@ -143,6 +186,11 @@ impl IntrinsicInput {
             && deps.available_block == 0
         {
             key.definite_block = None;
+        }
+        if deps.percentage[1] == 0 && deps.calc[1] == 0
+            || key.percent_basis[1].is_none() && key.definite_block.is_none()
+        {
+            key.height_known = HeightKnown::First;
         }
         if !has_leaf
             && style.leaf_sizing == crate::LeafSizing::Intrinsic

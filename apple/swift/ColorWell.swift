@@ -22,7 +22,11 @@ final class SceneColorWell: ScenePickerButton, UIColorPickerViewControllerDelega
     }
     if let target, !stillOwns(target, in: view, at: id) { close() }
     host = view
-    if identity != (id, node.generation) { choice = ColorChoice() }
+    let alpha = ColorChoice.supportsAlpha(snapshot.row(id, .formcontrol))
+    if identity != (id, node.generation) || alpha != choice.alpha {
+      choice = ColorChoice(alpha: alpha)
+      well.supportsAlpha = alpha
+    }
     identity = (id, node.generation)
     accessibilityLabel = snapshot.name(id)
     show(choice.take(snapshot.text(id)))
@@ -60,8 +64,8 @@ final class SceneColorWell: ScenePickerButton, UIColorPickerViewControllerDelega
   @objc private func openPicker() {
     guard picker == nil, let (owner, input) = presentation() else { return }
     let panel = UIColorPickerViewController()
-    panel.supportsAlpha = false
-    panel.selectedColor = UIColor(cgColor: ColorChoice.color(choice.current))
+    panel.supportsAlpha = choice.alpha
+    panel.selectedColor = UIColor(cgColor: ColorChoice.color(choice.current, alpha: choice.alpha))
     panel.title = accessibilityLabel
     panel.delegate = self
     panel.modalPresentationStyle = .popover

@@ -95,6 +95,36 @@ fn seeded_a_press_reaches_the_clipboard_the_browser_and_the_save_dialog() {
 }
 
 #[test]
+fn a_link_with_a_blank_target_opens_the_browser_and_leaves_the_route() {
+    let source = r##"routes nav:
+  home "/"
+  item "/item/:id"
+component App:
+  state id = "a b"
+  view:
+    column align-items="start":
+      link href="/item/1" testId="item":
+        text "Item"
+      link href=`https://web.example/${encodeURIComponent(id)}` target="_blank" testId="web":
+        text "Web"
+      text `${top(nav).name} ${top(nav).id}` testId="route"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut display = launch(Path::new("."), app(&[]), plan, None, || {});
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let browser = opened.clone();
+    display
+        .host
+        .on_browse(move |url| browser.borrow_mut().push(url.to_owned()));
+    click(&mut display, "item");
+    let route = display.host.text("route").unwrap();
+    assert!(route.starts_with("item "), "{route}");
+    click(&mut display, "web");
+    assert_eq!(opened.take(), ["https://web.example/a%20b"]);
+    assert_eq!(display.host.text("route"), Some(route));
+}
+
+#[test]
 fn seeded_enter_in_a_field_and_a_choice_count_as_a_press() {
     let (mut display, said) = start();
     click(&mut display, "field");

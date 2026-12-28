@@ -214,7 +214,7 @@ pub fn refusal(name: &str) -> Option<String> {
             "write `{name}(n)`: `Math.{name}(n)`, written as a function"
         ),
         // @ref LLP 1027.000 D1 — a draw is a pure function of a seed passed in.
-        "random" => "Contract has no ambient randomness: a draw comes from a seed passed to a pure function. For rolls in an expression, copy `roll(seed, k, n)` from contract/reference/docs/recipes/random-rolls.md: `1 + roll(time.seed, rolls, 6)` is a die, with `time` an `exactTime()` resource and `rolls` a counter in state; a deal or a shuffle is the data module's (contract/reference/docs/recipes/random-and-shuffle.md)".into(),
+        "random" => "Contract has no ambient randomness: a draw comes from a seed passed to a pure function. For rolls in an expression, copy `roll(seed, k, n)` from `contract vocab random-rolls`: `1 + roll(time.seed, rolls, 6)` is a die, with `time` an `exactTime()` resource and `rolls` a counter in state; a deal or a shuffle is the data module's (`contract vocab random-and-shuffle`)".into(),
         "String" => "write `x.toString()`, or a template, `` `${x}` ``".into(),
         "useState" | "useMemo" => format!(
             "Contract has no `{name}`. Use `state` for values an `action` updates and `derive` for computed values"

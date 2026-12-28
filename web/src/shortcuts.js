@@ -23,7 +23,9 @@ function claim(event) {
   const plain = !(event.ctrlKey || event.altKey || event.metaKey || event.shiftKey);
   if (plain && event.key === 'Escape' && 'popover' in root &&
       [...document.querySelectorAll(':popover-open')].some(panel => panel.popover !== 'manual')) return;
-  const field = target.isContentEditable || target.closest('input,textarea,select');
+  // A field keeps the keys that type or edit. Another chord with Control or Command is the app's.
+  const field = (target.isContentEditable || target.closest('input,textarea,select')) &&
+    (!(event.ctrlKey || event.metaKey) || /^([acvxyz]|arrow.*|home|end|page.*|backspace|delete|insert)$/i.test(event.key));
   const native = target.closest('button,summary,a[href],[role=button]')/*press-keys{*/ ??
     (target.matches('[data-exact-press]') ? target : null)/*}else{*//*}press-keys*/;
   if (plain && native && native !== pointerFocus &&
@@ -52,10 +54,9 @@ function claim(event) {
 root._claimShortcut = claim;
 document.addEventListener('keydown', claim);
 /*pads{*/
-// A browser reports the buttons of a standard controller in this order.
-const pads = ['A','B','X','Y','LeftShoulder','RightShoulder','LeftTrigger','RightTrigger','View','Menu',
-  'LeftThumbstick','RightThumbstick','DPadUp','DPadDown','DPadLeft','DPadRight'].map(name => 'Gamepad' + name);
+/*pad-names*/
 let padsDown = new Map(), padFrame = 0;
+const pressed = pad => pads.filter((_, i) => pad.buttons[i]?.pressed);
 function readPads() {
   const down = new Map();
   // As with a key, a frame that has the focus keeps the press.
@@ -63,8 +64,9 @@ function readPads() {
   // A person with a controller need not focus the dialog on top.
   const target = focus && focus !== document.body ? focus : [...document.querySelectorAll('dialog:modal')].at(-1) ?? document.body;
   for (const pad of navigator.getGamepads()) if (pad?.connected && pad.mapping === 'standard') {
-    down.set(pad.index, pads.filter((_, i) => pad.buttons[i]?.pressed));
-    if (heard) for (const key of down.get(pad.index)) if (!padsDown.get(pad.index)?.includes(key)) claim({
+    down.set(pad.index, pressed(pad));
+    const previous = padsDown.get(pad.index);
+    if (heard && previous) for (const key of down.get(pad.index)) if (!previous.includes(key)) claim({
       key, target, preventDefault() {}, getModifierState:() => false,
       shiftKey:false, ctrlKey:false, altKey:false, metaKey:false,
     });
@@ -72,8 +74,14 @@ function readPads() {
   padsDown = down;
   padFrame = down.size && requestAnimationFrame(readPads);
 }
-function startPads() { padFrame ||= requestAnimationFrame(readPads); }
-addEventListener('gamepadconnected', startPads);
+// A controller can arrive with buttons held. Only a later down edge is a press.
+function startPad(pad) {
+  if (!pad?.connected || pad.mapping !== 'standard') return;
+  padsDown.set(pad.index, pressed(pad));
+  padFrame ||= requestAnimationFrame(readPads);
+}
+addEventListener('gamepadconnected', event => startPad(event.gamepad));
+addEventListener('gamepaddisconnected', event => padsDown.delete(event.gamepad?.index));
 // A controller can connect before this script runs. A page can also be denied the API.
-try { if (navigator.getGamepads().some(Boolean)) startPads(); } catch {}
+try { navigator.getGamepads().forEach(startPad); } catch {}
 /*}else{*//*}pads*/

@@ -2,6 +2,8 @@
 
 Exact builds a native AppKit app for Macs with Apple silicon. `exact dev macos` runs it while you edit, and `exact build macos` writes an app bundle.
 
+A slider can set [a run-time dial](../forma.md#let-a-person-change-a-dial) with `setDial("hue", value)`. Add `persist` to the dial in `app.forma` to open in the saved colours.
+
 ## Install the tools
 
 On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact) and install Xcode. An app with an `app.ts` also needs the [TypeScript tools](../start.md#typescript-tools).
@@ -31,6 +33,10 @@ exact dev macos
 The first run can take a few minutes to compile a development host. Exact reuses a compatible host across apps, and a first `app.ts`, `copyText` or sound compiles nothing. An app that needs more than that host has, such as its own Swift, `store.rs`, `wakelock` or `overflow-wrap="anywhere"`, takes a few minutes once to compile another host, and the command names what the shared one lacks. After that, edits to Contract or `app.ts` take seconds. Run `exact why macos/publication` in the app directory to see what the last build reused.
 
 The app opens in its own window and relaunches after each saved change to the app. Saving a file that the app is not built from, such as a script in its folder, leaves it running. The keys from [Run the app](../start.md#run-the-app) work here too. Press `w` to serve the web build or `i` to add the iOS Simulator.
+
+To open one component with sample data, pass the exact name of a Contract `preview` from the app or one of its imports. From `apps/shop`, run `exact dev macos --preview "ProductCard · Regular"`. The window shows the sample card. Omitted action props do nothing. If an edit breaks the sample or changes its name, the last working window stays open until the selected name builds again.
+
+The Mac window uses its own size and system settings. To check the example at its declared size, appearance and text scale, run `contract previews app.contract --verify --json`. The `w` and `i` shortcuts still open the full app.
 
 The development copy keeps its data where the built app does, in `$HOME/Library/Application Support/<app.id>`.
 
@@ -131,6 +137,37 @@ component App:
 
 The menu item shows the button's label and shortcut and follows its `disabled` and `aria-checked`. It acts on the window in front. The values are `app`, `about`, `file`, `edit`, `view`, `go`, `window`, `help` and `menu(Title)` for a menu of your own. `separator` draws a line above the item.
 
+To make a submenu, place the button that opens a `role="menu"` popover. Here Message lists Reply and Move to. The folder buttons need no placement. AppKit lists them under Move to and updates that submenu when `folders` changes.
+
+```contract app.contract
+type Folder = {
+  id: string,
+  name: string,
+}
+
+component App:
+  state folders: Folder[] = [Folder(id="in", name="Inbox"), Folder(id="ar", name="Archive")]
+  state moved = ""
+  action move(id: string):
+    moved = id
+  view:
+    column:
+      button "Message" popovertarget="message-menu"
+      column popover="auto" role="menu" id="message-menu":
+        button "Reply" -exact-menu="menu(Message)" aria-keyshortcuts="Meta+R" press=move("reply")
+        hr
+        button "Move to" -exact-menu="separator menu(Message)" popovertarget="folders"
+      column popover="auto" role="menu" id="folders":
+        column role="group" aria-label="Folders":
+          for f in folders key=f.id:
+            button f.name aria-checked=(moved == f.id) press=move(f.id)
+        hr
+        button "Trash" aria-keyshortcuts="Meta+K" press=move("trash")
+      text moved
+```
+
+The `separator` on Move to draws the line in Message. Inside the submenu, use `hr` for a line and `role="group"` with `aria-label` for a section heading on macOS 14 and later. Press ⌘R to reply or ⌘K to move the message to Trash.
+
 With `only`, the item takes the button's place. The window has no button, no gap for it and no Tab stop. To dim the item, set `disabled`. To remove it, put the button inside `if`. iOS, Android and the web draw the button, and Linux and Windows refuse the word. To write the button for the Mac alone, put it inside `if page.platform == "macos":`, with `page` from `exactPage()`.
 
 With `alternate`, Option reveals the item in the place of the one above it. Write it directly after that button, in the same menu, with the same shortcut plus Alt. Both shortcuts work with the menu closed. When an editor or a standard command takes one shortcut, the menu hides both shortcut labels to keep the pair on one row. The other shortcut still works.
@@ -189,7 +226,7 @@ component App:
 
 - **View → Table View** (⌘2) shows the list as a native table. When `rows` names a `scroll`, each control in it that takes a press becomes a row, with its accessible name under Title and its other text under Details. To choose the columns, name a `table` with one `thead` row and give each `th` its own `id`. To hide a column for a while, set the same `display=(oneLevel ? "none" : "flex")` on its `th` and `td`. The order, the sort arrow and the widths that a person chose stay as they were, also after the app starts again.
 - **View → Focus Editor** (⌘3) moves the focus to `documentField`. **View → Reset Pane Widths** restores the widths that the app starts with.
-- **File → New Document from Selection** copies the title and the body into a new text document.
+- **File → New Document from Selection** copies the title and body into a new text document. Finish composing text first. If the focused field uses `change`, the command sends its edit to the app. If the app is still processing the edit, choose the command again when it becomes available.
 
 Write each `testId` as a literal, and use it once. `exact check macos` names a `testId` that is missing, repeated or on the wrong kind of element.
 
@@ -199,7 +236,11 @@ Write each `testId` as a literal, and use it once. `exact check macos` names a `
 exact build macos
 ```
 
-The build writes an ad hoc signed app bundle, `.exact/build/macos/<name>.app`, which runs on the Mac that built it. It also carries features that the app does not use, so that a later edit compiles nothing. Measure the size of a `--release` build, and give others only that one. Pass `--out <dir>` to write it elsewhere. The compiled host is kept in `work` inside that directory, so keep the directory between builds. If you remove it, the next build takes minutes again. The app's icon is the largest PNG in `icons` of `app.json`, taking one with the `any` purpose first. macOS 26 and later round the corners of a full square. Earlier versions show the picture as drawn.
+The build writes an ad hoc signed app bundle, `.exact/build/macos/<name>.app`, which runs on the Mac that built it. It also carries features that the app does not use, so that a later edit compiles nothing. Measure the size of a `--release` build, and give others only that one. A release links only what the app's own expressions need, so it compiles the host again, for some minutes, after an edit to an expression or to a value in one. Pass `--out <dir>` to write it elsewhere.
+
+Two exports of the same app to different `--out` directories share a compiler cache. Keep `.exact/build/macos/work` in the app’s directory between release builds. A development build can also reuse a host shared across apps. To find the Swift files for a particular build, read `result.compiler_work` in the `--json` output. It gives the directory the compiler used, even if both the app and the export directory contain a `work` folder. With `--plan` it is `null`.
+
+The app's icon is the largest PNG in `icons` of `app.json`, taking one with the `any` purpose first. macOS 26 and later round the corners of a full square. Earlier versions show the picture as drawn.
 
 To see in advance whether an app builds, run `exact build macos --plan`, with `--release` for a release. It works on any computer. It refuses the source that the build refuses, and lists what signing still needs.
 
@@ -227,7 +268,23 @@ macOS lets an app use that Keychain only when its signature names an identifier 
 
 ### Include a signed helper
 
-A direct release can carry one command-line tool that your Swift module runs. Put the executable in the app directory. In `app.json`, map it to a file directly under `Helpers/`. Keep ordinary files and directories under `Resources/`.
+To build a command-line tool from your data crate, put its source in `src/bin/companion.rs` beside the crate’s `src/lib.rs`. Declare the target name and the path clients should use in `app.json`.
+
+```json
+{
+  "rust": { "module": { "package": "example-data" } },
+  "host": {
+    "macos": {
+      "store": true,
+      "resources": [{ "bin": "companion", "to": "Helpers/mcp" }]
+    }
+  }
+}
+```
+
+Keep `Cargo.lock` beside the workspace manifest and fetch dependencies before building. `exact check macos` checks the target name without compiling it. Development builds and signed direct releases build the tool offline with the library’s Cargo settings. Both install it at `Contents/Helpers/mcp`. You can rename the Cargo target and update `bin` without changing that path. If a client still points into `Contents/MacOS`, update its registration in your app.
+
+For a tool you already built, use `from` in place of `bin`. Put the executable in the app directory. In `app.json`, map it to a file directly under `Helpers/`. Keep ordinary files and directories under `Resources/`.
 
 ```json
 {
@@ -245,7 +302,7 @@ Supply a single arm64 macOS executable with execute permission and a deployment 
 
 Run `exact check macos` with the file in place. This checks the helper for a signed direct release. If you specify `--unsigned` or a different `--profile`, the check refuses the mapping. A build plan checks the selected build mode without opening the file.
 
-Use `exact build macos --release --profile direct` to test locally. For distribution, add the signing and notarization flags above. Exact signs the helper before the app with the same identity and keeps the app’s entitlements on the app. Development builds, other distribution profiles and `--unsigned` require removing the helper mapping.
+Use `exact build macos --release --profile direct` to test locally. For distribution, add the signing and notarization flags above. Exact signs the helper before the app with the same identity and keeps the app’s entitlements on the app. Development builds accept only the Cargo form. Other distribution profiles and `--unsigned` refuse both forms.
 
 In Swift, use `Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/speech")` as the executable URL. Your module owns the process, its pipes and shutdown. Ship a new app build to change the helper.
 
@@ -264,7 +321,7 @@ Run the executable in a built app with these flags to press, type and resize wit
 | `--exact-probe <report.json>` | Writes a report when the script ends: the `texts` of every mounted screen, also of one that a pushed screen or another tab hides, `focused_test_id`, `dialogs_open`, the window size and the script's result. The other flags in this table except `--exact-background` need it. Without it they make the app exit with status 1. |
 | `--exact-script '<steps>'` | Runs the [steps](#script-steps) in order. |
 | `--exact-snapshot-png <image.png>` | Saves a picture of the page before the report is written, with any open dialog. A sheet, dialog or popover with a window of its own, as without `--exact-background`, is in the picture alone. A transition that is still running appears at its end, so watch it on the screen. |
-| `--exact-background` | Runs without showing a window. Such a run cannot show system prompts: a module's `present` operation needs a visible window in the active app and is refused with `busy`. A `CADisplayLink` that a module takes from its view never fires, so step its animation from a timer in such a run. The system runs no animation in a window that is not on screen and draws its switches grey, as in an inactive window, so check both without this flag. |
+| `--exact-background` | Runs without showing a window. Such a run cannot show system prompts: a module's `present` operation needs a visible window in the active app and is refused with `busy`. Until the person has answered the request for notifications in a normal run, `scheduleLocal` with `requestPermission=true` fails with `PermissionDenied` here and leaves the choice open. A module of the app that asks for a permission itself should not do so in such a run, because macOS can keep the missing answer as a refusal. A `CADisplayLink` that a module takes from its view never fires, so step its animation from a timer in such a run. The system runs no animation in a window that is not on screen and draws its switches grey, as in an inactive window, so check both without this flag. |
 | `--exact-exit-after-probe` | Quits after the report is written. The exit status is 1 if the script missed a step. |
 | `--exact-settings-dir <dir>` | Keeps `persist` state in [a directory you choose](../data.md#isolate-a-packaged-macos-probe). |
 
@@ -318,7 +375,7 @@ Separate the steps with `;`. The pages of other tabs and the pages under the top
 | `focus:<testId>`, `blur:<testId>` | Moves the focus to the element, or away from the element that has it. |
 | `select:<testId>:<value>`, `range:<testId>:<number>`, `toggle:<testId>` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `shortcut:<chord>` | Presses the enabled element whose `aria-keyshortcuts` has the chord, such as `shortcut:Meta+Shift+K`. `cmd` and `command` also mean `Meta`, and case does not matter. While a field is being edited, it keeps its own keys, such as `Meta+Z` and `Meta+A`, and the step is missed. |
-| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the window, without modifiers. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
+| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the app's own key listeners and commands, without modifiers. It types nothing into a field: write `type`, `submit` or `tab` for that. The step is missed if a field has the focus and nothing in the app took the key. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
 | `tab`, `tab:back` | Moves the focus to the next control or the previous one, as Tab and Shift-Tab do, also in an open sheet. |
 | `back` | Goes back a page, as the toolbar’s Back button and ⌘[ do. |
 | `scroll:<testId>:<points>`, `scroll-settle:<testId>` | Scrolls to an offset, or ends the scroll. |
@@ -355,7 +412,7 @@ Send one JSON object per connection, on one line. The reply is one line of JSON.
 | `{"op":"scroll","testId":"notes","deltaY":240}` | Scrolls by a distance in points. A positive number shows content further down, or further right in a horizontal list. Use `offset` in place of `deltaY` to go to a position. |
 | `{"op":"press","testId":"save"}` | Presses the element, as the step `press:save` does. |
 | `{"op":"type","testId":"name","text":"Ada"}`, `{"op":"submit","testId":"name"}` | Replaces the text of a field, or submits the field as Enter does. The text can contain `;`. |
-| `{"op":"key","key":"j"}` | Sends a key-down event without modifiers. Add `"keyCode":53` for a key without a character, such as Escape. A chord such as ⌘K has no command here. Use the step `shortcut:Meta+K` of [`--exact-script`](#script-steps). |
+| `{"op":"key","key":"j"}` | Sends a key-down event without modifiers, as the step `key:j` does. `ok` is `false` if nothing in the app took it. Add `"keyCode":53` for a key without a character, such as Escape. A chord such as ⌘K has no command here. Use the step `shortcut:Meta+K` of [`--exact-script`](#script-steps). |
 | `{"op":"select","testId":"size","value":"m"}`, `{"op":"range","testId":"volume","value":4}`, `{"op":"toggle","testId":"done"}` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `{"op":"open","url":"/notes/3"}`, `{"op":"back"}` | Opens a URL of the app, or goes back a page. |
 | `{"op":"show"}` | Returns the `url`, the `texts` of every mounted screen, `view_count` and `revision`, a number that grows with each change of the page. The commands above that act on the page return the same. An action can finish after its reply, so send `show` until the text you expect is there. |
@@ -1035,6 +1092,214 @@ Use `self.context.present` to [show an `NSSavePanel` as a sheet](https://develop
 A response of `.OK` confirms only the destination. Copy the ZIP to `panel.url` off the main thread and wait for the write to finish before returning `true` and releasing the prepared file.
 
 Return `false` on `.cancel`. If the destination is missing or the write fails, throw an error so Contract sees `failed(copied)`. Keep the prepared ZIP in both cases so the user can retry.
+
+## Preview a document
+
+On macOS, Space in a list can open [Quick Look](https://developer.apple.com/documentation/quicklookui/qlpreviewpanel), with the preview following the selection. On iOS, a button can show the selected document. A module of your app keeps the files and Contract passes their IDs.
+
+```json app.json
+{
+  "app": { "id": "org.example.library", "name": "Library" },
+  "packages": ["local/preview"],
+  "assets": ["assets/documents"]
+}
+```
+
+```contract modules/preview/module.contract
+module:
+  present preview(id: string) -> boolean
+  async togglePreview(id: string) -> boolean
+  async followPreview(id: string) -> boolean
+```
+
+The [selection of the list](../interactions.md#long-and-grouped-lists) is the key of one row. The arrow keys change it, and `follow` then gives the new ID to an open preview. `keydown` is on the list, so Space in the search field types a space.
+
+```contract app.contract
+use followPreview, preview, togglePreview from "local/preview"
+
+type Document = { id: string, title: string }
+
+component App:
+  state documents: Document[100] = [
+    Document(id="budget", title="Budget"),
+    Document(id="minutes", title="Minutes"),
+    Document(id="letter", title="Letter"),
+  ]
+  state query = ""
+  state selected: string? = none
+  derive shown = documents.filter(d => d.title.toLowerCase().includes(query.toLowerCase()))
+  derive chosen = selected ?? ""
+  mutation opened as shape bool
+  mutation panel as shape bool
+  task follow key=chosen:
+    change(followSelection)
+  action followSelection:
+    if chosen != "":
+      send panel = followPreview(id=chosen)
+  action pressed(key: string):
+    if key == " " && chosen != "":
+      send panel = togglePreview(id=chosen)
+  action open:
+    send opened = preview(id=chosen)
+  view:
+    column padding=24 gap=12:
+      input bind=query placeholder="Search" aria-label="Search" testId="search"
+      list virtualized=true bind=selected keydown=pressed height=240:
+        for d in shown key=d.id:
+          button d.title height=48 background-color=(selected == some(d.id) ? "-exact-fill" : "transparent") testId=d.id
+      button "Preview" press=open disabled=(chosen == "" || pending(opened)) testId="preview"
+      if failed(opened) || failed(panel):
+        text "This document cannot be shown." role="alert" testId="failed"
+```
+
+Put `budget.txt`, `minutes.txt` and `letter.txt` in `assets/documents`. To show files from another place, such as a folder of your app, change this function. An error that it throws sets `failed(opened)` or `failed(panel)`.
+
+```swift modules/preview/apple/Documents.swift
+import ExactModules
+import Foundation
+
+func documentFile(_ id: String) throws -> URL {
+  guard
+    let file = Bundle.main.url(
+      forResource: id, withExtension: "txt", subdirectory: "assets/documents")
+  else { throw ModuleCallError.declaredRefusal(reason: "No document has the ID \(id).") }
+  return file
+}
+```
+
+An app has one preview panel. It [looks for its controller](https://developer.apple.com/documentation/quicklookui/qlpreviewpanel/updatecontroller()) among the responders of the active window, so the module adds one after the window. It takes it out when the window closes and in `destroy()`.
+
+```swift modules/preview/macos/Preview.swift
+import ExactAppModules
+import ExactModules
+import QuickLookUI
+
+final class PreviewModule: ExactModule {
+  private var control: PreviewControl?
+
+  func preview(context: CallContext, args: LocalPreview_PreviewArgs) async throws -> Bool {
+    try show(args.id, context)
+    return true
+  }
+
+  func togglePreview(
+    context: CallContext, args: LocalPreview_TogglePreviewArgs
+  ) async throws -> Bool {
+    if let panel = control?.panel {
+      panel.orderOut(nil)
+      return false
+    }
+    try show(args.id, context)
+    return true
+  }
+
+  func followPreview(
+    context: CallContext, args: LocalPreview_FollowPreviewArgs
+  ) async throws -> Bool {
+    guard let control, let panel = control.panel else { return false }
+    control.file = try documentFile(args.id)
+    panel.reloadData()
+    return true
+  }
+
+  override func destroy() {
+    control?.remove()
+    control = nil
+  }
+
+  private func show(_ id: String, _ call: CallContext) throws {
+    let file = try documentFile(id)
+    let control = try control ?? PreviewControl(self.context.window(call))
+    self.control = control
+    control.file = file
+    let panel = QLPreviewPanel.shared()!
+    panel.updateController()
+    panel.reloadData()
+    panel.makeKeyAndOrderFront(nil)
+  }
+}
+
+/// Quick Look asks the responders of the active window, from the focused view outwards, for one
+/// that controls its panel. This one comes after the window.
+private final class PreviewControl: NSResponder, @MainActor QLPreviewPanelDataSource,
+  @MainActor QLPreviewPanelDelegate
+{
+  var file: URL?
+  private weak var window: NSWindow?
+
+  init(_ window: NSWindow) {
+    self.window = window
+    super.init()
+    nextResponder = window.nextResponder
+    window.nextResponder = self
+    // A window that closes takes the panel from this controller before `destroy()` runs.
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(remove), name: NSWindow.willCloseNotification, object: window)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  /// The panel while it shows a document of this window.
+  var panel: QLPreviewPanel? {
+    guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
+      panel.isVisible, panel.currentController as? PreviewControl === self
+    else { return nil }
+    return panel
+  }
+
+  /// A window does not retain its next responder, so take this one out before it goes.
+  @objc func remove() {
+    let open = panel
+    let chain = window.map { sequence(first: $0 as NSResponder, next: \.nextResponder) }
+    chain?.first { $0.nextResponder === self }?.nextResponder = nextResponder
+    open?.updateController()
+    open?.orderOut(nil)
+  }
+
+  override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+
+  override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    MainActor.assumeIsolated {
+      panel.dataSource = self
+      panel.delegate = self
+    }
+  }
+
+  override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    MainActor.assumeIsolated {
+      panel.dataSource = nil
+      panel.delegate = nil
+    }
+  }
+
+  func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { file == nil ? 0 : 1 }
+
+  func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
+    file as NSURL?
+  }
+
+  /// The panel has the keys. Its Up and Down belong to the list, as if the window had them.
+  func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+    guard event.type == .keyDown, let window,
+      event.specialKey == .upArrow || event.specialKey == .downArrow,
+      let key = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: event.modifierFlags,
+        timestamp: event.timestamp, windowNumber: window.windowNumber, context: nil,
+        characters: event.characters ?? "",
+        charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
+        isARepeat: event.isARepeat, keyCode: event.keyCode)
+    else { return false }
+    window.sendEvent(key)
+    return true
+  }
+}
+```
+
+While the panel is open it has the keys. `previewPanel(_:handle:)` makes a new event with the app window's number for each Up and Down, because the event it gets belongs to the panel. Space and Escape close the panel without a call to the delegate, and the list still has the focus.
+
+On macOS, `preview` answers as soon as the panel is open. On iOS it answers when the person closes the preview.
+
+For iOS, add [`modules/preview/ios/Preview.swift`](ios.md#preview-a-document).
 
 ## Export several files
 

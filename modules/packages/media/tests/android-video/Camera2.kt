@@ -76,17 +76,24 @@ class CameraDevice(val id: String, val callback: StateCallback) {
         abstract fun onError(device: CameraDevice, error: Int)
     }
 
-    companion object { const val TEMPLATE_RECORD = 3 }
+    companion object {
+        const val TEMPLATE_RECORD = 3
+        const val TEMPLATE_STILL_CAPTURE = 2
+        const val TEMPLATE_PREVIEW = 1
+    }
 
+    var onConfigure: () -> Unit = {}
     var closed = false
     var rate: Range<Int>? = null
-    var target: Surface? = null
+    var targets = emptyList<Surface>()
+    val target get() = targets.lastOrNull()
 
     fun createCaptureRequest(template: Int) = CaptureRequest.Builder()
     fun createCaptureSession(session: SessionConfiguration) {
         check(!closed)
+        onConfigure()
         rate = session.sessionParameters?.rate
-        session.executor.execute { session.callback.onConfigured(CameraCaptureSession(this)) }
+        session.executor.execute { session.callback.onConfigured(CameraCaptureSession(this, session.outputs.map { it.surface })) }
     }
     fun close() {
         closed = true
@@ -94,28 +101,42 @@ class CameraDevice(val id: String, val callback: StateCallback) {
     }
 }
 
-class CameraCaptureSession(private val device: CameraDevice) {
+class CameraCaptureSession(private val device: CameraDevice, private val outputs: List<Surface>) {
     abstract class StateCallback {
         abstract fun onConfigured(ready: CameraCaptureSession)
         abstract fun onConfigureFailed(failed: CameraCaptureSession)
     }
 
-    fun setRepeatingRequest(request: CaptureRequest, callback: Any?, handler: Handler) {
+    fun close() {
+        if (outputs == device.targets) device.targets = emptyList()
+    }
+    fun capture(request: CaptureRequest, callback: Any?, handler: Handler) {
+        check(request.targets == outputs)
+        outputs.single().capture()
+    }
+    fun setRepeatingRequest(request: CaptureRequest, callback: Any?, handler: Handler?) {
         check(request.rate == device.rate)
-        device.target = request.target
-        request.target?.events?.add("pictures")
+        check(request.targets.toSet() == outputs.toSet())
+        device.targets = request.targets
+        for (target in request.targets) target.events.add("pictures")
     }
 }
 
-class CaptureRequest(val rate: Range<Int>?, val target: Surface?) {
+class CaptureRequest(val rate: Range<Int>?, val targets: List<Surface>) {
     class Key<T>
-    companion object { val CONTROL_AE_TARGET_FPS_RANGE = Key<Range<Int>>() }
+    companion object {
+        val CONTROL_AE_TARGET_FPS_RANGE = Key<Range<Int>>()
+        val JPEG_QUALITY = Key<Byte>()
+        val JPEG_ORIENTATION = Key<Int>()
+    }
 
     class Builder {
         private var rate: Range<Int>? = null
-        private var target: Surface? = null
-        fun addTarget(surface: Surface) { target = surface }
+        private val targets = mutableListOf<Surface>()
+        fun addTarget(surface: Surface) { targets.add(surface) }
+        fun set(key: Key<Int>, value: Int) { check(value == 0) }
+        fun set(key: Key<Byte>, value: Byte) { check(value.toInt() == 100) }
         fun set(key: Key<Range<Int>>, value: Range<Int>) { rate = value }
-        fun build() = CaptureRequest(rate, target)
+        fun build() = CaptureRequest(rate, targets)
     }
 }

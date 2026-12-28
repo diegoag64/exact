@@ -55,3 +55,7 @@ component Links:
             button "Next" testId="next" press=move
           text "Preferences panel"
           text `Shared ${shares}`
+          if top(nav).name == "preferences" && page.name == "":
+            link "Details" href="/privacy" testId="detail"
+      link "New Tab" href="/preferences" window="tab" aria-keyshortcuts="Meta+T"
+      link "New Window" href="/preferences" window="separate" aria-keyshortcuts="Meta+N"

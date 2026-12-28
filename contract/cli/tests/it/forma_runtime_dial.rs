@@ -127,18 +127,14 @@ fn a_saved_plan_needs_the_same_host_for_a_runtime_dial() {
     let input = app.0.join("app.plan");
     let (plan, map) = contract::compile_path_mapped(&entry).unwrap();
     let saved = Plan::decode(&plan.encode()).unwrap();
-    let preview = contract::CompileSession::new()
+    contract::CompileSession::new()
         .check_target(&entry, None, &mut Default::default())
-        .err()
-        .expect("the preview cannot show a runtime dial");
-    assert_eq!(preview.len(), 1);
-    assert_eq!(preview[0].id, "forma-dial-target");
-    assert_eq!(preview[0].span.line, 4);
+        .unwrap();
 
     for &target in contract::MODULE_TARGETS {
         let source = contract::check_plan_target(&plan, target, Some(&map), &entry);
         let decoded = contract::check_plan_target(&saved, target, None, &input);
-        if ["web", "linux", "android", "windows"].contains(&target) {
+        if target != "tvos" {
             source.unwrap();
             decoded.unwrap();
             continue;
@@ -152,6 +148,11 @@ fn a_saved_plan_needs_the_same_host_for_a_runtime_dial() {
         );
         assert_eq!(authored.span.line, 4);
         assert_eq!(loaded.id, authored.id);
+        assert!(
+            authored.message.ends_with("Remove `runtime` and `setDial`"),
+            "{}",
+            authored.message
+        );
         assert_eq!(loaded.message, authored.message);
         assert_eq!(loaded.file.as_deref(), Some(input.as_path()));
         assert_eq!(loaded.span.line, 0);
@@ -506,5 +507,25 @@ fn set_dial_where_a_value_belongs_is_refused_without_a_run_time_dial_too() {
     for design in [&design, DESIGN] {
         let r = boot(App::new("setter", design, app).compile().unwrap());
         assert_eq!(text(&r, "text"), "own b");
+    }
+}
+
+#[test]
+fn the_root_of_a_scene_has_the_accent_that_follows_a_dial() {
+    let follows = "light-dark(oklch(0.54 0.15 hue), oklch(0.8 0.15 hue))";
+    let fixed = "light-dark(#0088ff, #0091ff)";
+    for (accent, root, count) in [
+        (follows, "", 1),
+        (follows, " accent-color=\"#e0218a\"", 1),
+        (fixed, "", 0),
+    ] {
+        let design = format!("{DESIGN}  AccentColor = {accent}\n");
+        let view = format!("component App:\n  view:\n    column background-color=\"bg.page\"{root}:\n      column:\n        text \"A\"\n");
+        let plan = App::new("root-accent", &design, &view).compile().unwrap();
+        let id = exact_kernel_style::StyleId::AccentColor as u16;
+        let accents = (plan.bindings.iter())
+            .filter(|b| b.kind == exact_plan::BindingKind::Style && b.id == id)
+            .count();
+        assert_eq!(accents, count, "{accent} {root}");
     }
 }

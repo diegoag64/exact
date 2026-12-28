@@ -20,6 +20,8 @@ component App
     trace = trace + "B"
   action cancel
     trace = trace + "C"
+  action over(inside: bool)
+    trace = trace + "H"
   action disable
     trace = trace + "T"
     blocked = true
@@ -38,7 +40,7 @@ component App
       for e in stack(nav) key=e.id
         column navigationKey=`${e.id}`
           if e.name == "home"
-            button "Act" press=act testId="act"
+            button "Act" press=act hover=over testId="act"
             button "Due" press=DUE testId="due"
             button "Off" press=act disabled=true testId="off"
             column inert=hidden
@@ -180,38 +182,58 @@ fn a_blur_posted_before_the_host_refuses_a_revision_is_dropped_during_recovery()
     assert_eq!(trace(&h.engine), "!A");
 }
 
+/// `DUE` beside two canvases whose first drawings have arrived one by one, which puts the canvas
+/// revision, also returned, two ahead of the core revision.
 #[cfg(all(exact_canvas_draw, feature = "canvas-draw"))]
-#[test]
-fn a_blur_on_a_drawing_is_judged_at_its_translated_revision() {
+fn drawing(work: &str) -> (CoreDrawing, u64) {
     use exact_engine_api::{DrawList, DrawSession, Draws, Reply};
-    let source = DUE.replace("DUE", "disable").replace(
+    let source = DUE.replace("DUE", work).replace(
         "            text trace",
-        "            canvas surface=chart(1) width=120 height=80\n            text trace",
+        "            canvas surface=chart(1) width=120 height=80
+            canvas surface=chart(2) width=120 height=80
+            text trace",
     );
-    for (ahead, verdict, seen) in [(0, Verdict::Accepted, "!TB"), (1, Verdict::Dropped, "!T")] {
-        let core = Host::new(&contract::compile(&source).unwrap()).engine;
-        let draws = DrawSession::new(7).advance();
-        let mut e = CoreDrawing::new(core, draws, &["chart"], 1.).unwrap();
-        e.set_captured_mode(true, true);
-        e.open("/").unwrap();
-        let present = |e: &mut CoreDrawing| {
-            let frame = e.take_canvas_revision().unwrap().unwrap();
-            e.acknowledge_canvas(&frame.acknowledgement);
-            frame.scene.header.revision
-        };
-        present(&mut e);
-        let draw = e.take_draws().unwrap().pop().unwrap();
+    let mut core = Host::new(&contract::compile(&source).unwrap()).engine;
+    core.install_field_submit();
+    core.install_key_receiver();
+    core.install_hover_receiver();
+    let draws = DrawSession::new(7).advance();
+    let mut e = CoreDrawing::new(core, draws, &["chart"], 1.).unwrap();
+    e.set_captured_mode(true, true);
+    e.open("/").unwrap();
+    let mut outer = present(&mut e);
+    for draw in e.take_draws().unwrap() {
         let reply = Reply::Drawn(Ok(DrawList {
             lists: vec![],
             wants_frame: false,
         }));
         assert_eq!(e.deliver(&draw.capability, reply), Verdict::Accepted);
-        let outer = present(&mut e);
-        let mut find = |id: &str| match e.sync(Question::Find { test_id: id.into() }) {
-            Ok(Answered::Node(Some(node))) => node,
-            _ => panic!("missing {id}"),
-        };
-        let (node, due) = (find("field"), find("due"));
+        outer = present(&mut e);
+    }
+    (e, outer)
+}
+
+#[cfg(all(exact_canvas_draw, feature = "canvas-draw"))]
+fn present(e: &mut CoreDrawing) -> u64 {
+    let frame = e.take_canvas_revision().unwrap().unwrap();
+    e.acknowledge_canvas(&frame.acknowledgement);
+    frame.scene.header.revision
+}
+
+#[cfg(all(exact_canvas_draw, feature = "canvas-draw"))]
+fn find(e: &mut CoreDrawing, id: &str) -> Node {
+    match e.sync(Question::Find { test_id: id.into() }) {
+        Ok(Answered::Node(Some(node))) => node,
+        _ => panic!("missing {id}"),
+    }
+}
+
+#[cfg(all(exact_canvas_draw, feature = "canvas-draw"))]
+#[test]
+fn a_blur_on_a_drawing_is_judged_at_its_translated_revision() {
+    for (ahead, verdict, seen) in [(0, Verdict::Accepted, "!TB"), (1, Verdict::Dropped, "!T")] {
+        let (mut e, outer) = drawing("disable");
+        let (node, due) = (find(&mut e, "field"), find(&mut e, "due"));
         let scene = e.view.scene.snapshot();
         assert!(outer > scene.header.revision);
         let generation = scene.item(node).unwrap().node.generation;
@@ -224,5 +246,89 @@ fn a_blur_on_a_drawing_is_judged_at_its_translated_revision() {
         assert_eq!(e.run(), Verdict::Accepted);
         assert_eq!(e.run(), verdict, "ahead={ahead}");
         assert_eq!(trace(&e), seen, "ahead={ahead}");
+    }
+}
+
+/// A canvas revision counts apart from the core revisions, so an old one can equal a core
+/// revision that the controls have on screen.
+#[cfg(all(exact_canvas_draw, feature = "canvas-draw"))]
+#[test]
+fn an_input_from_an_old_canvas_reaches_no_control_at_the_equal_core_revision() {
+    type Input = fn(Target) -> Event;
+    let cases: [(&str, Input, &str); 5] = [
+        ("act", |t| Event::Press { node: t.node }, "A"),
+        ("field", |t| native(Blur)(t), "B"),
+        ("field", |t| native(Key)(t), "K"),
+        ("check", |t| native(ControlChange)(t), "K"),
+        ("name", |target| Event::Submit { target }, "A"),
+    ];
+    for (name, input, heard) in cases {
+        let (mut e, mut outer) = drawing("act");
+        let act = find(&mut e, "act");
+        let mut seen = String::from("!");
+        for _ in 0..3 {
+            assert_eq!(e.post(Event::Press { node: act }), Verdict::Queued);
+            assert_eq!(e.run(), Verdict::Accepted);
+            outer = present(&mut e);
+            seen.push('A');
+        }
+        let node = find(&mut e, name);
+        let scene = e.view.scene.snapshot();
+        let core = scene.header.revision;
+        let generation = scene.item(node).unwrap().node.generation;
+        assert!(
+            core < outer - 1,
+            "the canvas on screen and the one before it are later"
+        );
+        for (revision, verdict) in [
+            (core, Verdict::Dropped),
+            (outer - 1, Verdict::Accepted),
+            (outer, Verdict::Accepted),
+        ] {
+            let shown = e.shown_identity();
+            let event = input(Target::new(revision, node, generation));
+            let posted = e.post_shown(shown, revision, generation, event);
+            assert_eq!(posted, Verdict::Queued, "{name}");
+            assert_eq!(e.run(), verdict, "{name} {revision}");
+            if verdict == Verdict::Accepted {
+                seen.push_str(heard);
+            }
+            assert_eq!(trace(&e), seen, "{name} {revision}");
+        }
+    }
+}
+
+/// The pointer can leave a control in a canvas that the host then refuses, or that is no longer on
+/// screen. The leave still ends the hover, and nothing else from that canvas arrives.
+#[cfg(all(exact_canvas_draw, feature = "canvas-draw"))]
+#[test]
+fn an_end_from_a_refused_or_an_old_canvas_arrives() {
+    for refuses in [true, false] {
+        let (mut e, first) = drawing("act");
+        let act = find(&mut e, "act");
+        let generation = e.node_generation(act).unwrap();
+        let mut lost = first;
+        for turn in 0..3 {
+            assert_eq!(e.post(Event::Press { node: act }), Verdict::Queued);
+            assert_eq!(e.run(), Verdict::Accepted);
+            if refuses && turn == 2 {
+                let frame = e.take_canvas_revision().unwrap().unwrap();
+                lost = frame.scene.header.revision;
+                assert_eq!(e.refuse_canvas(&frame.acknowledgement), Verdict::Accepted);
+            } else {
+                present(&mut e);
+            }
+        }
+        for (kind, verdict, seen) in [
+            (HoverEnter, Verdict::Dropped, "!AAA"),
+            (HoverLeave, Verdict::Accepted, "!AAAH"),
+        ] {
+            let shown = e.shown_identity();
+            let event = native(kind)(Target::new(lost, act, generation));
+            let posted = e.post_shown(shown, lost, generation, event);
+            assert_eq!(posted, Verdict::Queued);
+            assert_eq!(e.run(), verdict, "{kind:?} refuses={refuses}");
+            assert_eq!(trace(&e), seen, "{kind:?} refuses={refuses}");
+        }
     }
 }

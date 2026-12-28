@@ -16,15 +16,18 @@ macro_rules! declarations {
 
 /// Every declaration with operations. A view has no call to bind.
 pub(super) const DECLARATIONS: &[(&str, &str)] = declarations![
+    "app-icon",
     "auth-session",
     "background",
     "barcode-scanner",
+    "bluetooth",
     "clipboard",
     "contacts",
     "device",
     "dictionary",
     "in-app-browser",
     "keyboard",
+    "language-model",
     "local-auth",
     "local-server",
     "location",

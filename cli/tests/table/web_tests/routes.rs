@@ -131,3 +131,51 @@ test "a value that names the other route is refused":
         .collect();
     assert_eq!(lines, [("verify.false", 22)], "{:#?}", out.findings);
 }
+
+const SEARCH_TAB: &str = include_str!("../../../../host/linux/tests/support/search_tab.contract");
+
+#[test]
+fn hosts_that_draw_the_tabs_accept_a_search_tab() {
+    let check = |host: &str, source: &str| {
+        let manifest = br#"{"app":{"id":"example.test","name":"Test"}}"#;
+        let files: Files = &[("app.json", manifest), ("app.contract", source.as_bytes())];
+        run(&format!("exact check {host}"), files).0
+    };
+    for host in ["web", "linux", "windows"] {
+        let out = check(host, SEARCH_TAB);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        for rel in ["nofollow", "search nofollow"] {
+            let out = check(
+                host,
+                &SEARCH_TAB.replace("\"search\"", &format!("\"{rel}\"")),
+            );
+            let refused = out
+                .findings
+                .iter()
+                .any(|f| f.message.to_lowercase().contains("rel"));
+            assert!(refused, "{host}: {rel}: {:?}", out.findings);
+            assert_eq!(out.exit_code, 1, "{host}: {rel}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "launches a browser"]
+fn a_search_tab_opens_and_leaves_like_any_other_in_a_browser() {
+    let suite = br#"test "to the search tab and back":
+  tap "card-library"
+  expect text "route" == "card"
+  tap "find"
+  expect text "route" == "find"
+  tap "library"
+  expect text "route" == "card"
+"#;
+    let manifest = br#"{"app":{"id":"example.test","name":"Test"}}"#;
+    let files: Files = &[
+        ("app.json", manifest),
+        ("app.contract", SEARCH_TAB.as_bytes()),
+        ("app.test.contract", suite),
+    ];
+    let (out, _) = run("exact test web", files);
+    assert_eq!(out.exit_code, 0, "{:#?}", out.findings);
+}

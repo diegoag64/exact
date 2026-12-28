@@ -2,8 +2,8 @@
 use super::{encode::describe, *};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_io_surface::{
-    IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace, kIOSurfaceHeight,
-    kIOSurfacePixelFormat, kIOSurfaceWidth,
+    IOSurfacePurgeabilityState as Purgeable, IOSurfaceRef, kIOSurfaceBytesPerElement,
+    kIOSurfaceColorSpace, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
 };
 use objc2_quartz_core::CALayer;
 
@@ -42,6 +42,26 @@ impl LayerMemory {
     /// Whether the window system, or a layer of this process, still reads it.
     pub fn is_in_use(&self) -> bool {
         self.0.is_in_use()
+    }
+
+    /// Lets the system take the memory when it is short of it, and counts it no longer as the
+    /// process's own. Until [`Self::hold`] nothing may draw into it or read it. False if the
+    /// system refuses.
+    pub fn let_go(&self) -> bool {
+        self.set(Purgeable::PurgeableVolatile).is_some()
+    }
+
+    /// Keeps the memory from now on. Whether it has the pixels that it had at [`Self::let_go`].
+    pub fn hold(&self) -> bool {
+        self.set(Purgeable::PurgeableNonVolatile) == Some(Purgeable::PurgeableVolatile)
+    }
+
+    /// The state before, or none if the system refuses.
+    fn set(&self, state: Purgeable) -> Option<Purgeable> {
+        let mut before = 0;
+        // SAFETY: `before` is a number of its own.
+        let answer = unsafe { self.0.set_purgeable(state.bits(), &mut before) };
+        (answer == 0).then_some(Purgeable::from_bits_retain(before))
     }
 
     /// Makes `layer` show it. The caller waits until the GPU has drawn it.

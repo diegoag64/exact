@@ -77,6 +77,17 @@ fn input_labels() {
 }
 
 #[test]
+#[ignore = "asks the focused control and its AppKit window to cancel selection"]
+fn accessibility_cancel() {
+    exercise_list_fixture(
+        false,
+        "Cancel",
+        include_str!("cancel.contract"),
+        include_str!("CancelWindow.swift"),
+    );
+}
+
+#[test]
 #[ignore = "reads the value of a button beside its name in an AppKit window"]
 fn button_value() {
     exercise_list_fixture(

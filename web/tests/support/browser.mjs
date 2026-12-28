@@ -2,10 +2,43 @@ import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {suiteBrowser} from '../../../tools/browser/launch.mjs';
+import {cdpBrowser, suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {tool} from '../../../tools/browser/paths.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+
+// Turn cases start with a fresh target. A lost pipe fails the active case, and
+// the next case needs a context on the replacement browser.
+export async function turnBrowser(options, receive) {
+  async function connect() {
+    const browser = await cdpBrowser(options);
+    if (receive) browser.cdp.listeners.push(receive);
+    return browser;
+  }
+  let current = await connect();
+  function detach() {
+    if (!receive) return;
+    const listeners = current.cdp.listeners;
+    const index = listeners.indexOf(receive);
+    if (index >= 0) listeners.splice(index, 1);
+  }
+  return {
+    get cdp() { return current.cdp; },
+    get browserContextId() { return current.browserContextId; },
+    async page() {
+      if (current.cdp.closed) {
+        console.error(current.cdp.closed, ...current.lines.slice(-3));
+        detach();
+        current = await connect();
+      }
+      return current.page();
+    },
+    close() {
+      detach();
+      return current.close();
+    },
+  };
+}
 
 let publisher;
 /** The publisher of this checkout. Cargo looks for changes only once, because that takes seconds. */
@@ -46,15 +79,15 @@ export async function withBrowserApp(name, check) {
   }
 }
 
-/** Publishes a fresh app with one Web module for the duration of the check. */
-export function withWebModule(name, implementation, contract, check) {
+/** Publishes a fresh app with one Web module for the duration of the check. `options` go to `publishedPage`. */
+export function withWebModule(name, implementation, contract, check, options) {
   return withBrowserApp(name.toLowerCase(), async (app, browser) => {
     const manifest = {app: {id: 'dev.example.' + name.toLowerCase(), name}, modules: ['app-sources']};
     mkdirSync(join(app, 'modules/web'), {recursive: true});
     writeFileSync(join(app, 'app.json'), JSON.stringify(manifest));
     writeFileSync(join(app, 'modules/web/index.mjs'), implementation);
     writeFileSync(join(app, 'app.contract'), contract);
-    await check(await publishedPage(app, join(app, 'site'), browser), app);
+    await check(await publishedPage(app, join(app, 'site'), browser, options), app);
   });
 }
 

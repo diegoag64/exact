@@ -3,10 +3,12 @@ use super::*;
 mod event_decoder;
 #[cfg(exact_live_streams)]
 pub(crate) mod events;
+mod kept_store;
 #[cfg(not(exact_core_no_std))]
 pub mod stream;
 #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
 pub(crate) mod subscriptions;
+mod surfaces;
 use crate::input::WindowCommit;
 use exact_core::door::DoorVerdict;
 use exact_core::CoreVerdict;
@@ -18,6 +20,7 @@ use exact_plan::page::Page;
 #[derive(Clone, Debug)]
 pub struct Capability {
     pub(super) record: WorkCapability,
+    pub picture: Option<Picture>,
     info: CapabilityInfo,
     stamp: reply_authority::ReplyStamp,
 }
@@ -166,8 +169,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .map_or_else(Vec::new, |s| s.take_http());
         let mut out = Vec::with_capacity(work.len());
         for mut issued in work {
-            let cap = self.capability(issued.capability);
-            if !issued.work.forced {
+            let mut cap = self.capability(issued.capability);
+            cap.picture = issued.work.picture();
+            if !issued.work.forced && issued.work.request.method == "GET" {
                 self.attach_validators(&cap, &mut issued.work.request.headers);
             }
             out.push(Work {
@@ -315,6 +319,34 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Ok(changed)
     }
 
+    /// The counter that `exactFrames()` reads, for the host to add to. It outlives the session, so
+    /// a new plan keeps the counts.
+    #[cfg(any(not(exact_core_product), exact_frame_counts))]
+    pub fn frame_counts(&mut self) -> Option<exact_core_plan::host_facts::FrameCounts> {
+        if !DATA || !exact_core_plan::host_facts::reads_frames(&self.plan) {
+            return None;
+        }
+        self.try_update_host_facts(|facts| {
+            facts.frames.open();
+            Ok(())
+        })
+        .ok()?;
+        self.host.facts.as_ref().map(|facts| facts.frames.clone())
+    }
+
+    /// Give the app the current counts. The result tells the host whether to drain the session.
+    #[cfg(any(not(exact_core_product), exact_frame_counts))]
+    pub fn refresh_frame_counts(&mut self) -> Result<bool, ActionError> {
+        let Some(session) = self.session.as_mut() else {
+            return Ok(false);
+        };
+        let changed = session.refresh_frame_counts()?;
+        if changed {
+            self.publish_turn(false);
+        }
+        Ok(changed)
+    }
+
     fn window_sample(&self) -> Option<Page> {
         self.host.facts.as_ref().and_then(|f| f.window_page)
     }
@@ -445,10 +477,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Takes each committed clipboard text, with those of the released `calls` that its action
     /// made before it. A call that waits for an earlier one is not among `calls` yet.
     #[cfg(feature = "clipboard-order")]
-    pub fn take_ordered_clipboard_writes(
+    pub fn take_ordered_clipboard_writes<C>(
         &mut self,
-        calls: &mut Vec<Call<Capability>>,
-    ) -> Vec<(Vec<Call<Capability>>, String)> {
+        calls: &mut Vec<Call<C>>,
+    ) -> Vec<(Vec<Call<C>>, String)> {
         let Some(session) = self.session.as_mut() else {
             return Vec::new();
         };
@@ -498,116 +530,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             {
                 emit(code as u8);
             }
-        }
-    }
-
-    /// Drains queued `postMessage(text, target)` commands in FIFO order (`LLP 1221.000` D4.3).
-    pub fn take_surface_messages(&mut self) -> Vec<crate::SurfaceMessage> {
-        core::mem::take(&mut self.window.surface_messages)
-    }
-
-    /// The arguments that a mounted canvas passes its surface now: for each its name, its type
-    /// and its value, each a little-endian `u32` length and that many bytes.
-    #[cfg(not(exact_core_no_std))]
-    pub fn surface_args(&self, node: u32, generation: u32) -> Option<Vec<u8>> {
-        let session = self.session.as_ref()?;
-        let slot = session.shown_target(&self.view.numbers, node, generation)?;
-        let shown = session.evaluate_canvas_surfaces(&[slot], &self.surface_names());
-        let (.., names, values) = shown.into_iter().find(|(canvas, ..)| *canvas == slot)?;
-        Some(Self::surface_fields(&names, &values))
-    }
-
-    #[cfg(not(exact_core_no_std))]
-    fn surface_names(&self) -> alloc::collections::BTreeSet<String> {
-        let surfaces = self.plan.surfaces.iter();
-        surfaces.map(|s| self.plan.str(s.name).to_owned()).collect()
-    }
-
-    /// Each mounted canvas that names a surface, in document order: its node, its generation, the
-    /// name, and what [`surface_args`](Self::surface_args) answers for it.
-    #[cfg(not(exact_core_no_std))]
-    pub fn shown_surfaces(&self) -> Vec<(u32, u32, String, Vec<u8>)> {
-        let Some(session) = self.session.as_ref() else {
-            return Vec::new();
-        };
-        let roots = &self.view.sites.roots;
-        let shown = session.evaluate_canvas_surfaces(roots, &self.surface_names());
-        let reader = session.reader();
-        let rows = shown.into_iter().filter_map(|(slot, name, names, values)| {
-            let held = self.view.numbers.held(slot);
-            let node = held.or_else(|| reader.number(slot))?;
-            let generation = self.node_generation(node)?;
-            Some((
-                node,
-                generation,
-                name,
-                Self::surface_fields(&names, &values),
-            ))
-        });
-        rows.collect()
-    }
-
-    #[cfg(not(exact_core_no_std))]
-    fn surface_fields(names: &[String], values: &[Value]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (name, value) in names.iter().zip(values) {
-            let number;
-            let (kind, value): (&str, &[u8]) = match value {
-                Value::Number(n) => {
-                    number = n.to_le_bytes();
-                    ("number", &number)
-                }
-                Value::Bool(value) => ("boolean", if *value { &[1] } else { &[0] }),
-                Value::Option(_) => ("value that may be absent", &[]),
-                Value::List(_) => ("list", &[]),
-                Value::Record(_) => ("record", &[]),
-                value => match value.as_str() {
-                    Some(text) => ("string", text.as_bytes()),
-                    None => ("unit", &[]),
-                },
-            };
-            for field in [name.as_bytes(), kind.as_bytes(), value] {
-                out.extend((field.len() as u32).to_le_bytes());
-                out.extend(field);
-            }
-        }
-        out
-    }
-
-    /// The name that a mounted canvas gives its surface.
-    #[cfg(not(exact_core_no_std))]
-    pub fn surface_name(&self, node: u32, generation: u32) -> Option<&str> {
-        let session = self.session.as_ref()?;
-        let slot = session.shown_target(&self.view.numbers, node, generation)?;
-        let surface = self.plan.node(session.node_site(slot)?).surface?;
-        Some(self.plan.str(self.plan.surface(surface).name))
-    }
-
-    /// The directions of a scroll that `touch-action` leaves to the page when it starts on a
-    /// mounted canvas: 1 for left and right, plus 2 for up and down.
-    #[cfg(not(exact_core_no_std))]
-    pub fn surface_pans(&self, node: u32, generation: u32) -> Option<u32> {
-        let session = self.session.as_ref()?;
-        let slot = session.shown_target(&self.view.numbers, node, generation)?;
-        let bindings = self.plan.node(session.node_site(slot)?).bindings;
-        let action = bindings.iter().map(|id| self.plan.binding(id)).find(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_core_plan::vocab::StyleId::TouchAction as u16
-        })?;
-        match exact_core_plan::literal_value(&self.plan, &action)?.as_str()? {
-            "auto" => Some(3),
-            "pan-x" => Some(1),
-            "pan-y" => Some(2),
-            _ => None,
-        }
-    }
-
-    /// Pops the oldest queued `postMessage(text, target)` command in FIFO order.
-    pub fn pop_surface_message(&mut self) -> Option<crate::SurfaceMessage> {
-        if self.window.surface_messages.is_empty() {
-            None
-        } else {
-            Some(self.window.surface_messages.remove(0))
         }
     }
 
@@ -732,12 +654,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if let Due::Timeout(ticket) = due {
             return self.time_out(ticket, live);
         }
+        self.fire_action(due, windows, |session| session.run_due_at(live, cutoff))
+    }
+
+    fn fire_action(
+        &mut self,
+        due: Due,
+        windows: &mut WindowCommit,
+        run: impl FnOnce(&mut Session<DATA, SELECT>) -> Result<Vec<exact_plan::SlotsId>, ActionError>,
+    ) -> (Verdict, Vec<Write>) {
         #[cfg(any(exact_native, exact_engine_development))]
         self.start_password_turn();
         let session = self.session.as_mut().expect("open session");
         #[cfg(not(exact_core_no_std))]
         session.clear_last_write_pcs();
-        match session.run_due_at(live, cutoff) {
+        match run(session) {
             Ok(slots) => {
                 windows.append(self.project_changes(&slots, false));
                 let mut writes = Vec::new();
@@ -960,6 +891,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .expect("selected data carrier")
             .issue_for_owner(self.view.scene.session(), record.ticket(), record.ticket());
         Capability {
+            picture: None,
             record,
             info,
             stamp,
@@ -1084,41 +1016,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         verdict
     }
 
-    fn attach_validators(&mut self, cap: &Capability, headers: &mut Vec<(String, String)>) {
-        let (Some(session), Some(store)) = (&self.session, &mut self.kept) else {
-            return;
-        };
-        let Some(WorkTarget::Resource(i)) = session.work_target(cap.record) else {
-            return;
-        };
-        if session.is_resource_current(i)
-            || headers.iter().any(|(name, _)| {
-                name.eq_ignore_ascii_case("if-none-match")
-                    || name.eq_ignore_ascii_case("if-modified-since")
-            })
-        {
-            return;
-        }
-        let Some(entry) = session
-            .resource_asked(i)
-            .and_then(|args| store.image.match_entry(&self.plan, i, args))
-        else {
-            return;
-        };
-        let before = headers.len();
-        for (name, value) in [
-            ("If-None-Match", &entry.etag),
-            ("If-Modified-Since", &entry.last_modified),
-        ] {
-            if let Some(value) = value {
-                headers.push((name.into(), value.clone()));
-            }
-        }
-        if headers.len() != before {
-            store.conditional.insert(cap.info.ticket, (i, entry.key));
-        }
-    }
-
     pub(super) fn land_reply(
         &mut self,
         cap: &Capability,
@@ -1161,6 +1058,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .as_deref_mut()
             .filter(|_| http)
             .and_then(|s| s.conditional.remove(&cap.info.ticket));
+        if http {
+            kept_store::hear(&self.plan, &mut self.kept, session, target, reply.as_ref());
+        }
         #[cfg(exact_live_reads)]
         let mut clock = || sampled_now.or_else(|| self.timing.clock.as_mut().map(|clock| clock()));
         #[cfg(exact_live_reads)]
@@ -1221,7 +1121,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 };
                 Err(WorkFailure::new(code, &message, ""))
             }
-            #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(feature = "app-modules", not(exact_core_product), exact_share_results)
+            ))]
             (false, None) if matches!(target, WorkTarget::Mutation { .. }) => {
                 Err(WorkFailure::retired())
             }
@@ -1340,15 +1243,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             session.heard(target, exact_core_plan::Heard::Answer(false, None));
         }
         if let Some((i, args)) = asked_for_kept {
-            if refused || forbids_keep && committed.is_some() {
-                // A no-store or Vary: * reply also scrubs any stale disk entry (LLP 1240.004 D2).
-                if let Some(store) = &mut self.kept {
-                    store.sizes.remove(&i);
-                    store.dirty |= store.image.remove_resource(&self.plan, i);
-                }
-                if refused {
-                    session.drop_kept(i);
-                }
+            if refused {
+                session.drop_kept(i);
+            } else if forbids_keep && committed.is_some() {
+                kept_store::scrub(&self.plan, &mut self.kept, session, i);
             } else if let Some(key) = resolved_from_304.filter(|_| committed.is_some()) {
                 if let Some(store) = &mut self.kept {
                     store.dirty |= store
@@ -1368,6 +1266,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         etag,
                         last_modified,
                     };
+                    session.drop_seed(i);
                     let store = self.kept.get_or_insert_with(Default::default);
                     store.dirty |= store.image.record_entry(
                         &self.plan,
@@ -1429,42 +1328,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .refused
             .push((self.recorded(), refusal::Reason::Message(why)));
         Verdict::ReplyRefused
-    }
-
-    /// Update or clear one `exactSurface(name)` JSON record.
-    ///
-    /// Security invariants (LLP 1183.011 / LLP 1230 D8):
-    /// - Refuses payloads over `MAX_SURFACE_BYTES` (16 MiB) before copying `json`.
-    /// - When the active plan does not declare `exactSurface(name)`, ignores the update
-    ///   with zero allocation / copy (unread records are not stored).
-    /// - Validates JSON syntax, duplicate-key refusal, and schema conformance before storing,
-    ///   preserving the previously committed record on refusal.
-    pub fn set_surface_record(&mut self, name: &str, json: Option<&str>) -> Verdict {
-        if !DATA {
-            return Verdict::Dropped;
-        }
-        if let Some(text) = json {
-            if text.len() > exact_core_plan::host_facts::MAX_SURFACE_BYTES {
-                return Verdict::AppRefused;
-            }
-        }
-        if !exact_core_plan::host_facts::plan_reads_surface(self.plan.as_ref(), name) {
-            return Verdict::Accepted;
-        }
-        if let Some(text) = json {
-            if !exact_core_plan::host_facts::validate_surface_record(self.plan.as_ref(), name, text)
-            {
-                return Verdict::AppRefused;
-            }
-        }
-        self.update_host_facts(|facts| match json {
-            Some(text) => {
-                facts.surfaces.insert(name.into(), text.into());
-            }
-            None => {
-                facts.surfaces.remove(name);
-            }
-        })
     }
 
     /// Update the wall-clock origin (`exactTime`).

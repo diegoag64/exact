@@ -57,7 +57,7 @@ test = false
 surfaces = ["modules", "exact-windows/surfaces", "exact-windows-api/surfaces"]
 # Link an app's native modules into a program of its own (LLP 1271.008).
 modules = ["standard", "exact-windows/modules", "exact-windows/own-pictures", "exact-windows-api/modules", "dep:windows-sys"]
-script = ["standard", "exact-windows/script-http"]
+script = ["standard", "exact-windows-api/script", "exact-windows/script-http", "exact-windows/own-pictures"]
 # Show each `iframe` in a WebView2 (LLP 1271.009).
 web = ["script", "exact-windows/web"]
 # Read the streams that `event_streams` declares (LLP 1016.000 D11).

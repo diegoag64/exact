@@ -656,9 +656,14 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactWallClockStub.kt"))
             .unwrap();
     let jni_rs = std::fs::read_to_string(root.join("src/jni/wall_clock.rs")).unwrap();
-    let build_sh = ["build.sh", "plan-features.sh", "compile/compile-only.txt"]
-        .map(|file| std::fs::read_to_string(root.join(file)).unwrap())
-        .concat();
+    let build_sh = [
+        "build.sh",
+        "host-sources.sh",
+        "plan-features.sh",
+        "compile/compile-only.txt",
+    ]
+    .map(|file| std::fs::read_to_string(root.join(file)).unwrap())
+    .concat();
     let proguard = std::fs::read_to_string(root.join("app/proguard-rules.pro")).unwrap();
 
     assert!(
@@ -726,15 +731,48 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
     assert!(build_sh.contains("clock/ExactWallClock.kt"));
     assert!(build_sh.contains("clock/OffsetWake.kt"));
     assert!(build_sh.contains("clock/OffsetWakeStub.kt"));
+    assert!(build_sh.contains("clock/ChosenHours.kt"));
+    assert!(build_sh.contains("clock/ChosenHoursStub.kt"));
     assert!(build_sh.contains("--has-bundle-version"));
     assert!(build_sh.contains("clock/InstalledVersion.kt"));
     assert!(build_sh.contains("clock/InstalledVersionStub.kt"));
     assert!(build_sh.contains("Java_exact_android_WallClockNative_*;"));
     assert!(build_sh.contains("ExactWallClockStubKt.class"));
     assert!(build_sh.contains("OffsetWakeStubKt.class"));
+    assert!(build_sh.contains("ChosenHoursStubKt.class"));
     assert!(proguard.contains("exact.android.WallClockNative"));
     assert!(jni_rs.contains("Java_exact_android_WallClockNative_create"));
     assert!(jni_rs.contains("Java_exact_android_WallClockNative_refresh"));
+}
+
+#[test]
+fn chosen_hours_reach_the_format_locale_at_launch_and_on_return() {
+    let clock = |format| sample(1_000., 0., "UTC", "de-DE", format);
+    // With tables, `formatTime` follows the tag.
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/corpus/localized-formats/formats.contract");
+    let source =
+        format!("{WALL_CLOCK_APP}      text formatTime(46800000, 0, \"short\") testId=\"time\"\n");
+    let plan = contract::compile_path_source(&app, &source).unwrap();
+    let mut session = Session::boot_with_inputs(
+        &plan.encode(),
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+        launch(clock("de-DE-u-hc-h12")),
+    )
+    .unwrap();
+    session.set_test_clock_ms(0.);
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(read_text(&mirror, "format"), "de-DE-u-hc-h12");
+    assert_eq!(read_text(&mirror, "time"), "01:00 PM");
+    assert!(session.refresh_wall_clock(clock("de-DE"), 0));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(read_text(&mirror, "format"), "de-DE");
+    assert_eq!(read_text(&mirror, "time"), "13:00");
+    assert_eq!(read_text(&mirror, "locale"), "de-DE");
 }
 
 #[test]

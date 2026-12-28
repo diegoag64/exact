@@ -150,6 +150,8 @@ internal open class AtomSpan(
     /** Where the pill was last drawn in its layout, in pixels. */
     val box = RectF()
 
+    /** Whether a pass draws only the lines of the text around the pill. */
+    var hidden = false
     var showsFill = true
     var showsLabel = true
 
@@ -162,13 +164,13 @@ internal open class AtomSpan(
     override fun draw(
         canvas: Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint,
     ) {
-        val atom = atom ?: return
+        val atom = atom?.takeIf { !hidden } ?: return
         box.set(x, y + style.ascent() + density, x + width, y + style.descent())
         val ink = atom.ink ?: style.color
         val corner = if (atom.radius < 0f) style.textSize * 0.3f else atom.radius * density
         val radius = corner.coerceIn(0f, minOf(box.width(), box.height()) / 2)
-        if (showsFill) drawFill(canvas, atom, ink, radius, x, top, bottom)
-        if (showsLabel) drawLabel(canvas, atom, ink, y)
+        if (showsFill && (!BOX_SHADOWS || paint.colorFilter == null)) drawFill(canvas, atom, ink, radius, x, top, bottom)
+        if (showsLabel) drawLabel(canvas, atom, ink, y, paint)
     }
 
     private fun drawFill(canvas: Canvas, atom: Atom, ink: Int, radius: Float, x: Float, top: Int, bottom: Int) {
@@ -190,7 +192,7 @@ internal open class AtomSpan(
         }
     }
 
-    private fun drawLabel(canvas: Canvas, atom: Atom, ink: Int, y: Int) {
+    private fun drawLabel(canvas: Canvas, atom: Atom, ink: Int, y: Int, paint: Paint) {
         var left = box.left + room.inset * density
         var right = box.right - room.inset * density
         // A pill cut to its line can have less room than its icon asks for.
@@ -199,11 +201,19 @@ internal open class AtomSpan(
             // An icon as tall as the capitals stands on the baseline. None is taller than the pill.
             val tall = minOf(side, box.height())
             val above = (y - (capitals + tall) / 2).coerceIn(box.top, box.bottom - tall)
-            drawIcon(canvas, atom, ink, if (rtl) right - wide else left, above, wide, tall)
+            if (!BOX_SHADOWS || paint.colorFilter == null) {
+                drawIcon(canvas, atom, ink, if (rtl) right - wide else left, above, wide, tall)
+            }
             if (rtl) right -= side + room.gap * density else left += side + room.gap * density
         }
         if (right <= left) return
         val pen = TextPaint(style)
+        if (BOX_SHADOWS) {
+            pen.colorFilter = paint.colorFilter
+            if (paint.shadowLayerRadius > 0f) {
+                pen.setShadowLayer(paint.shadowLayerRadius, paint.shadowLayerDx, paint.shadowLayerDy, paint.shadowLayerColor)
+            }
+        }
         pen.color = ink
         pen.isUnderlineText = atom.underline
         pen.isStrikeThruText = false
@@ -364,7 +374,9 @@ internal fun ExactCanvasView.readyPills(layout: StaticLayout) {
 /** Draw a selected text with its highlight above the fills of its pills. False for another text, or one without pills. */
 internal fun ExactCanvasView.drawSelectedPills(canvas: Canvas, node: SceneNode): Boolean {
     val layout = node.cachedLayout?.takeIf { node.hasPills && scene.highlights(this, node) } ?: return false
-    InlineStyle.drawApart(layout, canvas) { scene.drawHighlight(this, canvas, node, shaped = false) }
+    InlineStyle.drawApart(layout, canvas, letters = {
+        scene.drawInk(node, canvas, layout.paint, density) { layout.drawInked(canvas) }
+    }) { scene.drawHighlight(this, canvas, node, shaped = false) }
     return true
 }
 
@@ -376,6 +388,10 @@ internal fun Spanned.showPills(fills: Boolean, labels: Boolean) {
         span.showsFill = fills
         span.showsLabel = labels
     }
+}
+
+internal fun Spanned.hidePills(hidden: Boolean) {
+    for (span in getSpans(0, length, AtomSpan::class.java)) span.hidden = hidden
 }
 
 /** Whether the point, in dp of the text's box, is on a pill that hears a press. The pill keeps it from the text. */

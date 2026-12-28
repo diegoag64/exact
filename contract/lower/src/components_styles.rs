@@ -35,7 +35,8 @@ pub(crate) struct Styled<'a> {
     drawn: BTreeMap<&'a str, Rows>,
 }
 
-fn free_names(value: &Expr) -> BTreeSet<String> {
+/// The names that `value` reads from outside it.
+pub(crate) fn free_names(value: &Expr) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     contract_syntax::inline::routes::collect_expr_idents(value, &mut BTreeSet::new(), &mut names);
     names
@@ -444,9 +445,8 @@ impl<'a> Lowerer<'a> {
                 _ => continue,
             };
             for a in attrs {
-                // Lowering folds `:disabled` and `:checked` into the row itself.
                 let folded = contract_syntax::state::state_of(&a.name)
-                    .filter(|(state, _)| matches!(*state, "disabled" | "checked"));
+                    .filter(|(state, _)| contract_syntax::state::folded(state));
                 let name = folded.map_or(a.name.as_str(), |(_, row)| row);
                 let Some(AttrTarget::Styles(rows)) = tags::attr(name) else {
                     continue;

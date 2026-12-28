@@ -71,3 +71,14 @@ fn a_video_plays_one_part_of_its_file_and_then_the_next() {
         );
     }
 }
+
+#[test]
+#[ignore = "plays a bundled tone and a saved chapter in a Mac window"]
+fn audio_follows_its_controls_and_outlives_focus() {
+    exercise_list_fixture(
+        true,
+        "Audio",
+        include_str!("audio.contract"),
+        include_str!("AudioWindow.swift"),
+    );
+}

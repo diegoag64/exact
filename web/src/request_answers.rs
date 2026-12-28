@@ -29,16 +29,8 @@ pub(crate) fn has_data(plan: &Plan) -> bool {
 
 /// Why the client could not start from the answers of this app's resources.
 pub(crate) fn refusal(plan: &Plan) -> Option<&'static str> {
-    if !plan.resource_pages.is_empty() {
-        return Some("Serve the published shell for a paginated resource");
-    }
-    if plan.facts.replies.enabled() {
-        return Some("Serve the published shell for a live reply");
-    }
-    if plan.facts.route_options.client_shell || crate::admission::auth::declared(plan) {
-        return Some("Serve the published shell for a client shell or a login");
-    }
-    None
+    let login = crate::admission::auth::declared(plan);
+    login.then_some("Serve the published shell for a login")
 }
 
 /// The resources whose failures the app reads, not only that they failed.
@@ -60,9 +52,11 @@ pub(crate) fn check(digest: &str) -> String {
 }
 
 /// The reader for a page whose runtime is `js`. It runs before the guards, and again after them
-/// for what they held.
-pub(crate) fn reader(plan: &Plan, js: &str) -> String {
+/// for what they held. A start that is only `asked` for its views reads too, and starts no wait.
+pub(crate) fn reader(plan: &Plan, js: &str, asked: bool) -> String {
     let check = check(&crate::web_keep::plan_digest12(plan));
+    let live = crate::live_reads::enabled(plan);
+    let shell = plan.facts.route_options.client_shell;
     crate::events::compact_script(include_str!("request-answers.js"))
         .replace("/*plan*/", &check)
         .replace(
@@ -73,6 +67,26 @@ pub(crate) fn reader(plan: &Plan, js: &str) -> String {
             ),
         )
         .replace("/*gates*/", crate::resource::sources::gate_call(js))
+        .replace(
+            "/*pages*/",
+            pick(
+                !plan.resource_pages.is_empty(),
+                "if(row.pageLimit){pageAnswer(row,entry,answer);continue;}",
+            ),
+        )
+        // The answer starts the wait of a live read, as a fetched one does.
+        // A client shell adopts no markup of another address.
+        .replace("/*asked*/", pick(asked, "asked"))
+        .replace("/*shell*/", pick(shell, "let answered=false;"))
+        .replace("/*answered*/", pick(shell, "answered=true;"))
+        .replace(
+            "/*feeds*/",
+            pick(live, choose(asked, "if(!asked)feedAsks();", "feedAsks();")),
+        )
+        .replace(
+            "decodeReply(entry,reply)",
+            choose(live, "feedAnswer(entry,reply)", "decodeReply(entry,reply)"),
+        )
         .replace(
             "row.value=answer.value;",
             choose(

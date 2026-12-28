@@ -21,6 +21,7 @@ private final class ResultPane: ContentPane {
     }
   }
   private weak var obscured: UIView?
+  private var hidAccessibility = false
   private var priorBar: (large: Bool, hidden: Bool)?
   private var blank: UIViewController?
 
@@ -52,9 +53,20 @@ private final class ResultPane: ContentPane {
     if scene.node(root) != nil { geometry.append(root) }
   }
 
+  private func cover(_ page: UIView?) {
+    if obscured !== page {
+      if hidAccessibility { obscured?.accessibilityElementsHidden = false }
+      hidAccessibility = false
+      obscured = page
+    }
+    if let page, !page.accessibilityElementsHidden {
+      page.accessibilityElementsHidden = true
+      hidAccessibility = true
+    }
+  }
+
   func detach() {
-    obscured?.accessibilityElementsHidden = false
-    obscured = nil
+    cover(nil)
     if let nav = parent as? UINavigationController {
       let pages =
         host?.snapshot?.entries.compactMap {
@@ -72,7 +84,18 @@ private final class ResultPane: ContentPane {
       host?.refreshChromeTitles(nil, restored: nav)
       return
     }
-    if parent != nil { detachStack(self) }
+    guard parent != nil else { return }
+    detachStack(self)
+    if let host { nativeViewsShown(host) }
+  }
+
+  /// With one column the list lies over the page that holds the field, and with two over the detail.
+  func covers(_ page: UIView) -> Bool {
+    guard let list = viewIfLoaded, !list.isHidden, !page.isDescendant(of: list),
+      let parent = list.superview
+    else { return false }
+    let below = parent === source?.viewIfLoaded ? parent : obscured
+    return below.map(page.isDescendant) == true
   }
 
   private func isDetail(_ entry: ExactSceneEntry) -> Bool {
@@ -145,11 +168,10 @@ private final class ResultPane: ContentPane {
     } else if moved {
       joinLayout(host) { view.frame = frame }
     }
-    let covered = projected ? secondary?.view : host.views[route]
-    if obscured !== covered || !show {
-      obscured?.accessibilityElementsHidden = false
-      obscured = nil
-    }
+    let below = projected ? secondary?.view : host.views[route]
+    let covered = below.flatMap { show && !view.isDescendant(of: $0) ? $0 : nil }
+    let coverageChanged = obscured !== covered
+    cover(covered)
     // The results controller wraps the authored subtree. Match the front sibling's
     // rank so the subview order also decides painting and hit testing.
     let rank =
@@ -159,16 +181,11 @@ private final class ResultPane: ContentPane {
         $1 === view ? $0 : max($0, $1.layer.zPosition)
       }
     if view.layer.zPosition != rank { view.layer.zPosition = rank }
-    if show {
-      if let covered, !covered.accessibilityElementsHidden, !view.isDescendant(of: covered) {
-        covered.accessibilityElementsHidden = true
-        obscured = covered
-      }
-      if container.subviews.last !== view { container.bringSubviewToFront(view) }
-    }
+    if show && container.subviews.last !== view { container.bringSubviewToFront(view) }
     let visibilityChanged = view.isHidden == show
     if visibilityChanged { view.isHidden = !show }
     if moved || visibilityChanged { report() }
+    if moved || visibilityChanged || coverageChanged { nativeViewsShown(host) }
   }
 }
 
@@ -302,6 +319,14 @@ func coveredSearchRoots(_ host: SessionView) -> Set<UInt32>? {
       return pane.parent === pane.source ? nil : pane.detail?.node
     })
 }
+
+@MainActor
+func searchCovers(_ host: SessionView, _ view: UIView) -> Bool {
+  SearchPanes.installed(host)?.panes.values.contains { $0.covers(view) } ?? false
+}
+
+@MainActor
+private func nativeViewsShown(_: some UIView) {}
 
 @MainActor
 func layoutSearchPanes(_ host: SessionView) {

@@ -4,6 +4,7 @@ import { test } from 'bun:test';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
+import { gameWorker } from './lifecycle-cases.mjs';
 import { devicePage, pointer } from './device-harness.mjs';
 
 const SLOTS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'], PHASES = ['Down', 'Move', 'Up', 'Cancel'];
@@ -31,7 +32,7 @@ async function five(form, mutate) {
     assert.deepEqual(captured, [11, 12, 13, 14, 15, 16], 'each finger is captured');
     assert.deepEqual(read[form](page), [
       [0, 'Down', 11], [1, 'Down', 12], [2, 'Down', 13], [3, 'Down', 14], [4, 'Down', 15],
-      [3, 'Move', 40], [1, 'Up', 12], [1, 'Down', 16], [0, 'Cancel', 11],
+      [3, 'Move', 40], [1, 'Up', 12], [1, 'Down', 16], [0, 'Cancel', 0],
     ]);
     page.clear();
     page.win.dispatch('blur');
@@ -96,3 +97,71 @@ exec '${Bun.which('cargo')}' "$@"
     assert.equal(readFileSync(seen, 'utf8'), '--cfg=exact_game_two_contacts\x1f--cfg=exact_game_multi_touch');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);
+
+function loadWorker(load, buttons = []) {
+  let epoch = 0;
+  return (built, receive) => gameWorker(built['./worker.mjs'], {
+    receive, refusalSource: readFileSync('game/web/refusal.mjs', 'utf8'),
+    wasm: () => ({
+      load() { load(); epoch++; return 0; },
+      devices_epoch: () => epoch,
+      devices_button(_, code, down) { buttons.push([code, down]); return 0; },
+    }),
+  });
+}
+
+test('loading does not restore the old pointer owner’s mouse button', async () => {
+  const buttons = [];
+  const page = await devicePage({ multiTouch: true, connect: loadWorker(() => {}, buttons) });
+  try {
+    page.canvas.dispatch('pointerdown', pointer(1, 1));
+    await page.game.load(new Uint8Array());
+    assert.deepEqual(buttons, [[0, 1]]);
+  } finally { await page.game.close(); }
+});
+
+for (const form of ['keys', 'devices']) test(`a refused load keeps the held finger on a ${form} page`, async () => {
+  const connect = loadWorker(() => { throw Error('bad save'); });
+  const page = await devicePage({ devices: form === 'devices', keys: {}, multiTouch: true, connect });
+  try {
+    finger(page, 'pointerdown', 1);
+    page.clear();
+    await assert.rejects(page.game.load(new Uint8Array()), /bad save/);
+    assert.deepEqual(page.sent.map(m => m.type), ['load']);
+    finger(page, 'pointermove', 1, 8);
+    page.canvas.dispatch('pointercancel', {pointerId: 1});
+    assert.deepEqual(read[form](page), [[0, 'Move', 8], [0, 'Cancel', 8]]);
+    if (form === 'devices') assert.deepEqual(page.events().filter(e => e.name === 'Button').map(e => e[1]), [false]);
+  } finally { await page.game.close(); }
+});
+
+for (const form of ['keys', 'devices']) test(`loading frees all fingers on a ${form} page`, async () => {
+  const page = await devicePage({ devices: form === 'devices', keys: {}, multiTouch: true });
+  try {
+    for (let id = 1; id <= 16; id++) finger(page, 'pointerdown', id);
+    page.clear();
+    const loading = page.game.load(new Uint8Array());
+    assert.deepEqual(page.sent.map(m => m.type), ['load']);
+    await loading;
+    assert.deepEqual(page.sent.map(m => m.type), ['load']);
+    page.clear();
+    finger(page, 'pointerdown', 17);
+    for (let id = 1; id <= 16; id++) finger(page, 'pointerup', id);
+    finger(page, 'pointerup', 17);
+    assert.deepEqual(read[form](page), [[0, 'Down', 17], [0, 'Up', 17]]);
+    if (form === 'devices') assert.deepEqual(page.events().filter(e => e.name === 'Button').map(e => e[1]), [true, false]);
+  } finally { await page.game.close(); }
+});
+
+test('a refused finger cannot own a button', async () => {
+  // Seed a full slot table without a button owner so admission alone guards the press.
+  const mutate = source => source.replace('Array(16).fill(null)', 'Array.from({length: 16}, (_, id) => ({id}))');
+  const page = await devicePage({ devices: true, multiTouch: true, mutate });
+  try {
+    page.clear();
+    finger(page, 'pointerdown', 17);
+    finger(page, 'pointerup', 17);
+    assert.match(String(page.errors), /beyond 16/);
+    assert.deepEqual(page.events(), []);
+  } finally { await page.game.close(); }
+});

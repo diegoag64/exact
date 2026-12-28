@@ -155,9 +155,8 @@ For an ordinary landing page, leave out `autofocus` and `cancel`: Cancel then
 clears the text and stays in Search.
 
 Only iOS sends `cancel` from this field. On other hosts, people leave Search by
-selecting another tab. Linux and Windows refuse `rel` on any tab. The web
-refuses it on a `button` tab and accepts it on a `link` tab. Leave it out in an
-app for a host that refuses it.
+selecting another tab. The web, Linux and Windows accept `rel="search"` on a tab
+and draw it like the others.
 
 ```contract
 routes nav:

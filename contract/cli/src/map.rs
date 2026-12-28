@@ -1,7 +1,7 @@
 //! Development-only source locations beside a plan, never inside its bytes.
 //! @ref LLP 1035.005 D3; LLP 1035.002 D6.
 
-use crate::{sources::Sources, BakeError, CompileError, RelatedLocation};
+use crate::{share::skips_share, sources::Sources, BakeError, CompileError, RelatedLocation};
 use contract_lower::{CaptureSites, Declared, Origin, Sites};
 use contract_syntax::Span;
 use sha2::{Digest, Sha256};
@@ -425,6 +425,16 @@ impl SourceMap {
             Some((manifest, _)) if !manifest.data_actor().is_empty() => Err("app.json/dataActor cannot run in `exact open` or `exact verify`. Run `exact test`, or build the app with `exact build ios --sdk simulator` or `exact build macos`.".into()),
             _ => Ok(()),
         }
+    }
+
+    /// The app files that `plan` can share on `host`, once that host delivers files.
+    /// Drag and upload grants are separate.
+    pub fn share_reads(&self, plan: &exact_plan::Plan, host: &str) -> exact_grants::GrantSet {
+        let mut calls = self.sites.share_files.keys();
+        let manifest = self.sources.manifest.as_ref();
+        manifest
+            .filter(|_| calls.any(|&call| !skips_share(plan, call, host, true)))
+            .map_or_else(Default::default, |m| crate::grants::share(m))
     }
 
     /// The manifest selected for this compilation and its input bytes.

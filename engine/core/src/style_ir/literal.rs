@@ -170,6 +170,34 @@ fn keyword(s: &str, words: &[&str]) -> Option<V> {
         .map(|i| V::Keyword(i as u16))
 }
 
+/// An alignment position after `safe` or `unsafe`. The words add 16 and 32 to a keyword.
+fn overflow_position(property: P, s: &str) -> Option<V> {
+    let (word, position) = s.split_once(' ')?;
+    let safe = match word {
+        "safe" => true,
+        "unsafe" => false,
+        _ => return None,
+    };
+    if !matches!(
+        position,
+        "start" | "center" | "end" | "flex-start" | "flex-end"
+    ) {
+        return None;
+    }
+    Some(match value_in(property, Literal::Str(position), None)? {
+        V::Keyword(i) => V::Keyword(i + if safe { 16 } else { 32 }),
+        V::Align(align) if safe => V::Align(match align {
+            Align::Center => Align::SafeCenter,
+            Align::End => Align::SafeEnd,
+            Align::FlexStart => Align::SafeFlexStart,
+            Align::FlexEnd => Align::SafeFlexEnd,
+            align => align,
+        }),
+        // Items of a flex container or a grid overflow unless they are `safe`.
+        align => align,
+    })
+}
+
 /// A literal's value where every link is held: what reads a plan to generate a
 /// product's links, and no product, asks this.
 pub fn value(property: P, value: Literal<'_>) -> Option<V> {
@@ -329,6 +357,10 @@ pub fn value_in(
             "rtl" => Direction::Rtl,
             _ => return None,
         })),
+        (
+            P::JUSTIFY | P::ALIGN_CONTENT | P::ALIGN | P::ALIGN_SELF | P::JUSTIFY_ITEMS,
+            Literal::Str(s),
+        ) if cfg!(exact_safe_alignment) && s.contains(' ') => overflow_position(property, s),
         (P::JUSTIFY | P::ALIGN_CONTENT, Literal::Str(s)) => keyword(
             s,
             &[
@@ -386,6 +418,25 @@ pub fn value_in(
         (P::SYMBOL_VARIANT, Literal::Str(s)) => keyword(s, &["none", "fill"]),
         #[cfg(exact_face_options)]
         (P::ALLOWS_TIGHTENING, Literal::Str(s)) => keyword(s, &["auto", "false", "true"]),
+        #[cfg(exact_text_limit)]
+        (P::MAX_TEXT_SIZE, Literal::Str(s)) => keyword(
+            s,
+            &[
+                "none",
+                "x-small",
+                "small",
+                "medium",
+                "large",
+                "x-large",
+                "xx-large",
+                "xxx-large",
+                "accessibility-1",
+                "accessibility-2",
+                "accessibility-3",
+                "accessibility-4",
+                "accessibility-5",
+            ],
+        ),
         (P::TEXT_OVERFLOW, Literal::Str(s)) => keyword(s, &["clip", "ellipsis", "-exact-middle"]),
         (P::TEXT_DECORATION_LINE, Literal::Str(s)) => match s {
             "none" => Some(V::Keyword(0)),
@@ -407,6 +458,7 @@ pub fn value_in(
             // Named state and derives keep their authored strings.
             "medium" | "regular" => 3,
             "large" => 4,
+            "extra-large" => 5,
             _ => return None,
         })),
         (P::CONTROL_CORNER_STYLE, Literal::Str(s)) => {
@@ -427,6 +479,10 @@ pub fn value_in(
         (P::ASPECT_RATIO, Literal::Str(s)) => aspect_ratio(s),
         (P::OVERFLOW_WRAP, Literal::Str(s)) => keyword(s, &["normal", "break-word", "anywhere"]),
         (P::HYPHENS, Literal::Str(s)) => keyword(s, &["none", "manual", "auto"]),
+        #[cfg(exact_numerals)]
+        (P::CONTENT_TRANSITION, Literal::Str(s)) => {
+            keyword(s, &["none", "numeric", "numeric-countdown"])
+        }
         (P::TEXT_BOX_TRIM, Literal::Str(s)) => {
             keyword(s, &["none", "trim-start", "trim-end", "trim-both"])
         }
@@ -442,10 +498,14 @@ pub fn value_in(
                 "ex-alphabetic",
             ],
         ),
-        (P::TEXT_WRAP_STYLE, Literal::Str(s)) => keyword(s, &["auto", "balance"]),
+        (P::TEXT_WRAP_STYLE, Literal::Str(s)) => keyword(s, &["auto", "balance", "pretty"]),
         (P::WRITING_MODE, Literal::Str(s)) => keyword(s, &["horizontal-tb", "vertical-rl"]),
         (P::TEXT_TRANSFORM, Literal::Str(s)) => {
             keyword(s, &["none", "uppercase", "lowercase", "capitalize"])
+        }
+        // Lowering alone writes it.
+        (P::FONT_FAMILY, Literal::Str("-exact-title")) => {
+            Some(super::StyleValue::Keyword(super::TITLE_FAMILY))
         }
         (P::FONT_FAMILY, Literal::Str(s)) => keyword(
             s.trim(),

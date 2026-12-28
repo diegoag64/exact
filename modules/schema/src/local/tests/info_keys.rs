@@ -193,7 +193,7 @@ const OPEN: &[(&str, &str, &str)] = &[
     (
         "ios",
         "only the Mac build writes it",
-        "CFBundleDocumentTypes LSMinimumSystemVersion LSUIElement NSHighResolutionCapable \
+        "CFBundleDocumentTypes LSMinimumSystemVersion LSUIElement NSAudioCaptureUsageDescription NSHighResolutionCapable \
          NSLocationUsageDescription UTExportedTypeDeclarations",
     ),
     (

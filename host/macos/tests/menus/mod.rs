@@ -81,13 +81,57 @@ fn an_alert_shows_its_picture_and_the_next_one_the_app_icon() {
 #[test]
 #[ignore = "launches an accessory with its first window kept by an off-main status menu"]
 fn accessory_status_window_on_worker() {
-    accessory_window(true);
+    accessory_window(true, false);
 }
 
 #[test]
 #[ignore = "launches an accessory with no item and later removes the last way back"]
 fn accessory_status_window_on_main() {
-    accessory_window(false);
+    accessory_window(false, false);
+}
+
+#[test]
+#[ignore = "follows open and minimized windows in a status app"]
+fn automatic_status_window() {
+    accessory_window(true, true);
+}
+
+#[test]
+#[ignore = "shows nonactivating panels from a kept accessory window"]
+fn route_panels() {
+    let app = tempfile::tempdir().unwrap();
+    let source = include_str!("Panel.contract").to_owned()
+        + &include_str!("accessory.contract").replace("component App:", "component Accessory:");
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Meter","id":"org.example.meter"},"packages":["local/desktop-window"],
+        "host":{"macos":{"activationPolicy":"accessory","window":{"keepRunning":true}}}}"#,
+    )
+    .unwrap();
+    let ws = workspace_root();
+    let module = "modules/desktop-window";
+    let dest = app.path().join(module);
+    std::fs::create_dir_all(dest.join("macos")).unwrap();
+    let src = ws.join("host/macos/tests/package").join(module);
+    for file in ["module.contract", "macos/DesktopWindow.swift"] {
+        std::fs::copy(src.join(file), dest.join(file)).unwrap();
+    }
+    let (plan, _) = exact_macos::build::compile_app_plan(app.path()).unwrap();
+    let origin = exact_macos::admit_plan(&plan, app.path(), true).unwrap_err();
+    let refusal = origin
+        .iter()
+        .find(|r| r.key.as_deref() == Some("host.macos.route-panel"))
+        .unwrap();
+    assert_eq!(refusal.sites.len(), 2);
+    assert!(refusal.guidance.as_deref().unwrap().contains("standalone"));
+    exercise_window(
+        app.path(),
+        &ws.join("target/macos-meter"),
+        "Meter",
+        include_str!("Meter.swift"),
+        false,
+    );
 }
 
 fn links_hide_others(out: &std::path::Path, name: &str) -> bool {
@@ -96,11 +140,14 @@ fn links_hide_others(out: &std::path::Path, name: &str) -> bool {
     shipped.windows(name.len()).any(|bytes| bytes == name)
 }
 
-fn accessory_window(worker: bool) {
+fn accessory_window(worker: bool, automatic: bool) {
     let app = tempfile::tempdir().unwrap();
     let name = if worker { "Agenda" } else { "Notes" };
     let mut source = include_str!("accessory.contract").to_owned();
-    if !worker {
+    if automatic {
+        source =
+            format!("routes nav:\n  home \"/\"\n  settings \"/settings\" window=reuse\n\n{source}");
+    } else if !worker {
         source = source
             .replace("state show = true", "state show = false")
             .replace(
@@ -113,24 +160,26 @@ fn accessory_window(worker: bool) {
         app.path().join("app.json"),
         serde_json::json!({
             "lang":"ja", "app":{"name":name,"id":"org.example.accessory"},
-            "host":{"macos":{"activationPolicy":"accessory", "workerEngine":worker,
+            "host":{"macos":{"activationPolicy":if automatic {"automatic"} else {"accessory"}, "workerEngine":worker,
                 "window":{"keepRunning":true}}}
         })
         .to_string(),
     )
     .unwrap();
-    let out = workspace_root().join(format!("target/macos-accessory-{worker}"));
-    exercise_window(
-        app.path(),
-        &out,
-        name,
-        &include_str!("AccessoryWindow.swift").replace("expectsWorker", &worker.to_string()),
-        false,
-    );
-    assert!(
-        !links_hide_others(&out, name),
-        "an accessory carries the menu bar"
-    );
+    let out = workspace_root().join(if automatic {
+        "target/macos-automatic".to_owned()
+    } else {
+        format!("target/macos-accessory-{worker}")
+    });
+    let mut exercise =
+        include_str!("AccessoryWindow.swift").replace("expectsWorker", &worker.to_string());
+    if automatic {
+        exercise.push_str(include_str!("AutomaticWindow.swift"));
+    } else {
+        exercise.push_str("\nfunc exerciseAutomatic(_ app: ExactMacAppDelegate, _ window: ExactWindow) { fatalError() }\n");
+    }
+    exercise_window(app.path(), &out, name, &exercise, automatic);
+    assert_eq!(links_hide_others(&out, name), automatic);
 }
 
 #[test]
@@ -178,17 +227,38 @@ fn a_controller_button_presses_the_button_that_names_it() {
     let app = tempfile::tempdir().unwrap();
     std::fs::write(
         app.path().join("app.contract"),
-        r#"component App:
+        r#"use gamepadShortcuts from "local/gamepad"
+component App:
+  resource shortcuts = gamepadShortcuts() as shape string[] else empty()
+  derive keys = shortcuts.slice(0, 16)
   state log = "-"
+  state first = true
   action add(text: string):
     log = log + text
+  action down(key: string):
+    if key == "GamepadRightShoulder":
+      log = log + "+"
+  action up(key: string):
+    if key == "GamepadRightShoulder":
+      log = log + "-"
+  action replace(key: string):
+    first = false
+    log = log + "R"
   view:
-    column width=400 height=300:
+    column width=400 height=400:
+      text (pending(shortcuts) ? "waiting" : keys.includes("GamepadA") ? (keys.includes("GamepadB") ? "AB" : "A") : "-") testId="hints"
+      button "Release" aria-keyshortcuts="GamepadLeftTrigger" keyup=add press=add("P")
+      button "Capture" aria-keyshortcuts="GamepadMenu" keycapture=add press=add("P")
+      button "Hint" aria-keyshortcuts="GamepadRightShoulder" keydown=down keyup=up press=add("P")
+      if first:
+        button "First" aria-keyshortcuts="GamepadY" keydown=replace keyup=add press=add("P")
+      else:
+        button "Second" aria-keyshortcuts="GamepadY" keydown=add keyup=add press=add("P")
       button "Good" aria-keyshortcuts="3 GamepadA" press=add("G")
       button "Again" aria-keyshortcuts="GamepadX GamepadDPadLeft" press=add("A")
       button "Undo grade" -exact-menu="edit" aria-keyshortcuts="GamepadLeftShoulder Meta+U" press=add("U")
       button "Later" aria-keyshortcuts="GamepadRightTrigger" disabled=true press=add("L")
-      input aria-label="Note" testId="note"
+      input aria-label="Note" testId="note" keydown=add
       button "Options" testId="options" command="show-modal" commandfor="dialog"
       dialog id="dialog" aria-label="Options":
         button "Next deck" aria-keyshortcuts="GamepadB" press=add("D")
@@ -198,9 +268,14 @@ fn a_controller_button_presses_the_button_that_names_it() {
     .unwrap();
     std::fs::write(
         app.path().join("app.json"),
-        r#"{"app":{"name":"Pads","id":"org.example.pads"}}"#,
+        r#"{"app":{"name":"Pads","id":"org.example.pads"},"packages":["local/gamepad"]}"#,
     )
     .unwrap();
+    for (file, text) in exact_module_schema::local::install::files("gamepad").unwrap() {
+        let path = app.path().join("modules/gamepad").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     exercise_window(
         app.path(),
         &workspace_root().join("target/macos-pads-window"),
@@ -359,21 +434,55 @@ fn dock_callback_follows_the_placement_token() {
 }
 
 #[test]
+fn expanded_tracking_only_links_for_status_panels() {
+    use exact_macos::{
+        build::{emit_links, select_for_plan},
+        MacosAppConfig,
+    };
+    for (source, expected) in [
+        (include_str!("popover.contract"), true),
+        (include_str!("accessory.contract"), false),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("Tray"), true);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(
+            links.contains("NSStatusItemExpandedInterfaceDelegate"),
+            expected
+        );
+    }
+}
+
+#[test]
 fn only_a_reusable_host_reads_the_accessory_setting_at_launch() {
     use exact_macos::{
         build::{emit_links, select_for_plan},
         MacosAppConfig,
     };
     let plan = contract::compile("component App:\n  view:\n    text \"Panel\"\n").unwrap();
-    for (accessory, release, value) in [
-        (false, true, "false"),
-        (true, true, "true"),
-        (true, false, "Bundle.main.object("),
+    for (policy, release, value, automatic) in [
+        ("regular", true, "false", "false"),
+        ("accessory", true, "true", "false"),
+        ("automatic", true, "true", "true"),
+        (
+            "automatic",
+            false,
+            "Bundle.main.object(",
+            "Bundle.main.object(",
+        ),
     ] {
-        let mut config = MacosAppConfig::defaults_for("Panel");
-        config.accessory = accessory;
+        let config = MacosAppConfig::parse_json(
+            &serde_json::json!({"host":{"macos":{"activationPolicy":policy}}}).to_string(),
+            "Panel",
+        )
+        .unwrap();
         let (_, links) = emit_links(&select_for_plan(&plan, &config, release));
         assert!(links.contains(&format!("let macAccessory = {value}")));
+        assert!(links.contains(&format!("let macAutomatic = {automatic}")));
+        assert_eq!(
+            links.contains("activationWindowChanged"),
+            policy == "automatic"
+        );
     }
 }
 
@@ -532,6 +641,8 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
     let app = include_str!("links/app.contract");
     let config = MacosAppConfig::defaults_for("Links");
     let plain = app
+        .replace(r#" window="tab""#, "")
+        .replace(r#" window="separate""#, "")
         .replace(r#" target="_blank""#, "")
         .replace(r#" target="compose""#, "")
         .replace(r#" target="cover""#, "")
@@ -552,6 +663,8 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
             true,
         ),
         (local, r#" window="new""#, true, false),
+        (local, r#" window="tab""#, true, false),
+        (local, r#" window="separate""#, true, false),
         (local, r#" window="reuse""#, true, false),
         (local, r#" window="auto""#, true, false),
         ("https://example.org/", r#" target="_blank""#, false, false),
@@ -568,7 +681,8 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
         let selected = select_for_plan(&plan, &config, true);
         let found = (selected.multi_window, selected.named_windows);
         assert_eq!(found, (windows, named), "{href} {target:?}");
-        let (header, _) = exact_macos::links::emit_links(&selected);
+        let (header, swift) = exact_macos::links::emit_links(&selected);
+        assert_eq!(swift.contains("saveFrame(of: self)"), named);
         assert_eq!(header.contains("exact_app_for_window("), windows);
     }
     let no_names = app
@@ -711,13 +825,17 @@ fn a_japanese_app_keeps_one_edit_menu_across_windows() {
 #[ignore = "exercises link activation and target reuse in offscreen AppKit windows"]
 fn settings_link_opens_and_reuses_its_own_window() {
     let ws = workspace_root();
-    let _home = exercise_window(
+    let home = build_window_fixture(
         &ws.join("host/macos/tests/menus/links"),
         &ws.join("target/macos-link-window"),
         "Links",
         include_str!("links/LinkWindow.swift"),
-        false,
+        WindowMode::Visible,
     );
+    run_window(&home, "Links", ["--exact-background"]);
+    for preference in ["manual", "always"] {
+        run_window(&home, "Links", ["-AppleWindowTabbingMode", preference]);
+    }
 }
 
 #[test]
@@ -883,7 +1001,7 @@ fn measure_popovers(name: &str, id: &str, contract: &str, swift: &str) {
 #[ignore = "measures native popover frames in a visible AppKit window"]
 fn popover_position_area() {
     measure_popovers(
-        "Definitions",
+        "PopoverSides",
         "definition",
         include_str!("sides.contract"),
         include_str!("SidesWindow.swift"),
@@ -999,4 +1117,74 @@ component App:
         include_str!("RoomWindow.swift"),
         false,
     );
+}
+
+#[test]
+#[ignore = "exercises the Message submenu in the AppKit menu bar offscreen"]
+fn message_submenu() {
+    dialog_keys_window(
+        "MessageMenu",
+        false,
+        include_str!("message.contract"),
+        include_str!("MessageWindow.swift"),
+    );
+}
+
+#[test]
+fn message_submenu_links_require_a_placed_menu_opener() {
+    use exact_macos::{build::select_for_plan, links::emit_links, MacosAppConfig};
+    let guide = include_str!("../../../../docs/site/pages/platforms/macos.md");
+    let source = guide
+        .split_once("## Add commands to the menu bar")
+        .unwrap()
+        .1
+        .split_once("```contract app.contract\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let links_for = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let config = MacosAppConfig::defaults_for("Message");
+        emit_links(&select_for_plan(&plan, &config, true)).1
+    };
+    for (change, selected) in [
+        (source.to_owned(), true),
+        (source.replace("separator menu(Message)", "file"), true),
+        (source.replace("separator menu(Message)", "none"), false),
+        (
+            source.replace("popovertarget=\"folders\"", "press=move(\"in\")"),
+            false,
+        ),
+        (
+            source.replace(
+                "popovertarget=\"folders\"",
+                "popovertarget=\"folders\" popovertargetaction=\"hide\"",
+            ),
+            false,
+        ),
+        (
+            source.replace("role=\"menu\" id=\"folders\"", "id=\"folders\""),
+            false,
+        ),
+    ] {
+        let links = links_for(&change);
+        assert_eq!(links.contains("class MacBarSubmenu"), selected, "{change}");
+        assert_eq!(
+            links.contains("func macSubmenuKeys(_ item:"),
+            selected,
+            "{change}"
+        );
+    }
+    let both = source.replace(
+        r#"popovertarget="folders""#,
+        r#"popovertarget="folders" commandfor="message-menu" command="hide-popover""#,
+    );
+    let unrelated = source
+        .replace(r#"popovertarget="folders""#, r#"press=move("in")"#)
+        .replace(r#"role="group""#, "")
+        .replace("text moved", r#"text moved role="group""#);
+    assert!(links_for(&both).contains("class MacBarSubmenu"));
+    assert!(!links_for(&unrelated).contains("NSMenuItem.sectionHeader"));
 }

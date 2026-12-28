@@ -47,7 +47,7 @@ pub(super) fn desugar_binds(
         generated: Vec::new(),
         generated_states: Vec::new(),
         actions: action_params(c),
-        persist: c.persist.iter().map(|p| p.name.as_str()).collect(),
+        persist: &c.persist,
         states: c
             .states
             .iter()
@@ -85,7 +85,7 @@ struct Bindings<'a> {
     /// Dialog choices and decimal drafts.
     generated_states: Vec<crate::Binding>,
     actions: ActionParams,
-    persist: Vec<&'a str>,
+    persist: &'a [crate::Persist],
     states: BTreeMap<&'a str, &'a Expr>,
     setters: BTreeMap<(String, String), crate::Action>,
     list_press: Option<crate::Span>,
@@ -165,10 +165,13 @@ impl Bindings<'_> {
             return Err(invalid());
         }
         // A restored item would sit behind a closed dialog.
-        if self.persist.contains(&slot.as_str()) {
+        if let Some(p) = self.persist.iter().find(|p| p.name == *slot) {
+            let modifier = if p.restore { "restore" } else { "persist" };
             return Err(bind_error(
                 span,
-                format!("A dialog `bind` lasts for one opening. Remove `persist` from `{slot}`."),
+                format!(
+                    "A dialog `bind` lasts for one opening. Remove `{modifier}` from `{slot}`."
+                ),
             ));
         }
         let Some(Expr::Str(id, _)) = attrs.iter().find(|a| a.name == "id").map(|a| &a.value) else {
@@ -738,10 +741,28 @@ impl Bindings<'_> {
             match node {
                 Node::Element {
                     tag,
+                    positional,
                     attrs,
                     children,
                     ..
                 } => {
+                    if crate::ast::input_control(tag, attrs) == Some("date") {
+                        // The attribute decides the type of the value and of the event.
+                        if let Some(at) =
+                            (positional.iter()).position(|w| crate::ast::is_input_multiple(tag, w))
+                        {
+                            let span = positional.remove(at).span();
+                            if !attrs.iter().any(|a| a.name == "multiple") {
+                                attrs.push(Attr {
+                                    name: "multiple".into(),
+                                    value: Expr::Bool(true, span),
+                                    span,
+                                    written: true,
+                                });
+                            }
+                        }
+                    }
+                    let dates = crate::ast::payload_control(tag, attrs) == Some("date multiple");
                     if let Some(pos) = attrs.iter().position(|a| a.name == "bind") {
                         let span = attrs[pos].span;
                         refuse_explicit_pair(tag, attrs, span)?;
@@ -753,8 +774,27 @@ impl Bindings<'_> {
                             self.decimal(attrs, pos)?;
                         } else {
                             let (prop, event, ty) = control_pair(tag, attrs, span)?;
-                            let ty = ty.map(|ty| TypeExpr::Named(ty.into(), span));
+                            let ty = ty.map(|name| {
+                                let t = TypeExpr::Named(name.into(), span);
+                                if dates {
+                                    TypeExpr::List(Box::new(t), span)
+                                } else {
+                                    t
+                                }
+                            });
                             self.expand(attrs, pos, prop, event, ty.as_ref())?;
+                        }
+                    }
+                    if dates {
+                        // ISO day keys contain no commas. Keep the existing scene text column.
+                        if let Some(value) = attrs.iter_mut().find(|a| a.name == "value") {
+                            let span = value.span;
+                            let days = std::mem::replace(&mut value.value, Expr::None(span));
+                            value.value = Expr::Call(
+                                "join".into(),
+                                vec![days, Expr::Str(",".into(), span)],
+                                span,
+                            );
                         }
                     }
                     self.nodes(children)?;

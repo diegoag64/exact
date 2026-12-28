@@ -99,7 +99,7 @@ pub fn languages(app_root: &Path, manifest: &Manifest) -> Result<Vec<String>, St
     })
 }
 
-fn load_tables(
+pub(super) fn load_tables(
     app_root: &Path,
     manifest: &Manifest,
     mut policy: Option<&mut crate::workspace_policy::ActivePolicy>,

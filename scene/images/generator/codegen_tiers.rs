@@ -32,6 +32,7 @@ pub(super) fn raises(table: &Value, rust: &mut String, swift: &mut String) {
             format!("Host::{} => Tier::{resolved},", camel(s(h)))
         });
         let conditional = t.get("raises_unless").is_some();
+        let source = if t["sparse_extension"] == true { "self.sparse" } else { "self" };
         let raises = if let Some(exception) = t.get("raises_unless") {
             let predicate = exception
                 .as_object()
@@ -51,10 +52,10 @@ pub(super) fn raises(table: &Value, rust: &mut String, swift: &mut String) {
                 .join(" || ");
             assert!(!predicate.is_empty(), "empty raises_unless on {name}");
             w!(conditions, "        case .{low}:\n            let row = raw.assumingMemoryBound(to: ExactScene{name}.self).pointee\n            return {predicate}\n");
-            format!("self.{rows}.get(&u64::from(node)).is_some_and(|(row, _)| {predicate})")
+            format!("{source}.{rows}.get(&u64::from(node)).is_some_and(|(row, _)| {predicate})")
         } else {
             w!(conditions, "        case .{low}: return true\n");
-            format!("self.{rows}.contains_key(&u64::from(node))")
+            format!("{source}.{rows}.contains_key(&u64::from(node))")
         };
         let row_check = if conditional {
             format!("SceneTable.{low}.raisesTier(row(.{low}))")

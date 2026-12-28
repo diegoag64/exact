@@ -85,6 +85,57 @@ fn android_account_refreshes_after_sign_in_and_sign_out() {
     }
 }
 
+/// The session does not know whose account it opens for, so a recreated activity gets back its page
+/// but no `restore` value.
+#[test]
+fn an_app_with_an_account_saves_no_restored_value() {
+    let source = r#"type Account = { state: string }
+component App:
+  resource account = exactAccount() as shape Account
+  state selection = "" restore
+  action choose:
+    selection = "A"
+  view:
+    column:
+      text `selected ${selection}` testId="selected"
+      button account.state testId="choose" press=choose
+"#;
+    for routes in ["", "routes nav:\n  home \"/\"\n"] {
+        let plan = contract::compile(&format!("{routes}{source}")).unwrap();
+        let app = exact_android::window::AndroidApp::from_bytes(&plan.encode()).unwrap();
+        let boot = |saved: Option<&[u8]>| {
+            let session = Session::new_in_app(
+                &app,
+                1,
+                true,
+                false,
+                "/",
+                saved,
+                viewport(),
+                SafeAreaInsets::default(),
+                FixedMeasure,
+                || {},
+            );
+            let mut session = session.unwrap();
+            let mut mirror = Mirror::default();
+            mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+            (session, mirror)
+        };
+        let shown = |mirror: &Mirror| {
+            let node = mirror.by_test_id("selected").unwrap();
+            mirror.nodes[&node].text.clone()
+        };
+        let (mut session, mut mirror) = boot(None);
+        let node = mirror.by_test_id("choose").unwrap();
+        assert!(session.press(mirror.revision, node, mirror.nodes[&node].generation, 12));
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(shown(&mirror), "selected A");
+        let saved = session.export_nav_snapshot();
+        assert_eq!(saved.is_some(), !routes.is_empty());
+        assert_eq!(shown(&boot(saved.as_deref()).1), "selected ");
+    }
+}
+
 #[cfg(feature = "app-modules")]
 #[test]
 fn local_stream_preserves_one_lease_until_resource_stop_and_rejects_stale_samples() {

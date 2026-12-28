@@ -30,8 +30,9 @@ impl Lowerer<'_> {
             }
             for a in &s.attrs {
                 // The expanded element supplies the owner for part validation.
-                if a.name.starts_with("::backdrop ") && crate::dataset::part_key(&a.name).is_some()
-                {
+                let owned =
+                    a.name.starts_with("::backdrop ") || crate::route_parts::declares(&a.name);
+                if owned && crate::dataset::part_key(&a.name).is_some() {
                     continue;
                 }
                 // A state part's row is checked as the row it is; `:active`
@@ -74,6 +75,7 @@ impl Lowerer<'_> {
                                     .to_string()
                             })
                             .or_else(|| crate::fields::placeholder_hint(&a.name))
+                            .or_else(|| crate::route_parts::hint(&a.name))
                             .or_else(|| crate::lint::css_hint(&a.name))
                             .or_else(|| {
                                 tags::renamed(&a.name).map(|n| {
@@ -291,7 +293,10 @@ pub(crate) fn rows_mapped<'s>(
         .as_ref()
         .map_or(styles, |s| s.iter().map(Vec::as_slice).collect());
     let all: Vec<&Attr> = styles.iter().flat_map(|s| s.iter()).collect();
-    let arms: Vec<Vec<Attr>> = styles.iter().map(|s| by_row(s, &all, unwritten)).collect();
+    let coloured = (attrs.iter().chain(all.iter().copied())).any(crate::shorthands::colours_lines);
+    let arms: Vec<Vec<Attr>> = (styles.iter())
+        .map(|s| by_row(s, &all, unwritten, coloured))
+        .collect();
     let arm_rows = |name: &str| {
         &arms[names
             .iter()
@@ -419,7 +424,13 @@ fn absent(a: &Attr, unwritten: &[(StyleId, Expr)], span: Span) -> Option<Expr> {
 
 /// Split a shorthand when another attribute in any arm
 /// writes the same row in that state layer or its rows differ when omitted.
-fn by_row(style: &[Attr], all: &[&Attr], unwritten: &[(StyleId, Expr)]) -> Vec<Attr> {
+/// A line's colour gets a row of its own only where the lines are `coloured`.
+fn by_row(
+    style: &[Attr],
+    all: &[&Attr],
+    unwritten: &[(StyleId, Expr)],
+    coloured: bool,
+) -> Vec<Attr> {
     let layer = |a: &Attr| state_of(&a.name).map(|(s, _)| s.to_string());
     style
         .iter()
@@ -436,6 +447,7 @@ fn by_row(style: &[Attr], all: &[&Attr], unwritten: &[(StyleId, Expr)]) -> Vec<A
                 .flatten()
                 .unwrap_or_else(|| vec![a.clone()])
         })
+        .filter(|a| coloured || crate::anatomy::rows_of(a) != [StyleId::TextDecorationColor])
         .collect()
 }
 

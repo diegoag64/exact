@@ -1,10 +1,72 @@
 import Darwin
 import Foundation
 
+#if os(macOS)
+  import Security
+
+  private func allowsGroup(_ id: String, _ team: String?, _ groups: [String], _ validated: Bool)
+    -> Bool
+  {
+    guard let team, !team.isEmpty, groups.contains(id) else { return false }
+    return id.hasPrefix("group.") ? validated : id.hasPrefix(team + ".")
+  }
+
+  private func validatedEntitlements(_ code: SecCode) -> Bool {
+    // SecCode.h documents a dynamic SecCode argument for this flag, but Swift imports
+    // only the static signature. The returned dictionary follows the Copy rule.
+    typealias DynamicInfo =
+      @convention(c) (
+        SecCode, SecCSFlags, UnsafeMutablePointer<Unmanaged<CFDictionary>?>
+      ) -> OSStatus
+    guard let security = CFBundleGetBundleWithIdentifier("com.apple.security" as CFString),
+      let symbol = CFBundleGetFunctionPointerForName(
+        security, "SecCodeCopySigningInformation" as CFString)
+    else { return false }
+    let copyInfo = unsafeBitCast(symbol, to: DynamicInfo.self)
+    var result: Unmanaged<CFDictionary>?
+    guard copyInfo(code, SecCSFlags(rawValue: kSecCSDynamicInformation), &result) == errSecSuccess,
+      let fields = result?.takeRetainedValue() as? [String: Any],
+      let status = fields[kSecCodeInfoStatus as String] as? UInt32
+    else { return false }
+    return status & 0x4000 != 0  // CS_ENTITLEMENTS_VALIDATED
+  }
+
+  private func authorized(_ id: String) -> Bool {
+    var code: SecCode?
+    var requirement: SecRequirement?
+    var signingCode: SecStaticCode?
+    var info: CFDictionary?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+      SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement)
+        == errSecSuccess,
+      let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess,
+      SecCodeCopyStaticCode(code, [], &signingCode) == errSecSuccess, let signingCode,
+      SecCodeCopySigningInformation(
+        signingCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+        == errSecSuccess,
+      let fields = info as? [String: Any],
+      let entitlements = fields[kSecCodeInfoEntitlementsDict as String] as? [String: Any],
+      let groups = entitlements["com.apple.security.application-groups"] as? [String]
+    else { return false }
+    let team = fields[kSecCodeInfoTeamIdentifier as String] as? String
+    return allowsGroup(id, team, groups, id.hasPrefix("group.") && validatedEntitlements(code))
+  }
+#endif
+
 final class GroupFiles: Sendable {
   private let directory: Int32
 
   static func shared() throws -> GroupFiles {
+    #if os(macOS)
+      guard authorized("GROUP_ID") else {
+        throw CocoaError(
+          .fileReadNoPermission,
+          userInfo: [
+            NSLocalizedDescriptionKey:
+              "Sign the Mac app with its team's identity and authorize App Group GROUP_ID in the signature and any required provisioning profile."
+          ])
+      }
+    #endif
     guard
       let root = FileManager.default.containerURL(
         forSecurityApplicationGroupIdentifier: "GROUP_ID")

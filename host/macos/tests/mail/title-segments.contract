@@ -51,7 +51,7 @@ component App:
             column id="tips" popover="manual":
               text "Tip" testId="tip"
             button "Ask" command="show-modal" commandfor="ask" testId="ask"
-            dialog id="ask":
+            dialog id="ask" aria-label="Question":
               button "Done" command="close" commandfor="ask" testId="done"
             row role="tablist" aria-label="Inline" width=160 height=44:
               button role="tab" aria-selected=(mode == "due") press=choose("due") testId="inline-due" width=80 height=44:

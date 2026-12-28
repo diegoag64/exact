@@ -48,7 +48,8 @@ pub(super) fn wire(
         include_str!("finite.js"),
     );
     let forgets = has_kept && plan.facts.route_options.fresh.is_some();
-    let guarded_turn = host::guarded_turn(plan, forgets)?;
+    let restart = crate::web_persist::declared_values(plan, census);
+    let guarded_turn = host::guarded_turn(plan, forgets, &restart)?;
     let mut pairs = vec![
         ("/*finite*/", finite),
         (

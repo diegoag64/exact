@@ -69,3 +69,25 @@ internal fun ExactCanvasView.isRotatedOverlayChild(child: SceneNode, cgt: Gestur
         (child.kind == KIND_VIDEO ||
             videoAncestorCheck?.invoke(child.id) == true ||
             (nativeViewsEnabled && child.kind == KIND_NATIVE_VIEW))
+
+/** Whether a view behind the canvas shows [node]. */
+internal fun ExactCanvasView.isOverlayLeaf(node: SceneNode, wPx: Float, hPx: Float): Boolean =
+    (node.kind == KIND_VIDEO && !drawsVideo(node, wPx, hPx)) || (WEB_FRAMES && node.kind == KIND_FRAME) ||
+        (nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW)
+
+internal fun ExactCanvasView.punchBeforeLayer(
+    canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasVideo: Boolean, hasNativeView: Boolean,
+) {
+    if (hasVideo) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
+    if (hasNativeView) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
+}
+
+private fun ExactCanvasView.invokePreLayerPunch(
+    punch: NativeViewPreLayerPunch?, canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float,
+) {
+    if (!EXACT_HOLES_ENABLED || punch == null) return
+    punch(
+        canvas, node, wPx, hPx, density, height.toFloat(), gestures.hiddenReorderRowId, ::gestureTransform,
+        edges.holes(scene, activeScrollId, ::punchAhead),
+    )
+}

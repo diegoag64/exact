@@ -65,9 +65,8 @@ fn safe_area(value: &Value, column: Column) -> Option<Declaration> {
     ))
 }
 
-// A class choice can omit a list's own padding on one arm, and a windowed section's footer
-// chooses the margin below it. The product evaluates each arm through the parser instead of
-// the literal metric link.
+// A class can omit a list's padding on one arm, and a conditional label can choose
+// a section margin. The product parses each arm instead of using the literal metric link.
 pub(super) fn product_literal(
     plan: &Plan,
     b: &BindingsRow,
@@ -101,10 +100,21 @@ pub(super) fn product_literal(
         // A list writes these spaces as literals too, which the session's column decides.
         Some(
             "-exact-grouped-compact-list-top"
+            | "-exact-grouped-section-top-header-first"
+            | "-exact-grouped-section-top-first"
+            | "-exact-grouped-section-top-header"
+            | "-exact-grouped-section-top"
+            | "-exact-grouped-compact-section-top"
+            | "-exact-grouped-compact-padding-top"
             | "-exact-grouped-section-bottom"
             | "-exact-grouped-section-bottom-footer"
             | "-exact-grouped-compact-section-bottom",
-        ) => Some(session),
+        ) => {
+            if column == Column::Mac {
+                return appkit_metric(plan, b, value, session);
+            }
+            Some(session)
+        }
         _ => None,
     };
     if let Some(column) = chosen {
@@ -285,15 +295,16 @@ impl Roles {
         match self {
             Self::Scene => true,
             Self::Accent { macos } => {
-                accent_use(id, macos).is_some()
-                    && !recoloured(plan, id)
-                    && plan
-                        .bindings
-                        .iter()
-                        .any(|b| b.is_style(StyleId::AccentColor))
+                accent_use(id, macos).is_some() && !recoloured(plan, id) && has_accent_scope(plan)
             }
         }
     }
+}
+
+fn has_accent_scope(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::AccentColor))
 }
 
 /// How a role follows `accent-color` on Apple's platforms; `None` for a role that does not.
@@ -327,6 +338,17 @@ pub(super) fn accent_pair(plan: &Plan, role: u8) -> Option<([u32; 2], AccentUse)
     Some((resolve_role_pair(plan, id)?, how))
 }
 
+/// A terminal draws only these in an accent that follows a dial. Its own colours show for the rest.
+fn terminal_accent(id: u8) -> bool {
+    let role = roles::role_of(id).map(|role| role.name);
+    matches!(role, Some("AccentColor" | "AccentColorText"))
+}
+
+/// [`accent_pair`] on a terminal.
+pub(super) fn terminal_pair(plan: &Plan, role: u8) -> Option<([u32; 2], AccentUse)> {
+    accent_pair(plan, role).filter(|_| role.checked_sub(1).is_some_and(terminal_accent))
+}
+
 /// Resolve `ColorValue::Role(id)` under literal-colour Apple links ([`Roles::Accent`]),
 /// checking fixed literal `plan.theme` role overrides first (e.g. `AccentColor` in `app.forma`,
 /// `LLP 1258.003` D3) before falling back to `roles::role_pair(id, Column::Apple)`.
@@ -340,7 +362,25 @@ pub fn app_accent(plan: &Plan) -> Option<[u32; 2]> {
     fixed_role_pair(plan, "AccentColor")
 }
 
+/// Whether the accent of the design changes while the app runs. [`app_accent`] is then its
+/// colour at the default.
+pub fn accent_follows_dial(plan: &Plan) -> bool {
+    #[cfg(exact_dials)]
+    return dials::accent(plan).is_some();
+    #[cfg(not(exact_dials))]
+    {
+        let _ = plan;
+        false
+    }
+}
+
 pub(crate) fn fixed_role_pair(plan: &Plan, role: &str) -> Option<[u32; 2]> {
+    #[cfg(exact_dials)]
+    if role.eq_ignore_ascii_case("AccentColor") {
+        if let Some(accent) = dials::accent(plan) {
+            return colour_pair(plan, &accent);
+        }
+    }
     plan.theme
         .iter()
         .find(|r| r.slices.len == 0 && plan.str(r.role).eq_ignore_ascii_case(role))
@@ -348,7 +388,10 @@ pub(crate) fn fixed_role_pair(plan: &Plan, role: &str) -> Option<[u32; 2]> {
 }
 
 fn literal_role(plan: &Plan, name: &str) -> Option<[u32; 2]> {
-    let lit = theme_colour_value(plan, name)?;
+    colour_pair(plan, theme_colour_value(plan, name)?)
+}
+
+fn colour_pair(plan: &Plan, lit: &str) -> Option<[u32; 2]> {
     let mut patch = StyleProps::default();
     let b = BindingsRow {
         kind: exact_plan::BindingKind::Style,
@@ -440,6 +483,11 @@ fn pack_grid_placement(text: &str) -> Option<[u32; 2]> {
     Some([pack_line(&parsed.start)?, pack_line(&parsed.end)?])
 }
 
+#[cfg(exact_dials)]
+fn is_auto(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("auto")
+}
+
 /// The row setter's answer for one declaration, read in whatever column the process
 /// shows: only [`parse`] calls it, for a value no column decides.
 fn set(
@@ -457,6 +505,14 @@ fn set(
     if id == K::RotateAxis {
         return None;
     }
+    // A host reads the accent of the built app once, so `auto` is the design's accent here.
+    #[cfg(exact_dials)]
+    let accent = (id == K::AccentColor && value.as_str().is_some_and(is_auto))
+        .then(|| dials::accent(plan))
+        .flatten()
+        .map(|accent| Value::str(&accent));
+    #[cfg(exact_dials)]
+    let value = accent.as_ref().unwrap_or(value);
     if id == K::Rotate {
         let (axis, degrees) = super::paint::rotation(value)?;
         if unsets(binding.id, value) {
@@ -551,7 +607,13 @@ fn set(
         let mut patch = StyleProps::default();
         set_binding_style(&mut patch, binding, value, plan).ok()?;
         if id == K::BackgroundImage {
-            return paint_values::gradient(&patch.background_image).map(Declaration::Gradient);
+            return paint_values::gradient(&patch.background_image, || {
+                value
+                    .as_str()
+                    .and_then(|text| plan.strings.iter().position(|s| s == text))
+                    .map_or(0, |i| i as u32 + 1)
+            })
+            .map(Declaration::Gradient);
         }
         if !patch.mask.has(id) {
             return None;
@@ -665,6 +727,7 @@ fn set(
         K::TextWrapStyle => Some(|p| p.text_wrap_style as u16),
         K::WritingMode => Some(|p| p.writing_mode as u16),
         K::FieldSizing => Some(|p| p.field_sizing as u16),
+        K::ContentTransition => Some(|p| p.content_transition as u16),
         K::TextBoxTrim => Some(|p| p.text_box_trim as u16),
         K::TextBoxEdge => Some(|p| p.text_box_edge as u16),
         K::FontStyle => Some(|p| p.font_style as u16),
@@ -673,8 +736,10 @@ fn set(
         K::FontVariantCaps => Some(|p| p.font_variant_caps as u16),
         K::SymbolVariant => Some(|p| p.symbol_variant as u16),
         K::AllowsTightening => Some(|p| p.allows_tightening as u16),
+        K::MaxTextSize => Some(|p| p.max_text_size as u16),
         K::TextAlign => Some(|p| p.text_align as u16 + 1),
         K::TextColor
+        | K::TextDecorationColor
         | K::FontSize
         | K::LineHeight
         | K::FontWeight
@@ -788,6 +853,11 @@ fn set(
             .map(Declaration::Set);
     }
     let typed = match id {
+        K::TextDecorationColor => match patch.text_decoration_color {
+            None => return Some(Declaration::Clear),
+            Some(ColorValue::Role(role)) => StyleValue::ColorPair(resolve_role_pair(plan, role)?),
+            Some(c) => StyleValue::ColorPair(literal_pair(platform_fallback(c)?)?),
+        },
         K::TextColor => match patch.text_color {
             ColorValue::Role(id) if allow_roles.keeps(plan, id) => StyleValue::ColorRole(id + 1),
             ColorValue::Role(id) => StyleValue::ColorPair(resolve_role_pair(plan, id)?),
@@ -900,9 +970,16 @@ pub(super) fn appkit_metric(
     value: &Value,
     column: Column,
 ) -> Option<Declaration> {
-    // A grouped card uses the Mac surface and the gap between rows, and a row keeps its value
-    // beside its title. The list still shares the other Apple layout metrics.
+    // The Mac form has no compact variant. Read the same margins as an ordinary
+    // list, including the controller's opening gap for a section made by a loop.
+    let ordinary = |name| metric_with_roles(plan, b, &Value::str(name), column, Roles::pairs(true));
     let column = match (column, b.written, value.as_str()) {
+        (Column::Web, false, Some("-exact-grouped-compact-section-top")) => {
+            return ordinary("-exact-grouped-section-top");
+        }
+        (Column::Web, false, Some("-exact-grouped-compact-section-bottom")) => {
+            return ordinary("-exact-grouped-section-bottom");
+        }
         (Column::Web, false, Some(text)) if text.starts_with("-exact-grouped-row-inset") => {
             Column::Mac
         }
@@ -911,6 +988,10 @@ pub(super) fn appkit_metric(
             false,
             Some(
                 "-exact-grouped-card-fill"
+                | "-exact-grouped-compact-list-top"
+                | "-exact-grouped-heading-font"
+                | "-exact-grouped-header-weight"
+                | "-exact-grouped-header-color"
                 | "-exact-grouped-symbol-tint"
                 | "-exact-grouped-checkmark-tint"
                 | "-exact-grouped-card-radius"
@@ -949,6 +1030,20 @@ pub(super) fn parse_in_column(
         return safe_area(value, column);
     }
     let allow_roles = Roles::read(Some(column));
+    // Terminal cells take pairs. The engine resolves the accent under the implied root scope.
+    #[cfg(exact_dials)]
+    let allow_roles = match column {
+        Column::Terminal
+            if plan.has_dials()
+                && (value.as_str())
+                    .and_then(|name| roles::role(name.trim()))
+                    .is_some_and(terminal_accent)
+                && has_accent_scope(plan) =>
+        {
+            Roles::pairs(false)
+        }
+        _ => allow_roles,
+    };
     if !b.written && value.as_str() == Some("-exact-grouped-cell-min-height") {
         return metric_with_roles(plan, b, value, column, allow_roles);
     }
@@ -1018,6 +1113,10 @@ fn parse_metric(
             "-exact-grouped-section-top-first" | "-exact-grouped-section-top",
             Some(P::MARGIN_TOP),
         ) => StyleValue::ControllerMargin(length.length(0).ok()??),
+        (
+            "-exact-grouped-compact-list-top" | "-exact-grouped-compact-padding-top",
+            Some(P::PAD_TOP),
+        ) if column == Column::Ios => StyleValue::ControllerMargin(length.length(0).ok()??),
         ("-exact-grouped-label-inset", Some(P::PAD_LEFT | P::PAD_RIGHT))
             if column == Column::Ios =>
         {
@@ -1363,6 +1462,7 @@ pub(super) use open_lengths::{lowers, moves_by_percent, open_lengths, Missing, T
 
 #[path = "open_colours.rs"]
 mod open_colours;
+pub use open_colours::follows_view;
 pub(super) use open_colours::{android, caret_follows_host, invalid_initial_colour, open_roles};
 
 pub(super) fn is_length(id: StyleId) -> bool {

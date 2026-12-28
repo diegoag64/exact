@@ -1075,3 +1075,57 @@ for (const dev of [false, true]) test('a view command answers the mutation that 
     rmSync(root, {recursive: true, force: true});
   }
 }, 30000);
+
+test('a lossless sample runs due changes in deadline order until the page stops accepting them', () => {
+  const body = readFileSync(join(import.meta.dir, '../src/lossless-changes.js'), 'utf8');
+  const drain = Function('T', 'c', 'r', 'turn', 'limit', 'let hidden=false;' + body);
+  for (const stop of ['none', 'refuse', 'remove']) {
+    const root = {isConnected: true}, seen = [];
+    const tasks = [2, 1, 1, 3, 0].map((at, f) => ({at, f, d: f === 4 ? 1 : 0}));
+    drain(tasks, {now: () => 2}, root, f => {
+      seen.push(f);
+      if (stop === 'remove') root.isConnected = false;
+      return stop === 'refuse' ? 'CommitRefused' : 'Accepted';
+    }, 10);
+    expect(seen).toEqual(stop === 'none' ? [1, 2, 0] : [1]);
+  }
+});
+
+for (const dev of [false, true]) test('lossless changes precede the disconnect, dev=' + dev, () =>
+  onDeck({
+    ...deck,
+    'modules/deck/module.contract': deck['modules/deck/module.contract']
+      .replace('latest-value', 'lossless(32)').replace('count: int', 'count: int, hex: string'),
+    'modules/deck/web/index.mjs': deck['modules/deck/web/index.mjs']
+      .replace('rows: [search + count]', 'rows: [], hex: count === 3 ? "0049" : "0048"'),
+    'app.contract': `use observeDeck, DeckPage from "local/deck"
+component App:
+  resource page = observeDeck(deck="birds", search="") as shape DeckPage
+  state log = ""
+  task collect when current(page) key=page.count:
+    change(record)
+  action record:
+    log = log + page.hex
+  view:
+    column:
+      text log testId="page"
+      text (failed(page) ? "true" : "false") testId="all"
+`,
+  }, dev, async ({page, calls, shows}) => {
+    await calls('', 1);
+    const frames = await page.evaluate(() => new Promise(resolve => {
+      const log = document.querySelector('[data-testid=page]');
+      const status = document.querySelector('[data-testid=all]');
+      const frames = [];
+      function frame() {
+        if (log.textContent || status.textContent === 'true') frames.push([log.textContent, status.textContent]);
+        if (status.textContent === 'true') resolve(frames);
+        else requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+      for (const n of [1, 2, 3]) window.publish('', n);
+      window.publish('', 0, 'lost');
+    }));
+    expect(frames).toEqual([['004800480049', 'true']]);
+    await shows('004800480049', 'true');
+  }), 30000);

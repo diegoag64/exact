@@ -152,6 +152,20 @@ extension NSMenuItem {
   }
 }
 
+let macSelectSamples = MainActor.assumeIsolated {
+  (UInt32(1)...5).map { raw in
+    let popup = NSPopUpButton()
+    popup.addItem(withTitle: "Sample")
+    popup.controlSize = macControlSize(raw)
+    let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: popup.controlSize))
+    popup.font = font
+    let label = (popup.title as NSString).size(withAttributes: [.font: font])
+    let fit = popup.fittingSize
+    return MacControlSample(
+      inset: fit.width - ceil(label.width), height: fit.height, font: font.pointSize)
+  }
+}
+
 class SceneSelectView: MacFormView {
   let popup = MacSelectButton(frame: .zero, pullsDown: false)
   private var opening: UInt64 = 0
@@ -304,11 +318,11 @@ class SceneSelectView: MacFormView {
   return host.keyGroups.asked(form.nodeId, scene) == true
 }
 
-private final class MacCheckbox: NSButton {
+final class MacCheckbox: NSButton {
   override var canBecomeKeyView: Bool { isMacTabStop || super.canBecomeKeyView }
 }
 
-private final class MacSwitch: NSSwitch {
+final class MacSwitch: NSSwitch {
   override var canBecomeKeyView: Bool { isMacTabStop || super.canBecomeKeyView }
 }
 
@@ -321,10 +335,10 @@ func exactSwitchMetrics(_ out: UnsafeMutablePointer<ExactSceneMetrics>) {
   out.pointee.height = Float(macSwitchSize.height)
 }
 
-private final class MacSlider: NSSlider {
+final class MacSlider: NSSlider {
   override func mouseDown(with event: NSEvent) {
     guard let range = target as? SceneRangeView else { return super.mouseDown(with: event) }
-    range.trackDrag { super.mouseDown(with: event) }
+    range.trackDrag(event) { super.mouseDown(with: event) }
   }
 
   override var canBecomeKeyView: Bool { isMacTabStop || super.canBecomeKeyView }
@@ -393,6 +407,7 @@ extension MacRangeControl {
 final class SceneRangeView: MacFormView, MacRangeControl {
   let slider: NSSlider = MacSlider(frame: .zero)
   private var dragStart: Float?
+  private var trackingMouse = false
   private var lastValue: Float = 0
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
@@ -420,6 +435,7 @@ final class SceneRangeView: MacFormView, MacRangeControl {
     let step = Double(row?.step ?? 0)
     let inc = step.isFinite && step > 0 ? step : 0
     if slider.altIncrementValue != inc { slider.altIncrementValue = inc }
+    markMacSlider(self, row)
     guard dragStart == nil else { return }
     let val = min(upper, max(lower, Double(row?.value ?? 50)))
     lastValue = Float(val)
@@ -427,11 +443,34 @@ final class SceneRangeView: MacFormView, MacRangeControl {
     fillMacSlider(slider, row)
   }
 
-  func trackDrag(_ track: () -> Void) {
+  func trackDrag(_ event: NSEvent? = nil, _ track: () -> Void) {
+    guard let host, let generation = host.snapshot?.node(nodeId)?.generation,
+      slider.isEnabled, !slider.refusesFirstResponder
+    else { return }
+    let id = nodeId
     dragStart = lastValue
-    track()
+    defer {
+      trackingMouse = false
+      dragStart = nil
+      if nodeId == id, host.views[id] === self, let scene = host.snapshot,
+        scene.node(id)?.generation == generation
+      {
+        updateBounds(scene.row(id, .formcontrol))
+      }
+    }
+    if let event {
+      let released = host.pointerInput.trackSlider(host, self, id, event) { listens in
+        trackingMouse = listens
+        track()
+      }
+      guard released else { return }
+    } else {
+      track()
+    }
+    guard host.views[id] === self, host.snapshot?.node(id)?.generation == generation,
+      slider.isEnabled, !slider.refusesFirstResponder
+    else { return }
     guard let start = dragStart else { return }
-    dragStart = nil
     if start != lastValue {
       postMacControlValue(host: host, nodeId: nodeId, value: String(lastValue), emitInput: false)
     }
@@ -439,6 +478,9 @@ final class SceneRangeView: MacFormView, MacRangeControl {
 
   @objc private func sliderChanged() {
     guard !syncing, !slider.refusesFirstResponder else { return }
+    if trackingMouse {
+      guard dragStart != nil, let host, host.pointerInput.sliderMoved(host, self) else { return }
+    }
     var next = slider.floatValue
     if let row: ExactSceneFormControl = host?.snapshot?.row(nodeId, .formcontrol), row.step > 0 {
       next = RangeSteps(row).snapped(next)

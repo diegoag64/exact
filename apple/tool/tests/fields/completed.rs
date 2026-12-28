@@ -1246,3 +1246,9 @@ fn a_selection_answers_the_action_that_asked_for_it() -> Result<()> {
 fn a_text_range_ends_with_the_text_it_was_taken_from() -> Result<()> {
     run_editors("text-ranges", include_str!("text-ranges.contract"))?.delete()
 }
+
+#[test]
+#[ignore = "pastes, resizes and confirms marked text in a wrapping UIKit input"]
+fn vertical_input_edits() -> Result<()> {
+    run_editors("vertical-input", include_str!("vertical_input.contract"))?.delete()
+}

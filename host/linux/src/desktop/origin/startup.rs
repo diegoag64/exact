@@ -91,6 +91,13 @@ impl<'a> Startup<'a> {
             let notify = Notify(self.channels.input.clone());
             let font = font.clone();
             let size = self.size;
+            #[cfg(feature = "providers")]
+            let links = match app.payload {
+                Some(api::Payload::Providers(_)) => api::providers::links,
+                _ => api::window_links,
+            };
+            #[cfg(not(feature = "providers"))]
+            let links = api::window_links;
             let start = exact_origin_start::start_admitted(
                 envelope,
                 ProductLinks { collection, writer },
@@ -100,7 +107,7 @@ impl<'a> Startup<'a> {
                 LIMIT,
                 move || notify.wake(),
                 move |launch, selection| {
-                    let links = api::window_links(selection.plan().plan());
+                    let links = links(selection.plan().plan());
                     open_collecting(
                         selection,
                         &font,
@@ -134,7 +141,7 @@ impl<'a> Startup<'a> {
                 Some(api::Payload::Device(bytes)) => api::origin::plan(bytes)?,
                 #[cfg(feature = "script")]
                 Some(api::Payload::DeviceScript(bytes, _)) => api::origin::scripted_plan(bytes)?,
-                #[cfg(feature = "notifications")]
+                #[cfg(feature = "providers")]
                 Some(api::Payload::Providers(data)) => {
                     data.envelope()?.ok_or("Missing device collection")?
                 }

@@ -57,6 +57,36 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.find_unique_group_list(session, &reader, group, &p.from_list_id)?
         };
 
+        #[cfg(not(exact_native))]
+        if p.copy {
+            return None;
+        }
+        #[cfg(exact_native)]
+        if p.copy {
+            let snapshot = self.view.scene.snapshot();
+            let parts = snapshot.rows::<exact_scene::Reorder>();
+            let mut source_allowed = None;
+            let mut allowed = false;
+            for (part, _) in parts
+                .values()
+                .filter(|(part, _)| part.parent_list == node && part.role == 2)
+            {
+                let source = parts
+                    .get(&u64::from(part.row_node))
+                    .is_some_and(|(_, key)| key == &p.item_key);
+                let enabled = part.flags & 3 == 2;
+                allowed |= enabled;
+                if source {
+                    *source_allowed.get_or_insert(false) |= enabled;
+                }
+            }
+            // A recycled source can be outside the mounted window.
+            if !source_allowed.unwrap_or(allowed)
+                || target_group.as_deref().is_some_and(|g| !g.is_empty())
+            {
+                return None;
+            }
+        }
         let several = session.drops_several(target_id);
         let mut moved = Vec::new();
         let mut next = p.before_key.clone();
@@ -91,19 +121,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             let item = format!("s:{}", p.item_key);
             let before = next.map(|key| format!("s:{key}"));
-            let (rows, before) =
-                session.reorder_drop(source_id, target_id, &item, before.as_deref(), several)?;
+            let (rows, before) = session.reorder_drop(
+                source_id,
+                target_id,
+                &item,
+                before.as_deref(),
+                several,
+                p.copy,
+            )?;
             let key = |ident: &String| Some(ident.strip_prefix("s:")?.to_owned());
             moved = rows.iter().map(key).collect::<Option<_>>()?;
             next = before.as_ref().and_then(key);
 
-            // Record PendingDrop anchor exclusion before running the action.
-            let rows: alloc::collections::BTreeSet<_> = rows.into_iter().collect();
-            let session = self.session.as_mut().expect("mounted session");
-            if source_id != target_id {
-                session.list_remember_reorder_drop(source_id, rows.clone());
+            if !p.copy {
+                // Record PendingDrop anchor exclusion before running the action.
+                let rows: alloc::collections::BTreeSet<_> = rows.into_iter().collect();
+                let session = self.session.as_mut().expect("mounted session");
+                if source_id != target_id {
+                    session.list_remember_reorder_drop(source_id, rows.clone());
+                }
+                session.list_remember_reorder_drop(target_id, rows);
             }
-            session.list_remember_reorder_drop(target_id, rows);
         }
 
         let mut keys = moved.iter().map(|key| Value::str(key));
@@ -113,7 +151,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             keys.next()?
         };
         let next = next.map_or(Value::NONE, |key| Value::some(Value::str(&key)));
-        let event = Value::record(vec![Value::str(&p.from_list_id), Value::str(&p.to_list_id)]);
+        let event = Value::record(vec![
+            Value::str(&p.from_list_id),
+            Value::str(&p.to_list_id),
+            Value::str(if p.copy { "copy" } else { "move" }),
+        ]);
         Some((target_id, [keys, next, event]))
     }
 
@@ -505,7 +547,7 @@ pub(super) fn publish_reorder(
                     disabled,
                     id,
                 } => (
-                    Reorder::new(node, 2, list, row, u32::from(disabled), 0, 0, 0.),
+                    Reorder::new(node, 2, list, row, u32::from(disabled) | flags, 0, 0, 0.),
                     id,
                 ),
             };
@@ -540,6 +582,7 @@ pub enum ReorderPart {
 
 /// Hand each part to `publish` with its flags. Bit 0 says that the list is one grouped section.
 /// Bit 1 says that a list lifts its selected rows together, and that a row is one of them.
+/// On a handle bit 1 allows Option to copy.
 /// Bit 2 says that the list is a grid of mounted tiles.
 pub(super) fn collect_reorder(
     core: &exact_core_plan::paint::Reader<'_>,
@@ -553,7 +596,7 @@ pub(super) fn collect_reorder(
     let rows = || (0..reader.len()).filter_map(|i| reader.node_at(i));
     let mut lists_with_handles: alloc::collections::BTreeSet<exact_core::SlotId> =
         alloc::collections::BTreeSet::new();
-    let mut handle_rows: Vec<(u32, u32, u32, bool, String)> = Vec::new();
+    let mut handle_rows = Vec::new();
     for row in rows() {
         let Some(target_id) =
             carried_str(&row.properties, PropId::ReorderFor).filter(|s| !s.is_empty())
@@ -600,7 +643,9 @@ pub(super) fn collect_reorder(
             if let Some(list_node) = numbers.held(list_slot) {
                 if row_node != 0 {
                     lists_with_handles.insert(list_slot);
-                    handle_rows.push((handle_node, list_node, row_node, disabled, target_id));
+                    let copy = carried_str(&row.properties, PropId::TransferEffect).as_deref()
+                        == Some("copyMove");
+                    handle_rows.push((handle_node, list_node, row_node, disabled, target_id, copy));
                 }
             }
         }
@@ -653,7 +698,10 @@ pub(super) fn collect_reorder(
             let Some(members) = section_rows(core, reader, row.id, &id) else {
                 continue;
             };
-            let mut emit = |part| publish(part, 1);
+            let mut emit = |part| {
+                let section = !matches!(part, Handle { .. });
+                publish(part, u32::from(section));
+            };
             emit(List {
                 node: list_node,
                 count: members.len() as u32,
@@ -740,15 +788,17 @@ pub(super) fn collect_reorder(
                 });
         publish(item, u32::from(selected) << 1);
     }
-    let mut emit = |part| publish(part, 0);
-    for (node, list, row, disabled, id) in handle_rows {
-        emit(Handle {
-            node,
-            list,
-            row,
-            disabled,
-            id,
-        });
+    for (node, list, row, disabled, id, copy) in handle_rows {
+        publish(
+            Handle {
+                node,
+                list,
+                row,
+                disabled,
+                id,
+            },
+            u32::from(copy) << 1,
+        );
     }
 }
 

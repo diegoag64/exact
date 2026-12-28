@@ -147,8 +147,8 @@ pub(crate) fn wire(
             "node!==parent.end&&(gone.has(node)||!node._viewportEdge&&!node.dataset?.k)",
         )?;
         // A range that adopts markup walks over its neighbours to find its two ends.
-        for next in ["first.previousElementSibling", "last.nextElementSibling"] {
-            let owned = format!("slots.has({next}?.dataset.k)");
+        for next in ["first.previousSibling", "last.nextSibling"] {
+            let owned = format!("slots.has({next}?.dataset?.k)");
             *dom = dom.replace(&owned, &format!("({owned}||gone.has({next}))"));
         }
         if dom.contains("const edge={") {

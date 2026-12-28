@@ -15,6 +15,68 @@ pub(super) struct Sizes {
     cut: BTreeMap<Mount, bool>,
 }
 
+impl DevState {
+    pub(crate) fn page_regions<const DATA: bool, const SELECT: u32>(
+        &self,
+        session: &Session<DATA, SELECT>,
+        mut slot: SlotId,
+    ) -> Option<Rc<[exact_core_plan::ReservedRegion]>> {
+        if self.regions.is_empty() {
+            return None;
+        }
+        let reader = session.reader();
+        loop {
+            let row = reader.get(slot)?;
+            if row
+                .properties
+                .string(StringProperty::NavigationKey)
+                .is_some()
+            {
+                return self
+                    .regions
+                    .get(&mount(&row, &session.style_reader()))
+                    .cloned();
+            }
+            slot = row.layout?.parent?;
+        }
+    }
+}
+
+fn reserved_region(row: &str) -> Option<exact_core_plan::ReservedRegion> {
+    let mut words = row.split_whitespace();
+    let id = words.next()?.parse().ok()?;
+    let kind = match words.next()? {
+        "division" => 0,
+        "occlusion" => 1,
+        _ => return None,
+    };
+    let active = match words.next()? {
+        "inactive" => 0,
+        "active" => 1,
+        _ => return None,
+    };
+    let mut frame = [0.; 4];
+    let mut margins = [0.; 4];
+    for point in &mut frame {
+        *point = words.next()?.parse().ok()?;
+    }
+    if words.clone().next().is_some() {
+        for point in &mut margins {
+            *point = words.next()?.parse().ok()?;
+        }
+    }
+    words
+        .next()
+        .is_none()
+        .then_some(exact_core_plan::ReservedRegion {
+            id,
+            kind,
+            active,
+            frame,
+            margins,
+        })
+}
+
 fn aligned(
     current: f64,
     span: f32,
@@ -43,6 +105,61 @@ fn aligned(
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    pub(super) fn test_reserved_regions(&mut self, target: &str, value: &str) -> Verdict {
+        let page = || {
+            let slot = self.test_target(target)?;
+            let session = self.session.as_ref()?;
+            let reader = session.reader();
+            let row = reader.get(slot)?;
+            row.layout?.parent?;
+            row.properties.string(StringProperty::NavigationKey)?;
+            Some(mount(&row, &session.style_reader()))
+        };
+        let Some(key) = page() else {
+            return Verdict::InvalidOwner;
+        };
+        let regions = match value {
+            "absent" => None,
+            "empty" => Some(Vec::new()),
+            _ => {
+                let Some(rows) = value
+                    .split(',')
+                    .map(reserved_region)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return Verdict::AppRefused;
+                };
+                Some(rows)
+            }
+        };
+        if !regions
+            .as_deref()
+            .is_none_or(exact_core_plan::ReservedRegion::valid_list)
+        {
+            return Verdict::AppRefused;
+        }
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(Session::reads_native_chain)
+        {
+            return Verdict::Idle;
+        }
+        let Some(dev) = self.inspect.dev.as_mut() else {
+            return Verdict::AppRefused;
+        };
+        if dev.regions.get(&key).map(Rc::as_ref) == regions.as_deref() {
+            return Verdict::Idle;
+        }
+        if let Some(rows) = regions {
+            dev.regions.insert(key, rows.into());
+        } else {
+            dev.regions.remove(&key);
+        }
+        self.view.status.changed(false);
+        Verdict::Accepted
+    }
+
     /// An authored engine leaves editor and window focus requests in action
     /// order. Window opens, including links, have already become intents.
     pub fn unpresented_command(&self) -> Option<&str> {
@@ -246,10 +363,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 return None;
             }
         }
-        // Windowed lists take vertical input even when their rows scroll horizontally.
+        // A vertical windowed list takes vertical input even when its rows scroll horizontally.
         let windowed = SELECT & exact_core_plan::WINDOWS != 0
             && session.observed_window_position(id).is_some();
-        let horizontal = !windowed && style.horizontal_scroll();
+        let horizontal = style.horizontal_scroll() && (!windowed || session.lists_across(id));
         let [x, y] = Self::overflow(session, id, &style);
         let (along, across) = if horizontal { (x, y) } else { (y, x) };
         Self::finger_scrolls(along, across).then_some(horizontal)

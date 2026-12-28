@@ -5,8 +5,8 @@ use super::local::Packages;
 use std::fmt::Write;
 
 impl Packages {
-    pub fn has_protocol_handlers(&self) -> bool {
-        !self.routes.is_empty()
+    pub fn opens_window_routes(&self) -> bool {
+        !self.routes.is_empty() || self.reminder_paths || self.spotlight.is_some()
     }
 
     pub fn url_schemes(&self) -> Vec<String> {

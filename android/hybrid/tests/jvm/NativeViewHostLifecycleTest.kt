@@ -206,6 +206,7 @@ internal object NativeViewHostLifecycleTest {
         NativeOcclusionTest.testZeroHeightWrapperOcclusionScaleZeroAndPlainAppParity()
         testNamedGroupIsOneStopWhileItsContentsAreSilent()
         testElementNamedByItsContentsIsOneStop()
+        testFocusReturnsToTheUncoveredPage()
         testFadingParent500SiblingsLinearBackdropScalingAndFailLoudApi()
         NativeOcclusionTest.testNestedOpacityPixelBlendingRoundedAxOcclusionViewportClipAndOverflowCull()
     }

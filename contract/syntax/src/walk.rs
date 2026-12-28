@@ -398,6 +398,13 @@ impl<'a> Iterator for Walk<'a> {
         if !rest.is_empty() {
             self.stack.push(rest);
         }
+        // Most nodes have one child list and bind no names.
+        if let Node::Element { children, .. } = node {
+            if !children.is_empty() {
+                self.stack.push(children);
+            }
+            return Some(node);
+        }
         for list in node.child_lists().rev() {
             if !list.is_empty() {
                 self.stack.push(list);
@@ -621,17 +628,26 @@ impl Expr {
     /// This expression and every one under it, each before its operands
     /// and in source order otherwise.
     pub fn walk(&self) -> impl Iterator<Item = &Expr> {
+        let mut first = Some(self);
         let mut parents = Stack::<_, EXPR_WALK_INLINE>::new((self, 0));
-        std::iter::once(self).chain(std::iter::from_fn(move || {
+        std::iter::from_fn(move || {
+            if let Some(root) = first.take() {
+                return Some(root);
+            }
             while let Some((parent, at)) = parents.last_mut() {
                 if let Some((child, _)) = parent.next_operand(at) {
-                    parents.push((child, 0));
+                    if !matches!(
+                        child,
+                        Expr::Ident(..) | Expr::Number(..) | Expr::Str(..) | Expr::Bool(..)
+                    ) {
+                        parents.push((child, 0));
+                    }
                     return Some(child);
                 }
                 parents.pop();
             }
             None
-        }))
+        })
     }
 }
 

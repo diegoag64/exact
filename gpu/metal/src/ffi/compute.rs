@@ -72,6 +72,15 @@ pub(crate) fn compute_bind(
     unsafe {
         match b {
             Bound::Buffer(buf, off, _) => enc.setBuffer_offset_atIndex(Some(buf), *off, s),
+            Bound::Heap(heap) => {
+                let Heap { textures, ids } = &**heap;
+                // Tier 2 argument buffers contain one MTLResourceID per
+                // Naga argument wrapper. The group retains all four views.
+                for tex in textures {
+                    enc.useResource_usage(ProtocolObject::from_ref(&**tex), MTLResourceUsage::Read);
+                }
+                enc.setBytes_length_atIndex(NonNull::from(&ids[0]).cast(), size_of_val(ids), s);
+            }
             Bound::Texture(tex) => enc.setTexture_atIndex(Some(tex), s),
             Bound::Sampler(samp) => enc.setSamplerState_atIndex(Some(samp), s),
         }
@@ -150,11 +159,11 @@ pub(crate) fn compute_set_buffer(
 pub(crate) fn compute_set_bytes<T: Copy>(
     enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     slot: usize,
-    value: &T,
+    value: &[T],
 ) {
-    let bytes = std::mem::size_of::<T>();
+    let bytes = size_of_val(value);
     assert!(bytes > 0 && bytes <= 4096);
-    let ptr = NonNull::from(value).cast();
+    let ptr = NonNull::from(&value[0]).cast();
     // SAFETY: Metal copies `bytes` immediately from the live `value` reference.
     unsafe { enc.setBytes_length_atIndex(ptr, bytes, slot) };
 }
@@ -176,4 +185,90 @@ pub(crate) fn dispatch_indirect(
             buffer, offset, tg,
         )
     };
+}
+
+pub(crate) fn counted_commands(
+    raw: &ProtocolObject<dyn MTLDevice>,
+    capacity: u32,
+    indexed: bool,
+) -> Result<Obj<dyn MTLIndirectCommandBuffer>, String> {
+    let desc = MTLIndirectCommandBufferDescriptor::new();
+    desc.setCommandTypes(if indexed {
+        MTLIndirectCommandType::DrawIndexed
+    } else {
+        MTLIndirectCommandType::Draw
+    });
+    desc.setInheritPipelineState(true);
+    desc.setInheritBuffers(true);
+    // SAFETY: positive validated capacity, inherited state, one GPU writer per command.
+    let list = unsafe {
+        raw.newIndirectCommandBufferWithDescriptor_maxCommandCount_options(
+            &desc,
+            capacity as usize,
+            MTLResourceOptions::StorageModePrivate,
+        )
+    }
+    .ok_or("Metal indirect command buffer allocation failed")?;
+    Ok(list)
+}
+
+pub(crate) fn bind_counted(
+    enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    list: &ProtocolObject<dyn MTLIndirectCommandBuffer>,
+) {
+    // SAFETY: tier 2 CommandList contains the sole resource ID, retained
+    // by the pass and declared writable before dispatch.
+    enc.useResource_usage(ProtocolObject::from_ref(list), MTLResourceUsage::Write);
+    compute_set_bytes(enc, 3, &[list.gpuResourceID()]);
+}
+
+pub(crate) fn execute_counted(
+    enc: &Encoder,
+    list: &ProtocolObject<dyn MTLIndirectCommandBuffer>,
+    indices: Option<&ProtocolObject<dyn MTLBuffer>>,
+    max: u32,
+) {
+    // SAFETY: the kernel resets every command in the executed prefix. Indexed draws
+    // use bounded pointers into the declared index buffer.
+    unsafe {
+        if let Some(indices) = indices {
+            enc.useResource_usage_stages(
+                ProtocolObject::from_ref(indices),
+                MTLResourceUsage::Read,
+                MTLRenderStages::Vertex,
+            );
+        }
+        enc.executeCommandsInBuffer_withRange(
+            list,
+            objc2_foundation::NSRange::new(0, max as usize),
+        );
+    }
+}
+
+pub(crate) fn start_compute_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    function: &ProtocolObject<dyn MTLFunction>,
+) -> mpsc::Receiver<Result<Obj<dyn MTLComputePipelineState>, String>> {
+    let (send, receive) = mpsc::channel();
+    let complete = block2::RcBlock::new(
+        move |state: *mut ProtocolObject<dyn MTLComputePipelineState>,
+              error: *mut objc2_foundation::NSError| {
+            let result = native("complete compute pipeline", || {
+                // SAFETY: Metal lends both nullable objects until the callback returns.
+                unsafe { Retained::retain(state).ok_or_else(|| error_text(error.as_ref())) }
+            })
+            .and_then(|result| result);
+            // A replaced shader or lost device drops the registration's receiver.
+            let _ = send.send(result);
+        },
+    );
+    // SAFETY: Metal copies the block and retains the registered function.
+    // Only the channel sender crosses the callback boundary.
+    unsafe {
+        device.newComputePipelineStateWithFunction_completionHandler(
+            function,
+            block2::RcBlock::as_ptr(&complete),
+        )
+    };
+    receive
 }

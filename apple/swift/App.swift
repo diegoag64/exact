@@ -52,6 +52,7 @@ final class AppDelegate: LaunchAppDelegate, UIApplicationDelegate {
     _ application: UIApplication, configurationForConnecting session: UISceneSession,
     options: UIScene.ConnectionOptions
   ) -> UISceneConfiguration {
+    guard ownsScene(session) else { return session.configuration }
     let configuration = UISceneConfiguration(name: "Exact", sessionRole: session.role)
     configuration.delegateClass = appSceneDelegate(SceneDelegate.self)
     return configuration
@@ -74,12 +75,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   func scene(
     _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
   ) {
-    let activity = options.userActivities.first
+    let activities = options.userActivities
+    let spotlight = spotlightActivity(activities)
+    let activity = spotlight == nil ? activities.first : nil
     guard let scene = scene as? UIWindowScene else { return }
     let controller = makeWindowScreen(scene)
     let url =
       options.urlContexts.first?.url.absoluteString ?? quickActionLocation(controller, options)
-      ?? reminderLocation(scene, options) ?? activity.flatMap(activityLocation)
+      ?? reminderLocation(scene, options) ?? spotlightLaunch(spotlight)
+      ?? activity.flatMap(activityLocation)
     let restorable = supportsWindowRestoration(controller)
     let incoming: String?
     if restorable {
@@ -133,6 +137,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
     guard let controller = window?.rootViewController as? ScreenController else { return }
     controller.sessions.forEach { $0.syncWindowAuthFence() }
+    if continueSpotlight(controller, userActivity) { return }
     if let target = activityLocation(userActivity) {
       let reusedSameURL =
         (userActivity.userInfo?["reuse"] as? Bool) == true
@@ -242,6 +247,13 @@ private func returningSheetTop(_: some UIView, _: UIView, _: CGRect) -> CGFloat?
 @MainActor private func refreshWallClock(_: some UIViewController) {}
 @MainActor private func receiveSharedText(_: some UIViewController, foreground: Bool) {}
 @MainActor private func askForMicrophone(_: some UIViewController) {}
+@inline(__always) private func spotlightActivity<T>(_: T) -> NSUserActivity? { nil }
+@inline(__always) private func spotlightLaunch<T>(_: T) -> String? { nil }
+@inline(__always) private func continueSpotlight(_: some UIViewController, _: NSUserActivity)
+  -> Bool
+{
+  false
+}
 @MainActor private func reminderLocation<T>(_: some UIScene, _: T) -> String? { nil }
 @MainActor private func quickActionLocation(
   _: some UIViewController, _: UIScene.ConnectionOptions
@@ -326,6 +338,7 @@ class ScreenController: WindowScreen {
       installIbexCarrier(self, session)
       followPage(self, session)
       followPlacedWidgets(session)
+      followWatchState(session)
       adoptLaunchedModules(self, session)
       #if !RESIDENT
         session.open(location, launching: true)
@@ -342,6 +355,11 @@ class ScreenController: WindowScreen {
         }
       } else if let first = sessions.first {
         first.openInteractive(location)
+        if let path = argument("--edit-socket") {
+          do { listener = try ResidentListener(first, path) } catch {
+            NSLog("Cannot listen for Contract saves: %@", String(describing: error))
+          }
+        }
       }
     #endif
     #if ACCEPTANCE
@@ -558,6 +576,9 @@ class ScreenController: WindowScreen {
 #endif
 
 @inline(__always)
+private func ownsScene(_ session: some AnyObject) -> Bool { true }
+
+@inline(__always)
 private func appSceneDelegate<T: UIResponder>(_ ordinary: T.Type) -> AnyClass { ordinary }
 private func ensureSharedExactApp(_: some UIResponder, _ slot: inout UnsafeMutableRawPointer?)
   -> UnsafeMutableRawPointer?
@@ -570,6 +591,7 @@ private func keepsViewportHeight(_: some UIView) -> Bool { false }
 @MainActor private func readsKeyboardHeight(_: some UIView) -> Bool { false }
 private func scheduleModalBoundsSyncHook(_: some UIView) {}
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
+@MainActor private func followWatchState(_: some UIView) {}
 @MainActor private func followPlacedWidgets(_: some UIView) {}
 @MainActor private func followPage(_: some UIViewController, _: some UIView) {}
 @MainActor private func adoptLaunchedModules(_: some UIViewController, _: some UIView) {}

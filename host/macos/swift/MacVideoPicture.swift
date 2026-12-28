@@ -43,7 +43,7 @@ extension VideoPicture: @preconcurrency AVPlayerViewPictureInPictureDelegate {
   VideoPicture.attach(view, host, id, row?.flags ?? 1) { [weak host, weak view] event, name in
     DispatchQueue.main.async {
       guard let host, let view, host.views[id] === view else { return }
-      postMacVideo(host, id, event, name)
+      postMacMedia(host, id, event, name)
     }
   }
 }

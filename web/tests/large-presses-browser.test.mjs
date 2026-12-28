@@ -349,6 +349,96 @@ const asking = source => source.replace('component App:', `source load() -> stri
 
 component App:
   resource note = load() as shape string else empty()`) + nodes(1250);
+// A press moves to another visit. The image, whose action scrolls, and the menu, whose action opens
+// a dialog, run no command before the presses.
+const trips = `routes nav:
+  home "/" render=build
+  other "/other" render=build
+  notfound render=build
+
+component App:
+  state n = 0
+  state draft = ""
+  derive from = searchParam(top(nav), "from")
+  action add:
+    n = n + 1
+  action go:
+    nav = push(nav, "/other")
+  action home:
+    nav = push(nav, "/")
+  action look:
+    n = n + 10
+    focus("field")
+  action mark:
+    n = n + 10
+    selectText("words")
+  action edit(value: string):
+    draft = value
+  action seen:
+    scrollIntoView("field")
+  action ask:
+    showModal("question")
+  view:
+    column:
+      dialog id="question" aria-label="Question":
+        text "Sure?"
+      image "/none.png" alt="" load=seen width=10 height=10
+      button "Add" press=add contextmenu=ask testId="menu"
+      button "Add" press=add testId="add"
+      button "Look" press=look testId="look"
+      button "Next" press=look retainFocus=true testId="next"
+      button "Mark" press=mark testId="mark"
+      button "Go" press=go testId="go"
+      button "Home" press=home testId="home"
+      if top(nav).name == "home":
+        button "Open" press=go testId="open"
+      input id="field" value=draft input=edit testId="draft" aria-label="Draft"
+      input aria-label="Free" testId="free"
+      input id="words" value="some words" aria-label="Words" testId="words"
+      text \`\${top(nav).name}\${from} \${n}\` testId="at"
+`;
+// Lock closes the first page from the next visit on.
+const guarded = trips.replaceAll(' render=build', '').replace('  home "/"\n', '  home "/"\n    when open else redirect other\n')
+  .replace('  state n = 0\n', '  state n = 0\n  state open = true persist\n  action lock:\n    open = false\n')
+  .replace('      button "Go" press=go', '      button "Lock" press=lock testId="lock"\n      button "Go" press=go');
+// Each move of these pages slides. The first page draws every visit, and the second only the top one.
+const moves = `routes nav:
+  home "/":
+    detail "/detail"
+
+component App:
+  state n = 0
+  action add:
+    n = n + 1
+  action open(url: string):
+    nav = push(nav, url)
+  action back:
+    nav = back(nav)
+  view:
+`;
+const slides = moves + `    main:
+      for entry in stack(nav) key=entry.id:
+        if entry.name == "home":
+          column navigationKey=entry.id.toString():
+            button "Open" press=open("/detail") testId="open"
+        if entry.name == "detail":
+          column navigationKey=entry.id.toString():
+            button "Return" press=back testId="back"
+      text top(nav).name testId="at"
+`;
+const slide = moves.replace('  state n = 0\n', `  state n = 0
+  state draft = ""
+  action edit(value: string):
+    draft = value
+    n = n + 5
+`) + `    column:
+      input value=draft input=edit disabled=(top(nav).name == "detail") testId="draft" aria-label="Draft"
+      button "Add" press=add testId="add"
+      button "Open" press=open("/detail") testId="open"
+      button "Another" press=open("/") testId="another"
+      button "Return" press=back testId="back"
+      text \`\${top(nav).name} \${n}\` testId="at"
+`;
 // Four pages share this script, which stands in one file.
 const shared = `routes nav:
   tab home "/" render=build
@@ -393,6 +483,8 @@ const pages = {}, browsers = {}, scripts = {
   'large shell': [shell + filler, {web_routes: {client_shell: true}}],
   'live shell': [live(shell) + filler, {web_live_markdown: true, web_routes: {client_shell: true}}],
   'asking shell': [asking(shell), {web_routes: {client_shell: true}}],
+  slide: [slide, {web_routes: {client_shell: true, transition: 'slide'}}],
+  slides: [slides, {web_routes: {client_shell: true, transition: 'slide'}}],
   'asking live shell': [asking(live(shell)), {web_live_markdown: true, web_routes: {client_shell: true}}],
 };
 beforeAll(async () => {
@@ -408,7 +500,7 @@ beforeAll(async () => {
     deferred, escaped, choices: choices + filler, chosen: choices + rows, moved: moved + filler,
     range: rangeOnly + filler, kinds: kinds + filler, asleep: kinds + rows, styled: styled + filler,
     form: form + filler, 'routed form': shell.replaceAll(tabs, ' render=build') + filler, shared,
-    commits: commits + filler, both: commits.replace('change=commit', 'input=edit change=commit') + filler,
+    asking: asking(form) + filler, trips: trips + filler, guarded: guarded + filler, commits: commits + filler, both: commits.replace('change=commit', 'input=edit change=commit') + filler,
   })]) {
     const app = join(work, 'app-' + name);
     mkdirSync(app);
@@ -427,9 +519,10 @@ afterAll(async () => {
 // Opens a page on a connection that stalls after its first flight and presses `early` in that
 // time. Then the rest arrives and `late` is pressed. With `before`, an earlier visit presses
 // those, and this one is its reload, or with `back` the return to it. With `site`, the script files
-// of that page wait too, and with `whole` only they do.
-async function visit(engine, html, early, late, read, {refused = [], before, chosen, back, stops, query = '', site, whole} = {}) {
-  const rest = Promise.withResolvers(), bytes = gzipSync(html);
+// of that page wait too, and with `whole` only they do. With `at`, the page stalls at that place.
+async function visit(engine, html, early, late, read, {refused = [], before, chosen, back, stops, query = '', site, whole, reply, at} = {}) {
+  const rest = Promise.withResolvers();
+  const [bytes, sent] = at === undefined ? [gzipSync(html), flight] : [Buffer.from(html), Buffer.byteLength(html.slice(0, at))];
   let stalls = !before;
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, idleTimeout: 60, async fetch(request) {
     const {pathname} = new URL(request.url);
@@ -439,19 +532,18 @@ async function visit(engine, html, early, late, read, {refused = [], before, cho
     }
     if (pathname !== '/') return new Response('Elsewhere', {status: 404});
     return new Response(new ReadableStream({async start(body) {
-      body.enqueue(bytes.subarray(0, flight));
+      body.enqueue(bytes.subarray(0, sent));
       if (stalls && !whole) await rest.promise;
-      body.enqueue(bytes.subarray(flight));
+      body.enqueue(bytes.subarray(sent));
       body.close();
-    }}), {headers: {'content-type': 'text/html', 'content-encoding': 'gzip',
+    }}), {headers: {'content-type': 'text/html', ...at === undefined && {'content-encoding': 'gzip'},
       // A return makes the document again.
       ...back && {'cache-control': 'no-store'}}});
   }});
   const page = await browsers[engine].newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  if (site) await page.route('https://feed.example/**', route =>
-    route.fulfill({json: 'note', headers: {'access-control-allow-origin': '*'}}));
+  await page.route('https://feed.example/**', async route => await reply?.promise !== 'closed' && route.fulfill({json: 'note', headers: {'access-control-allow-origin': '*'}}));
   try {
     if (before) {
       await page.goto(server.url.href);
@@ -472,7 +564,7 @@ async function visit(engine, html, early, late, read, {refused = [], before, cho
       }
       // With the shell script blocked, WebKit can lay out the button without
       // giving the locator the animation frames it waits for before a click.
-      else if (id.press || whole) for (const name of id.press ?? [id]) {
+      else if (id.press || whole || at !== undefined) for (const name of id.press ?? [id]) {
         const box = await page.getByTestId(name).boundingBox();
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       }
@@ -492,6 +584,7 @@ async function visit(engine, html, early, late, read, {refused = [], before, cho
     return states;
   } finally {
     rest.resolve();
+    reply?.resolve('closed');
     await page.close();
     server.stop(true);
   }
@@ -610,6 +703,104 @@ for (const engine of engines) {
       .not.toEqual(['1 0 none', true]);
   }, 60000);
 }
+
+const place = () => document.readyState === 'complete' && [
+  document.querySelector('[data-testid=at]').textContent, navigation.currentEntry.getState().router.stack.length,
+  document.activeElement.dataset.testid ?? null, window.focused ?? 0];
+// Counts how often the field takes the focus.
+const watch = page => page.evaluate(() => {
+  window.focused = 0;
+  document.querySelector('[data-testid=draft]').addEventListener('focus', () => { focused++; });
+});
+for (const engine of engines) test(`${engine}: an early press moves to another page or to a field`, async () => {
+  const run = async (html, early, options) => (await visit(engine, html, early, [], place, options))[0];
+  const {trips} = pages;
+  // A click focuses no button in WebKit on a Mac.
+  expect(await run(trips, ['add', 'go'])).toEqual(['other 1', 2, engine === 'webkit' ? null : 'go', 0]);
+  expect((await run(trips, ['open'])).slice(0, 2)).toEqual(['other 0', 2]);
+  // A press on the button in the condition counts only as the first one.
+  expect((await run(trips, ['go', 'open'])).slice(0, 2)).toEqual(['other 0', 2]);
+  // The visit of a reload is the one that the document shows, unless visits were made before it.
+  expect((await run(trips, ['add', 'go'], {before: ['add']})).slice(0, 2)).toEqual(['other 1', 2]);
+  const deep = {before: ['go', 'home']};
+  expect((await run(trips, ['add', 'go'], deep)).slice(0, 2)).toEqual(['home 1', 3]);
+  const stale = once(trips, '(here||', '(1||');
+  expect((await run(stale, ['add', 'go'], deep)).slice(0, 2), 'a stale move').toEqual(['other 1', 4]);
+  // The address names another visit than the document.
+  for (const [query, name] of [['?from=mail', 'homemail 0'], ['#field', 'home 0']]) {
+    expect((await run(trips, ['go'], {query})).slice(0, 2), query).toEqual([name, 1]);
+    expect((await run(stale, ['go'], {query})).slice(0, 2), query).toEqual(['other 0', 2]);
+  }
+  expect(await run(trips, [watch, 'look'])).toEqual(['home 10', 1, 'draft', 1]);
+  expect(await run(trips, [watch, 'look', 'look'])).toEqual(['home 20', 1, 'draft', 1]);
+  // A person who has moved on keeps the focus, and the rest of the action still runs.
+  const on = [watch, 'look', page => page.getByTestId('free').click()];
+  expect(await run(trips, on)).toEqual(['home 10', 1, 'free', 0]);
+  // Next leaves the focus in the field where the person types, and its action can still move it.
+  const typing = page => page.getByTestId('free').pressSequentially('a');
+  expect(await run(trips, [watch, typing, 'next'])).toEqual(['home 10', 1, 'draft', 1]);
+  expect(await run(trips, [watch, 'next', typing])).toEqual(['home 10', 1, 'free', 0]);
+  // The guard names another page, so the presses on the first one are dropped.
+  const closed = {before: ['lock', page => page.evaluate(() => history.replaceState(null, '', '/'))]};
+  expect((await run(pages.guarded, [{press: ['add', 'go']}])).slice(0, 2)).toEqual(['other 1', 2]);
+  expect((await run(pages.guarded, [{press: ['add', 'go']}], closed)).slice(0, 2)).toEqual(['other 0', 2]);
+  const marked = () => document.readyState === 'complete' && [document.activeElement.dataset.testid, getSelection().toString()];
+  const mark = async early => (await visit(engine, trips, early, [], marked))[0];
+  expect(await mark(['mark'])).toEqual(['words', 'some words']);
+  expect(await mark(['mark', page => page.getByTestId('free').click()])).toEqual(['free', '']);
+  const taken = once(trips, 'own===e.focused||own===document.body||n.contains(own)?aim:()=>{}', 'aim');
+  expect(await run(taken, on), 'a focus that is taken').toEqual(['home 10', 1, 'draft', 1]);
+}, 120000);
+
+for (const engine of engines) test(`${engine}: a slide ends before the next early action`, async () => {
+  const run = async (name, early, options, change = html => html) => {
+    // The script of this page stands in a file.
+    const [path] = /assets\/session\.[\w-]+\.js/.exec(pages[name]), file = join(work, name, path);
+    const script = readFileSync(file, 'utf8');
+    writeFileSync(file, change(script));
+    try {
+      const arrived = () => !document.activeViewTransition && document.querySelector('button').onclick && [
+        document.querySelector('[data-testid=at]').textContent, navigation.currentEntry.getState().router.stack.length];
+      // The file differs from its hash when a seed changes it.
+      const html = pages[name].replace(/ integrity="[^"]*"/g, '');
+      return (await visit(engine, html, early, [], arrived, {site: name, whole: true, ...options}))[0];
+    } finally { writeFileSync(file, script); }
+  };
+  expect(await run('slide', ['add', 'open'])).toEqual(['detail 1', 2]);
+  expect(await run('slide', ['open', 'add'])).toEqual(['detail 1', 2]);
+  expect(await run('slide', ['open', 'another'])).toEqual(['home 0', 3]);
+  expect(await run('slide', ['open', 'back'])).toEqual(['home 0', 1]);
+  const pending = script => once(script, 'of log){slideFlush();', 'of log){');
+  expect(await run('slide', ['open', 'another'], {}, pending), 'a slide that is dropped').toEqual(['home 0', 1]);
+  // The opened page closes the field, so the edit after the press is dropped.
+  expect(await run('slide', ['type', 'open'])).toEqual(['detail 5', 2]);
+  expect(await run('slide', ['open', 'type'])).toEqual(['detail 0', 2]);
+  const unsettled = script => once(script, 'if(rest.size)slideFlush();', '');
+  expect(await run('slide', ['open', 'type'], {}, unsettled), 'an edit during a slide').toEqual(['detail 5', 2]);
+  // The loop draws the first visit until the slide begins, so its button counts once.
+  expect(await run('slides', ['open'])).toEqual(['detail', 2]);
+  expect(await run('slides', ['open', 'open'])).toEqual(['detail', 2]);
+  // The history restores more visits than the document shows.
+  const ended = count => page => page.waitForFunction(count => !document.activeViewTransition &&
+    navigation.currentEntry.getState()?.router?.stack.length === count, count);
+  const before = ['open', ended(2), 'another', ended(3)];
+  expect(await run('slide', ['open'], {before})).toEqual(['home 0', 3]);
+}, 60000);
+
+for (const engine of engines) test(`${engine}: early presses run while the opening request waits`, async () => {
+  const html = pages.asking, reply = Promise.withResolvers();
+  // The script starts before the reply, and the presses do not wait for it.
+  const answer = async page => {
+    const received = page.waitForResponse('https://feed.example/note');
+    reply.resolve();
+    await received;
+  };
+  expect(await visit(engine, html, [type('one'), 'save', 'add'], [answer, 'add'], written, {reply}))
+    .toEqual([['draft one,save one,add,', ''], ['draft one,save one,add,add,', '']]);
+  const stopped = once(html, 'function drain(refused){', 'throw Error("no start");$&');
+  const [log] = (await visit(engine, stopped, ['add', 'add'], [], written, {refused: ['no start']}))[0];
+  expect(log).toBe('');
+}, 60000);
 
 // What a person does with the keyboard, and what the page shows of it.
 const keys = (on, ...keys) => ({on, keys});
@@ -826,7 +1017,7 @@ for (const engine of engines) test(`${engine}: a press on a label runs its actio
 }, 60000);
 
 for (const engine of engines) test(`${engine}: a page whose script is in a file keeps early presses`, async () => {
-  for (const name of Object.keys(scripts)) {
+  for (const name of Object.keys(scripts).filter(name => name.includes('shell'))) {
     expect(pages[name]).toContain('<script src="/assets/session.');
     const run = async (html, early, options) => (await visit(engine, html, early, ['add'], written, {site: name, whole: true, ...options}));
     expect(await run(pages[name], ['add', 'add']), name).toEqual([['add,add,', ''], ['add,add,add,', '']]);
@@ -852,9 +1043,14 @@ for (const engine of engines) test(`${engine}: a page whose script is in a file 
   expect((await visit(engine, last, ['add', 'add'], [], count, {site: 'shared'}))[0], 'a door behind the page').toEqual(['0']);
 }, 90000);
 
-test('a page of one flight keeps no presses', () => {
-  expect(gzipSync(pages.small).length).toBeLessThan(flight);
-  expect(pages.small).not.toContain('_log');
-  expect(pages.large).toContain('_log');
+for (const engine of engines) test(`${engine}: a short page keeps early presses when it stalls before its script`, async () => {
+  const {small} = pages;
+  expect(gzipSync(small).length).toBeLessThan(flight);
   expect(pages.sites).toContain('data-x=');
-});
+  const script = html => html.indexOf('<script>(()=>{');
+  expect(script(small)).toBeGreaterThan(0);
+  expect(small.slice(0, script(small))).toContain('data-testid="add"');
+  const run = async html => (await visit(engine, html, ['add'], ['add'], state, {at: script(html)})).map(([text]) => text);
+  expect(await run(small)).toEqual(['1 0 none', '2 0 none']);
+  expect(await run(seeds['no queue'](small)), 'no queue').toEqual(['0 0 none', '1 0 none']);
+}, 60000);

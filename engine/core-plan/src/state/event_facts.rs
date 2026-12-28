@@ -74,13 +74,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         })
     }
 
-    /// A pointer that touches at one point, `moved` from its last event.
+    /// A pointer that touches at one point, `moved` from its last event. `flags` has the lock keys.
     #[cfg(not(exact_core_product))]
-    pub fn pointer_facts(&self, inner: SlotId, moved: [f64; 2]) -> Vec<Value> {
+    pub fn pointer_facts(
+        &self,
+        inner: SlotId,
+        moved: [f64; 2],
+        [x, y]: [f64; 2],
+        flags: u8,
+    ) -> Vec<Value> {
         self.facts("PointerEvent", |field| match field {
             "isPrimary" => Value::Bool(true),
             "characterRange" => Value::NONE,
-            _ => self.pointer_field(field, || Some(inner), moved, 0),
+            "samples" => Value::list(vec![Value::record(
+                [x, y, self.now()].map(Value::Number).into(),
+            )]),
+            _ => self.pointer_field(field, || Some(inner), moved, flags),
         })
     }
 

@@ -234,6 +234,25 @@ fn status_bar_declarations_select_only_the_optional_controller_source() {
 }
 
 #[test]
+fn position_alone_links_paint_order() {
+    for (position, linked) in [
+        (r#""static""#, false),
+        (r#""relative""#, true),
+        (r#""absolute""#, true),
+        (r#"(raised ? "relative" : "static")"#, true),
+    ] {
+        let source = format!(
+            "component App:\n  state raised = true\n  view:\n    column:\n      box position={position}:\n        text \"Front\"\n      text \"Back\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut sources = Vec::new();
+        let enabled = SwiftHooks::default().select_appearance(&plan, false, &mut sources);
+        assert_eq!(enabled, linked, "{position}");
+        assert_eq!(sources.iter().any(|p| p.ends_with("Style.swift")), linked);
+    }
+}
+
+#[test]
 fn blur_links_only_the_renderers_the_product_can_use() {
     let active = r#"(q.trim().isEmpty() ? "none" : "blur(2px)")"#;
     let quiet = r#"(q.trim().isEmpty() ? "none" : "blur(0px)")"#;
@@ -363,6 +382,31 @@ fn colour_scopes_use_loaded_controllers_only_for_routed_apps() {
         hooks.owner.enabled = true;
         let ground = format!("pageGround(placed.1, paint, {owner}.traitCollection, in: area)");
         assert!(emitted(hooks).contains(&ground));
+    }
+}
+
+#[test]
+fn only_sized_menus_read_the_button_face() {
+    for (attr, sized) in [("", false), (r#"-exact-control-size="mini""#, true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    select aria-label=\"Status\" {attr}:\n      option \"Open\"\n"
+        )).unwrap();
+        let hooks = select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            false,
+            &mut Vec::new(),
+            &super::core_product::Selected::of(&super::BuildAction::Link),
+        )
+        .unwrap();
+        let links = emitted(hooks);
+        assert_eq!(
+            links.contains("snapshot.row(id, .buttonface)")
+                || include_str!("../../../swift/Select.swift").contains(".buttonface"),
+            sized
+        );
     }
 }
 
@@ -730,6 +774,30 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
 }
 
 #[test]
+fn a_picture_source_alone_links_only_the_pixel_reader() {
+    let pixels = crate::selection::SymbolIndex::parse("0000 T _ImagePixels\n").unwrap();
+    let mut hooks = SwiftHooks::default();
+    assert!(super::product::check_image_roots(&hooks, &pixels).is_err());
+    hooks.source_pictures = true;
+    let mut sources = Vec::new();
+    hooks.attach_image_sources(&mut sources, false);
+    assert!(sources.is_empty(), "{sources:?}");
+    assert!(!hooks.needs_app_files(false));
+    super::product::check_image_roots(&hooks, &pixels).unwrap();
+    let loader = crate::selection::SymbolIndex::parse("0000 T _ImageLoader\n").unwrap();
+    assert!(super::product::check_image_roots(&hooks, &loader).is_err());
+    hooks.images = true;
+    hooks.attach_image_sources(&mut sources, false);
+    for file in [
+        "ExactAppFiles.swift",
+        "ImageLoader.swift",
+        "ImagePixels.swift",
+    ] {
+        assert!(sources.iter().any(|path| path.ends_with(file)), "{file}");
+    }
+}
+
+#[test]
 fn image_constructor_roots_require_a_name_boundary() {
     const ENTRY: &str = "exact_images_clock_shown_create";
     for suffix in ["", "_styled_inputs", "_guarded_dialogs", "Extra"] {
@@ -1040,6 +1108,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
 
 #[test]
 fn native_tabs_link_only_the_behavior_the_list_uses() {
+    use crate::build::{core_archive_recipe, core_product::Selected, BuildAction};
     let page = |tabs: &str| {
         format!(
             r#"
@@ -1063,6 +1132,7 @@ component App:
     let selects = |source: &str, dynamic_core| {
         let mut sources = Vec::new();
         let plan = contract::compile(source).unwrap();
+        let mut own = Selected::of(&BuildAction::Link);
         let hooks = select_opt_in_hosts(
             &plan,
             &super::root().join("apps/hello"),
@@ -1070,13 +1140,28 @@ component App:
             false,
             dynamic_core,
             &mut sources,
-            &super::core_product::Selected::of(&super::BuildAction::Link),
+            &own,
         )
         .unwrap();
+        own.config.select_controls(&hooks);
+        let core = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        let args = core_archive_recipe("out", &core, Some("links.rs")).unwrap();
         let linked = |name: &str| sources.iter().any(|s| s.ends_with(name));
         assert_eq!(
             linked("tabs/TabBarLayout.swift"),
             linked("tabs/TabBarHost.swift")
+        );
+        assert_eq!(
+            linked("tabs/SidebarSections.swift"),
+            dynamic_core || source.contains(r#"toolbarPlacement="sidebar""#)
+        );
+        assert_eq!(
+            linked("tabs/SeparateTab.swift"),
+            dynamic_core || source.contains("tabPlacement")
+        );
+        assert_eq!(
+            args.iter().any(|arg| arg.contains("exact_tab_placement")),
+            linked("tabs/SeparateTab.swift")
         );
         (
             linked("tabs/TabBarHost.swift"),
@@ -1089,9 +1174,14 @@ component App:
                 ),
         )
     };
+    let favorites = include_str!("../../../../apps/duo-lab/favorites.contract");
+    assert!(selects(favorites, false).0);
     assert_eq!(selects(&page(""), false), (true, false, false));
     assert_eq!(selects(&page(""), true), (true, true, true));
     let plain = page("");
+    let separate = r#"role="tab" rel="search" tabPlacement="separate""#;
+    let search = plain.replace("role=\"tab\"", separate);
+    assert_eq!(selects(&search, false), (true, false, false));
     let plan = contract::compile(&plain).unwrap();
     assert!(!crate::selection::tab_fade(&plan, false, true));
     let (prefix, row) = plain.split_once("      row").unwrap();
@@ -1252,6 +1342,7 @@ component App:
     assert_eq!(selects(&page("", menu)), [true, false, true]);
     assert_eq!(selects(&page("", action)), [false, false, true]);
     assert_eq!(selects(&page("", drop)), [false, true, true]);
+    assert_eq!(selects(&page("", "drop=receive")), [false, true, true]);
     let files = page("", r#"dropAccept="x-exact/file" drop=receive"#).replace(
         r#"draggable=true dataTransfer=DataTransfer(text="Rain", type="x-exact/card", data="c1")"#,
         "",

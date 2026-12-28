@@ -1,8 +1,0 @@
-<!doctype html><meta charset=utf-8>
-<style>@font-face{font-family:Probe;src:url(../fonts/InterVariable.ttf);font-weight:100 900}
-body{margin:0;font-family:Probe;text-rendering:geometricPrecision;font-feature-settings:'ss01','ss03'}span{white-space:pre;position:absolute}</style><pre id=out></pre><script>
-const texts=["Hamburgefonstiv","AVATAR Tough Wave, Type.","office waffle fjord","1,234.56 → 7:30 (10x20)","Ångström naïve Łódź İstanbul","Привет, мир","Ελληνικά κείμενα","a -> b <= c","f\u0301e\u0301 x\u0323","“It’s 3,469,” she said"];
-const faces=[[400,14],[400,16],[400,17],[500,13],[600,17],[700,34],[300,24],[900,12],[450,15.5]];
-(async()=>{await Promise.all(faces.map(([w,s])=>document.fonts.load(`${w} ${s}px Probe`)));
-const rows=[];for(const [w,s] of faces)for(const t of texts){const e=document.createElement('span');e.style.fontWeight=w;e.style.fontSize=s+'px';e.textContent=t;document.body.append(e);rows.push([w,s,e.getBoundingClientRect().width,t].join('\t'));e.remove()}
-document.getElementById('out').textContent='ROWS\n'+rows.join('\n')+'\nEND';document.title='done'})()</script>

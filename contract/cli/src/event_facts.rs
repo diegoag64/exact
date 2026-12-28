@@ -4,8 +4,17 @@ use contract_lower::{EventFields, LowerError, Sites};
 use exact_plan::Plan;
 
 /// Only these hosts send the fields of a key and of a press. The web answers for all of them.
-fn sends(target: &str, record: &str) -> bool {
-    target == "macos" || matches!(target, "ios" | "android" | "linux") && record != "PointerEvent"
+fn sends(target: &str, record: &str, field: &str) -> bool {
+    if field == "samples" {
+        return target == "ios";
+    }
+    match target {
+        "macos" => true,
+        // GTK does not measure a contact.
+        "linux" => record != "PointerEvent" || !matches!(field, "target" | "width" | "height"),
+        "ios" | "android" => record != "PointerEvent",
+        _ => false,
+    }
 }
 
 fn remedy(record: &str, field: &str) -> &'static str {
@@ -15,6 +24,7 @@ fn remedy(record: &str, field: &str) -> &'static str {
         (_, "defaultPrevented") => "Set a state in the inner action and read it in this one.",
         (_, "pointerType") => "To tell a key from a pointer, compare `detail` with 0.",
         (_, "movementX" | "movementY") => "Keep the last `clientX` and `clientY` in the state and subtract them.",
+        (_, "samples") => "Use `offsetX` and `offsetY` for the latest point.",
         (_, "width" | "height") => "Omit the size of the contact.",
         _ => "It answers for `Shift`, `Control`, `Alt` and `Meta` on every host.",
     }
@@ -35,8 +45,10 @@ pub(super) fn refusals(
         if matches!(field, "isPrimary" | "characterRange") {
             continue;
         }
-        if !sends(target, record) {
+        if !sends(target, record, field) {
             let hosts = match record {
+                "PointerEvent" if field == "samples" => "web or iOS",
+                "PointerEvent" if sends("linux", record, field) => "web, macOS or Linux",
                 "PointerEvent" => "web or macOS",
                 _ => "web, macOS, iOS, Android or Linux",
             };

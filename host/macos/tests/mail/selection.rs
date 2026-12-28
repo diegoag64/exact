@@ -330,7 +330,7 @@ fn a_shaped_paragraph_keeps_the_button_among_its_words() {
 }
 
 #[test]
-#[ignore = "edits a grouped list without moving the field when its footer disappears"]
+#[ignore = "edits a grouped list while its header and footer change"]
 fn marked_input_updates_the_group_footer() {
     super::exercise_list_fixture(
         true,
@@ -340,6 +340,9 @@ fn marked_input_updates_the_group_footer() {
   view:
     list listStyle="inset-grouped":
       section:
+        header:
+          if name.length > 1:
+            text "Deck details" testId="heading"
         row:
           input bind=name aria-label="Deck name" testId="deck"
         footer:
@@ -351,4 +354,54 @@ fn marked_input_updates_the_group_footer() {
 "#,
         include_str!("MarkedFooter.swift"),
     );
+}
+
+#[test]
+#[ignore = "presses Markdown task boxes in a native AppKit window"]
+fn markdown_task_boxes_on_appkit() {
+    super::exercise_list_fixture(
+        false,
+        "Tasks",
+        r#"component App:
+  state draft = "🌊\n- [ ] Send the notes to everyone who came to the meeting\n- [X] Book **the** [rooms](who:1)\n  continuation"
+  state edits = 0
+  action edit(value: string):
+    draft = value
+    edits = edits + 1
+  view:
+    column width="100%" height="100%":
+      textarea testId="draft" value=draft input=edit markup="markdown" aria-label="Page" width=240 height=180
+      text edits testId="edits"
+"#,
+        include_str!("TasksWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "edits decorated fields in an AppKit window"]
+fn field_decorations_on_appkit() {
+    super::exercise_list_fixture(
+        false,
+        "Decorations",
+        concat!(
+            include_str!("../../../../apple/tool/tests/fields/decorations.contract"),
+            "\n      input testId=\"plainLine\" value=plain input=editPlain aria-label=\"Plain line\"\n"
+        ),
+        include_str!("DecorationsWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "wraps and submits a single value in an AppKit window"]
+fn vertical_input() {
+    let app = include_str!("../../../../apple/tool/tests/fields/vertical_input.contract");
+    let mixed = format!("{app}      textarea bind=locked selectionchange=keep height=40 aria-label=\"Notes\" testId=\"notes\"\n");
+    for worker in [false, true] {
+        super::exercise_list_fixture(
+            worker,
+            "Vertical",
+            &with_list(if worker { app } else { &mixed }),
+            include_str!("VerticalWindow.swift"),
+        );
+    }
 }

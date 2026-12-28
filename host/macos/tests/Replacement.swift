@@ -62,10 +62,13 @@ precondition(selections.count == 2 && selections.last == view.selectedRange(), "
 view.applyControlledValue("second")
 precondition(!view.editorUndo.canUndo && !view.editorUndo.canRedo, "stale history")
 
-struct SceneFlag { static let fieldReadonly: UInt32 = 2 }
+struct SceneFlag {
+  static let fieldReadonly: UInt32 = 2
+  static let fieldMultiline: UInt32 = 1 << 4
+}
 struct Node {
   var generation: UInt32 = 1
-  var flags: UInt32 = 0
+  var flags = SceneFlag.fieldMultiline
 }
 struct Snapshot {
   func node(_ id: UInt32) -> Node? { Node(generation: host.generation) }
@@ -148,6 +151,12 @@ MainActor.assumeIsolated {
   window.contentView = area
   precondition(window.makeFirstResponder(area))
   area.applyControlledValue("Draft")
+  area.setSelectedRange(NSRange(location: 3, length: 0))
+  for (value, caret) in [("> Draft", 5), ("> Draft, more", 5), ("> Dr", 4), ("Draft", 5)] {
+    area.applyControlledValue(value)
+    precondition(
+      area.selectedRange() == NSRange(location: caret, length: 0), "caret after \(value)")
+  }
   area.applyPlaceholder("Write a note", colour: nil, dark: false)
   let prompt = area.placeholderField!
   precondition(prompt.superview == nil)

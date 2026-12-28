@@ -883,7 +883,8 @@ final class RowRasterHost {
         let fontSize = CGFloat(headingSpec?.size ?? snapshot.font(id) ?? view.font)
         let inkRow: ExactSceneTextColour? =
           (mask & Self.textColourBit) != 0 ? snapshot.row(id, .textcolour) : nil
-        let inkRaw = inkRow.map { dark ? $0.dark : $0.light } ?? (dark ? 0xFFFF_FFFF : 0x0000_00FF)
+        let pair = inkRow.map { systemPair(view, $0.light, $0.dark) } ?? (0x0000_00FF, 0xFFFF_FFFF)
+        let inkRaw = dark ? pair.1 : pair.0
         let color = unpackRGBA(inkRaw)
         var textStyle = RowRasterTextStyle()
         if (mask & Self.textStyleBit) != 0 {
@@ -1159,6 +1160,10 @@ private func rowRasterHeadingTableMask<T>(_: T.Type) -> UInt64 { 0 }
 
 @inline(__always)
 private func resolveSystemBackground<T: UIView>(_: T, _: inout ExactScenePaint) {}
+
+private func systemPair(_: some UIView, _ light: UInt32, _ dark: UInt32) -> (UInt32, UInt32) {
+  (light, dark)
+}
 
 @inline(__always)
 private func rowRasterHeadingSpec<T>(_: T, _: UInt32) -> (size: Float, weight: UInt32)? { nil }

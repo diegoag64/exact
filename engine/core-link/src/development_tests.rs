@@ -251,3 +251,23 @@ fn fixed_and_chosen_lengths_use_the_session_scale() {
         }
     }
 }
+
+#[test]
+fn terminal_viewport_refuses_screen_orientation() {
+    for (field, ty) in [
+        ("orientationType", "string"),
+        ("orientationAngle", "number"),
+        ("width", "number"),
+    ] {
+        let source = format!(
+            "type Screen = {{ {field}: {ty} }}\ncomponent App:\n  resource screen = exactViewport() as shape Screen\n  view:\n    text `${{screen.{field}}}`\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let missing = crate::terminal().admit(&plan).unwrap().missing;
+        assert_eq!(
+            missing.get("resources.viewport-orientation"),
+            (field != "width").then_some(&1),
+            "{field}: {missing:?}"
+        );
+    }
+}

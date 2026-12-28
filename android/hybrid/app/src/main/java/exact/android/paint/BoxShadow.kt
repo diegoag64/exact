@@ -3,6 +3,8 @@ package exact.android
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -10,40 +12,46 @@ import kotlin.math.roundToInt
 internal const val BOX_SHADOWS = true
 
 open class ShadowHost : StatusHost() {
-    private data class Shadow(
-        val inset: Boolean, val dx: Float, val dy: Float, val blur: Float, val spread: Float, val color: Int,
-    )
+    internal data class Shadow(
+        val tag: Int, val dx: Float, val dy: Float, val blur: Float, val spread: Float, val color: Int,
+    ) {
+        val tint = if (tag == 0x82 && blur == 0f) PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN) else null
+        val inset get() = tag == 0x81
+        // CSS sigma is half the blur length. Android uses radius / sqrt(3) + 0.5.
+        fun radius(density: Float) = ((blur * density - 1f) * 0.8660254f).coerceAtLeast(0.01f)
+    }
+    internal fun glyphShadow(node: SceneNode) = shadows[node]?.lastOrNull()?.takeIf { it.tag == 0x82 }
+
     private val shadows = HashMap<SceneNode, List<Shadow>>()
     private val branches = HashSet<SceneNode>()
     internal var shadowOutset = 0f
-    private var changed = false
+    private var shadowsChanged = false
     private var brush: Paint? = null
 
     internal fun castsShadow(node: SceneNode) = node in shadows
     internal fun shadowBranch(node: SceneNode) = node in branches
 
     internal fun removeShadow(node: SceneNode) {
-        if (shadows.remove(node) != null) changed = true
+        if (shadows.remove(node) != null) shadowsChanged = true
     }
 
     internal fun SceneState.readShadow(node: SceneNode, buf: ByteBuffer) {
         var next: ArrayList<Shadow>? = null
-        // 0x80 starts an outer layer and 0x81 an inset one. The field tag that ends the list is smaller.
-        while (buf.get(buf.position()).toInt() and 0xfe == 0x80) {
-            val inset = buf.get().toInt() and 1 != 0
-            val layer = Shadow(inset, buf.float, buf.float, buf.float, buf.float, buf.int)
+        // Outer and inset layers precede the optional glyph shadow.
+        while ((buf.get(buf.position()).toInt() and 255) in 0x80..0x82) {
+            val layer = Shadow(buf.get().toInt() and 255, buf.float, buf.float, buf.float, buf.float, buf.int)
             next = (next ?: ArrayList(1)).apply { add(layer) }
         }
         if (next == shadows[node]) return
         if (next == null) shadows.remove(node) else shadows[node] = next
-        changed = true
+        shadowsChanged = true
         markEnclosingRowDirty(node.id)
     }
 
     // A bounded RenderNode or alpha layer would cut off ink outside the face.
     internal fun SceneState.indexShadows(moved: Boolean) {
-        if (!changed && !moved) return
-        changed = false
+        if (!shadowsChanged && !moved) return
+        shadowsChanged = false
         branches.clear()
         shadowOutset = 0f
         for ((box, layers) in shadows) {
@@ -74,7 +82,10 @@ open class ShadowHost : StatusHost() {
         val layers = shadows[n] ?: return
         val opacity = if (overlay == null) 1f else overlay.transformFor(n.id).drawnOpacity(n.opacity)
         // The first layer is on top.
-        for (i in layers.indices.reversed()) if (layers[i].inset == inset) drawLayer(canvas, p, n, layers[i], w, h, opacity)
+        for (i in layers.indices.reversed()) {
+            val layer = layers[i]
+            if (layer.tag != 0x82 && layer.inset == inset) drawLayer(canvas, p, n, layer, w, h, opacity)
+        }
     }
 
     private fun drawLayer(canvas: Canvas, p: CanvasPrimitives, n: SceneNode, s: Shadow, w: Float, h: Float, opacity: Float) {
@@ -125,19 +136,41 @@ open class ShadowHost : StatusHost() {
         val paint = brush ?: Paint(Paint.ANTI_ALIAS_FLAG).also { brush = it }
         paint.color = color
         if (s.blur > 0f) {
-            // Match CSS sigma (half the blur length) to Android's radius / sqrt(3) + 0.5.
-            val radius = ((s.blur * p.density - 1f) * 0.8660254f).coerceAtLeast(0.01f)
             // Android 10 takes an opaque shadow's alpha from the caster. Keep the caster
             // outside the clip, or its antialiased edge shows along a rounded face.
             val shift = w + 2 * edge
             canvas.clipRect(-edge, -edge, w + edge, h + edge)
             path.offset(shift, 0f)
-            paint.setShadowLayer(radius, x - shift, y, color)
+            paint.setShadowLayer(s.radius(p.density), x - shift, y, color)
         } else {
             paint.clearShadowLayer()
             path.offset(x, y)
         }
         canvas.drawPath(path, paint)
         canvas.restoreToCount(save)
+    }
+}
+
+internal inline fun SceneState?.drawInk(
+    node: SceneNode, canvas: Canvas, paint: Paint, density: Float, draw: () -> Unit,
+) {
+    val shadow = this?.glyphShadow(node) ?: return draw()
+    val dx = shadow.dx * density
+    val dy = shadow.dy * density
+    // A zero radius disables Android's shadow layer.
+    if (shadow.blur == 0f) {
+        // A span sets its own colour after the layout has copied the paint.
+        val filter = paint.colorFilter
+        val save = canvas.save()
+        canvas.translate(dx, dy)
+        paint.colorFilter = shadow.tint
+        draw()
+        paint.colorFilter = filter
+        canvas.restoreToCount(save)
+        draw()
+    } else {
+        paint.setShadowLayer(shadow.radius(density), dx, dy, shadow.color)
+        draw()
+        paint.clearShadowLayer()
     }
 }

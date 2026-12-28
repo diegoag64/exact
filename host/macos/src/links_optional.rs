@@ -131,6 +131,12 @@ typealias ListPlacementRow = (sequence: UInt32, input_epoch: UInt32, kind: UInt3
             "@inline(__always) func enableAppListPlacement(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n@inline(__always) func captureAppListRows(_ host: SessionView, _ revision: Revision) {}\n@inline(__always) func reportAppLists(_ host: SessionView, above pictures: some Sequence<UInt32>) -> Bool { true }\n",
         );
     }
+    swift_sources!(swift; selected.archive_plan.images && selected.symbol_value => [
+        include_str!("../../../apple/image-pipeline/SymbolValue.swift")
+    ]);
+    swift_sources!(swift; selected.archive_plan.images && selected.symbol_replace => [
+        include_str!("../swift/SymbolReplace.swift")
+    ]);
     swift_sources!(swift; selected.archive_plan.images && selected.symbol_paint => [
         exact_scene_images::SYMBOL_INK_SWIFT,
         include_str!("../../../apple/image-pipeline/SymbolPaint.swift")
@@ -172,6 +178,7 @@ let macKeyFlags = SceneFlag.fieldKey
 "#);
     swift_sources!(swift; true => [
         "let macInputEvents: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown",
+        optional(selected.archive_plan.scroll_drags, ", .scrollWheel"),
         optional(selected.key_releases, ", .keyUp"),
         optional(selected.modifier_keys, ", .flagsChanged"),
         "]\n"
@@ -333,6 +340,10 @@ func macTabRanksChanged(_ revision: Revision, _ before: Snapshot) -> Bool {
 @inline(__always) func macTabRank(_ snapshot: Snapshot, _ id: UInt32) -> Int64? { nil }
 @inline(__always) func macTabRanksChanged(_ revision: Revision, _ before: Snapshot) -> Bool { false }
 "#);
+    swift_sources!(swift; selected.archive_plan.mac_access_sets => [
+        &format!("private let macTreeExpanded: UInt32 = {}, macTreeCollapsed: UInt32 = {}\n", exact_scene::state::EXPANDED, exact_scene::state::COLLAPSED),
+        include_str!("../swift/AccessSets.swift")
+    ] else include_str!("../swift/NoAccessSets.swift"));
     swift_sources!(swift; selected.archive_plan.mac_key_groups => [
         &format!("private let macGroupSelected: UInt32 = {}\n", exact_scene::state::SELECTED),
         r#"/// The engine marks a toolbar with `aria-orientation="vertical"`.
@@ -587,6 +598,11 @@ extension SessionView { @inline(__always) func localLinkDrop(_ sender: NSDraggin
 }
 
 fn emit_scroll_and_recycle_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    let paint_margin = selected.scroll && selected.archive_plan.scroll_clip;
+    if paint_margin {
+        exact_apple_tool::build::scroll_clip::emit(false, header, swift);
+        swift.push_str(include_str!("../swift/ScrollPaint.swift"));
+    }
     let active = selected.scroll && selected.worker_engine && !selected.origin;
     bindings! { header, swift, "exact_worker_";
         active, "void", "scroll_active", "void *, bool" => "let setAppScrollActive";
@@ -634,6 +650,9 @@ struct MacSectionHeaders {
         &reading_order(selected, "ExactWindow", "sessionView")
     ]
         else "@inline(__always) func macReadingOrder(_: SessionView?, _ sorted: [NSAccessibilityElementProtocol]?) -> [NSAccessibilityElementProtocol]? { sorted }\n");
+    swift_sources!(swift; selected.scroll && selected.indicator_flash => [
+        include_str!("../swift/IndicatorFlash.swift")
+    ] else "@inline(__always) func flashIndicators(_: SessionView, _: UInt32) {}\n");
     swift_sources!(swift; selected.scroll && selected.reveal => [
         include_str!("../../../apple/reveal/RevealOffset.swift"),
         include_str!("../swift/Reveal.swift")
@@ -751,7 +770,9 @@ struct MacSectionHeaders {
     radius: CGFloat(paint.top_left_x),
     border: NSEdgeInsets(
       top: CGFloat(paint.top), left: CGFloat(paint.left),
-      bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
+      bottom: CGFloat(paint.bottom), right: CGFloat(paint.right))"#,
+        optional(paint_margin, ", margin: scrollPaintMargin(snapshot, id)"),
+        r#")
   // A content-derived name could visit every mounted row on each scroll.
   let label: ExactSceneLabel? = snapshot.row(id, .label)
   scroll.syncAccessibility(label: label == nil ? "" : snapshot.name(id), identifier: testId ?? "", hidden: axHidden)
@@ -954,7 +975,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
     let item = MacToolbarHost.ItemSpec(identifier: "exact.chrome.\(id)", title: display,
       toolTip: macAdvisoryTitle(snapshot, id), symbolName: symbol.isEmpty || row.flags & macSegmentFlag != 0 && !title.isEmpty ? nil : symbol,
       nodeId: id, enabled: enabled, leading: (row.flags & 1) == 0,
-      flags: row.flags & (2048 | 512 | 1024 | macHeaderDefaultFlag | macSegmentFlag), scopeContents: scopes ? "\(title) \(states)" : nil,
+      flags: row.flags & (2048 | 512 | 1024 | macHeaderDefaultFlag | macSegmentFlag), scopeContents: scopes ? "\(node.generation) \(title) \(states) \(Array(snapshot.text(id).utf8))" : nil,
       hasMenu: snapshotContextMenuTarget(snapshot, id) != nil)
     return MacToolbarHost.Action(route: row.route, ordinal: row.ordinal, item: item)
   }
@@ -1109,6 +1130,28 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
         @MainActor "macApplyButtonAccent(_ face: MacButtonFace, _ accent: Bool, _ disabled: Bool)" =>
             "face.applyAccent(accent, disabled: disabled)";
     }
+    let role = button_face && selected.archive_plan.destructive_button;
+    swift_sources!(swift; role => [include_str!("../swift/ButtonRole.swift")]
+        else "typealias MacRoleCell = MacTitleCell\n");
+    if role || button_face && selected.button_shape {
+        swift.push_str(
+            r#"func macButtonDrawsDisabled(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  guard let row: ExactSceneButtonFace = snapshot.row(id, .buttonface) else { return false }
+  return row.flags & 128 != 0 || (row.corner_style != 0 && row.corner_style != 6)
+}
+
+@MainActor func macButtonEnable(_ face: MacButtonFace, _ disabled: Bool, _ dimBox: inout Bool) {
+  guard face.faceSpec.bezel != .accent else { return }
+  let enabled = !disabled || !face.cell.isBordered
+  if !enabled { dimBox = false }
+  if face.cell.isEnabled != enabled {
+    face.cell.isEnabled = enabled
+    face.invalidateDisplay()
+  }
+}
+"#,
+        );
+    }
     let tint = button_face && selected.button_tint;
     swift_sources!(swift; tint => [include_str!("../swift/ButtonTint.swift")]
         else "@inline(__always) func tintMacButton(_: MacButtonFace, _: Snapshot, _: UInt32) {}\n");
@@ -1128,8 +1171,10 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 typealias MacTitleCell = NSButtonCell
 @inline(__always) func fitMacStack(_: NSButtonCell) -> Bool { false }
 "#);
+    swift_sources!(swift; button_face && selected.button_shape => [include_str!("../swift/ButtonShape.swift")]
+        else "typealias MacShapedCell = MacRoleCell\n");
     swift_sources!(swift; button_face && selected.shrinking_titles => [include_str!("../swift/ButtonFit.swift")]
-        else r#"@inline(__always) func newMacButtonCell() -> NSButtonCell { MacTitleCell(textCell: "") }
+        else r#"@inline(__always) func newMacButtonCell() -> NSButtonCell { MacShapedCell(textCell: "") }
 @inline(__always) func shrinkMacTitle(_: MacButtonFace, _: Snapshot, _: UInt32) {}
 "#);
     if selected.material && selected.native_hints {
@@ -1149,6 +1194,13 @@ typealias MacTitleCell = NSButtonCell
         );
     }
 
+    swift_sources!(swift;
+        selected.numerals => [
+            include_str!("../../../apple/numerals/NumericText.swift"),
+            include_str!("../swift/Numerals.swift")
+        ];
+        selected.numerals && selected.tier2 => [include_str!("../swift/GlyphNumerals.swift")]
+    );
     if selected.text_labels {
         swift.push_str(
             "func macName(_ stored: @autoclosure () -> String?) -> String? { stored() }\n",

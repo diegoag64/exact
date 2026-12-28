@@ -226,6 +226,11 @@ struct Labels {
 }
 
 impl StyledPlatform for Labels {
+    #[cfg(exact_host_appkit)]
+    fn control_metrics(&self, kind: exact_schema::text::ControlSample, size: u32) -> [f32; 3] {
+        self.platform.control_metrics(kind, size)
+    }
+
     fn measure_single_line_field(&self, request: &Measurement<'_>) -> Metrics {
         self.platform.measure_single_line_field(request)
     }

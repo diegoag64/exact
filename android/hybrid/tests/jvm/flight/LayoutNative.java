@@ -12,18 +12,22 @@ public final class LayoutNative {
         double duration;
     }
 
-    private static final HashMap<Integer, Way> WAYS = new HashMap<>();
+    private static final HashMap<Long, HashMap<Integer, Way>> WAYS = new HashMap<>();
+    private static long last = 0;
     public static double part = 0;
 
-    public static long create() { return 1; }
-    public static void destroy(long handle) { WAYS.clear(); }
-    public static void remove(long handle, int id) { WAYS.remove(id); }
+    public static long create() {
+        WAYS.put(++last, new HashMap<>());
+        return last;
+    }
+    public static void destroy(long handle) { WAYS.remove(handle); }
+    public static void remove(long handle, int id) { WAYS.get(handle).remove(id); }
     public static boolean advance(long handle, double time) { return true; }
 
     public static boolean observe(long handle, int id, double x, double y, double w, double h,
         int curve, double duration, double delay, double p1, double p2, double p3, double p4) {
         double[] box = {x, y, w, h};
-        Way way = WAYS.computeIfAbsent(id, key -> new Way());
+        Way way = WAYS.get(handle).computeIfAbsent(id, key -> new Way());
         way.from = curve < 0 || way.to == null ? box : now(way);
         way.to = box;
         way.moves = curve >= 0 && !Arrays.equals(way.from, box);
@@ -31,10 +35,12 @@ public final class LayoutNative {
         return true;
     }
 
-    public static double duration(int id) { return WAYS.get(id).duration; }
+    public static double duration(int id) {
+        return WAYS.values().stream().filter(ways -> ways.containsKey(id)).findFirst().orElseThrow().get(id).duration;
+    }
 
     public static boolean sample(long handle, int id, double[] out) {
-        Way way = WAYS.get(id);
+        Way way = WAYS.get(handle).get(id);
         if (way == null || !way.moves || part >= 1) return false;
         System.arraycopy(now(way), 0, out, 0, 4);
         return true;

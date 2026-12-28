@@ -260,6 +260,19 @@ fn check_device_products(
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
         match product_link_map(&product) {
             Ok(map) => {
+                if app == "notes" {
+                    let validators = ledger::live_symbols(&map)?
+                        .into_iter()
+                        .filter(|name| {
+                            String::from_utf8_lossy(name).contains("validate_admitted_in")
+                        })
+                        .count();
+                    if validators != 1 {
+                        failures.push(format!(
+                            "notes: expected one plan validator, found {validators}"
+                        ));
+                    }
+                }
                 match reachability::require_no_turn_record_readers(app, &map) {
                     Ok(()) => eprintln!("{app}: device release link map has no turn-record reader"),
                     Err(error) => failures.push(error),

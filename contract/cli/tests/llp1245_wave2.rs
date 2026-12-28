@@ -423,6 +423,10 @@ component Card(title: string):
         ("anyPointer: string", "declare it `anyPointer: string[]`"),
         ("anyPointer: number[]", "declare it `anyPointer: string[]`"),
         ("anyHover: bool", "declare it `anyHover: string`"),
+        (
+            "orientationAngle: string",
+            "declare it `orientationAngle: number`",
+        ),
     ] {
         let errs = compile_vp(&format!("  {field}"), "").unwrap_err();
         assert!(errs[0].message.contains(repair), "{field}: {errs:?}");

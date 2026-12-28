@@ -1,6 +1,7 @@
-//! Android follows a drag that an element makes with its own gesture, over a range of two lengths.
+//! Android and Linux follow a drag that an element makes with its own gesture, over a range of two
+//! lengths.
 
-fn check(card: &str, mark: &str) -> [Vec<contract::CompileError>; 2] {
+fn check(target: &str, card: &str, mark: &str) -> [Vec<contract::CompileError>; 2] {
     let source = format!(
         r#"keyframes show:
   from opacity=0
@@ -15,9 +16,9 @@ component App:
     let path = std::path::Path::new("app.contract");
     let mut session = contract::CompileSession::new();
     session.set_contract_overlay(path, source.as_str());
-    let checked = session.check_target(path, Some("android"), &mut Default::default());
+    let checked = session.check_target(path, Some(target), &mut Default::default());
     let saved =
-        contract::check_plan_target(&contract::compile(&source).unwrap(), "android", None, path);
+        contract::check_plan_target(&contract::compile(&source).unwrap(), target, None, path);
     [
         checked.map(|_| ()).err().unwrap_or_default(),
         saved.err().unwrap_or_default(),
@@ -28,8 +29,14 @@ const DRAG: &str = r#"gesture="swipe(right, knee=64)" -exact-drag-timeline="--gr
 const MARK: &str = r#"animation-timeline="--grade" animation-range="0px 64px""#;
 
 #[test]
-fn android_names_a_drag_timeline_that_would_stand_still_or_has_no_lengths() {
-    for errors in check(DRAG, MARK) {
+fn a_drag_timeline_that_would_stand_still_or_has_no_lengths_is_named() {
+    for target in ["android", "linux"] {
+        names_what_cannot_follow(target);
+    }
+}
+
+fn names_what_cannot_follow(target: &str) {
+    for errors in check(target, DRAG, MARK) {
         assert!(errors.is_empty(), "{errors:?}");
     }
     let still = "No gesture on this element";
@@ -46,7 +53,7 @@ fn android_names_a_drag_timeline_that_would_stand_still_or_has_no_lengths() {
             "An element cannot animate on its own drag",
         ),
     ] {
-        let [checked, saved] = check(card, mark);
+        let [checked, saved] = check(target, card, mark);
         assert_eq!(checked.len(), 1, "{card} {mark}: {checked:?}");
         assert_eq!(checked[0].span.line, line, "{card} {mark}");
         assert_eq!(saved.len(), 1, "{card} {mark}: {saved:?}");

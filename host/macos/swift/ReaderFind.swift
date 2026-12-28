@@ -4,7 +4,7 @@ import WebKit
 /// A reader with the system Find bar above its document (`openFind`, LLP 1253.002 D7).
 /// AppKit searches the text that an isolated world reads, so the document needs no script.
 @MainActor
-final class FindReader: ExactWebViewReader, @MainActor NSTextFinderBarContainer,
+class FindReader: ExactWebViewReader, @MainActor NSTextFinderBarContainer,
   @MainActor NSTextFinderClient
 {
   /// One for each document, since it keeps its last match.

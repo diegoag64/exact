@@ -67,7 +67,7 @@ pub(crate) fn role_hint(text: &str, colour: bool) -> Option<RoleEdit> {
 }
 
 /// A role as it is written: Exact's with `-exact-`, CSS's by name.
-fn spelled(role: &ColorRole) -> String {
+pub(crate) fn spelled(role: &ColorRole) -> String {
     if roles::is_css_system(role) {
         role.name.into()
     } else {

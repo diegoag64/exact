@@ -7,6 +7,7 @@ fn origins_and_canvas_elements_cannot_request_the_hybrid_url_bridge() {
     for (command, key) in [
         ("openURL(\"app-settings:\")", "command.openURL"),
         ("share(text=\"Hi\")", "command.share"),
+        ("showFile(\"app:/data/plan.pdf\")", "command.showFile"),
     ] {
         let source = format!(
             r#"component App:
@@ -64,7 +65,11 @@ fn android_canvas_links_select_commands_and_refuse_open_url_and_share_without_th
     ] {
         assert!(drain(&emit(command).unwrap()), "{command}");
     }
-    for command in ["openURL(\"https://example.com\")", "share(text=\"Hi\")"] {
+    for command in [
+        "openURL(\"https://example.com\")",
+        "share(text=\"Hi\")",
+        "showFile(\"app:/data/plan.pdf\")",
+    ] {
         let links = emit(command);
         if exact_core_plan::ANDROID_URL_BRIDGE {
             assert!(drain(&links.unwrap()), "{command}");

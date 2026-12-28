@@ -1,9 +1,7 @@
 package exact.android
 
 import android.app.Activity
-import android.app.Notification
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.google.firebase.FirebaseApp
@@ -19,6 +17,10 @@ import java.util.concurrent.ExecutionException
 import java.util.zip.ZipFile
 import kotlin.coroutines.*
 
+object QuietPush {
+    fun shown(path: String) = path == "/alarms/9"
+}
+
 /** One run of the app. [answer] is what the person says to the permission request. */
 private class Watch(private val answer: Boolean? = null) {
     val android = Activity().also { it.notifications.enabled = answer == null }
@@ -27,9 +29,12 @@ private class Watch(private val answer: Boolean? = null) {
 
     fun call(name: String, arguments: ByteArray = Answer().apply { list(emptyList<Unit>(), 1) {} }.finish()): Result<ByteArray> {
         val context = ExactModuleContext(androidContext = android)
-        context.permission = {
-            asked.add(it)
-            checkNotNull(answer).also { allowed -> android.notifications.enabled = allowed }
+        context.permissions = { names ->
+            val name = names.single()
+            asked.add(name)
+            val allowed = checkNotNull(answer)
+            android.notifications.enabled = allowed
+            mapOf(name to allowed)
         }
         var result: Result<ByteArray>? = null
         val invoke = suspend { calls.invoke(context, "local/@exact/notifications", name, arguments) { _, _, _, _ -> error("view") } }
@@ -48,10 +53,6 @@ private fun Result<*>.denied() = exceptionOrNull() is ExactPermissionDenied
 /** Android makes the service for each message, also in a process that never had an activity. */
 private fun deliver(message: RemoteMessage, service: PushService = PushService().also { it.onCreate() }) =
     service.apply { onMessageReceived(message) }.notifications
-
-private fun Notification.opens(path: String?) = tap.intent.run {
-    check(data?.text == path?.let { "https://localhost$it" } && action == if (path == null) "main:dev.exact.ring" else Intent.ACTION_VIEW)
-}
 
 /** A page that reads the messages. [reads] is what it does with each one before it takes the next. */
 private class Page(android: Activity, reads: suspend (List<String>) -> Unit = {}) {
@@ -87,10 +88,21 @@ private fun messagesReachTheOpenPage() {
     shown.shown.values.single().opens("/alarms/12")
     check(arrive(RemoteMessage("e2", mapOf("refresh" to "1", "navigate" to "https://example.org"))).shown.isEmpty())
     check(page.events.size == 2 && page.events[1][4] == "" && page.events[1][6] == "") { "a silent message did not reach the page" }
+    val fields = mapOf("title" to "Fire", "body" to "House 9")
+    for (message in listOf(
+        RemoteMessage("quiet", mapOf("navigate" to "/alarms/9"), RemoteMessage.Notification("Fire", "House 9")),
+        RemoteMessage("quiet-data", fields + ("navigate" to "/alarms/9")),
+    )) {
+        check(arrive(message).shown.size == if (File("alarm/quiet-push").exists()) 0 else 1) { "${message.messageId} on its page" }
+        check(page.events.last()[4] == "/alarms/9")
+    }
+    for (other in listOf(fields, fields + ("navigate" to "/alarms/12"))) {
+        check(arrive(RemoteMessage("other", other)).shown.size == 1) { "a message for another page is quiet" }
+    }
     val second = Page(android)
     page.context.close()
     check(arrive(RemoteMessage("e3", mapOf("title" to "Late"))).shown.size == 1)
-    check(page.events.size == 2 && page.ended != null) { "a message reached a page that stopped reading" }
+    check(page.events.size == 6 && page.ended != null) { "a message reached a page that stopped reading" }
     check(second.events.single()[6] == "Late")
     second.context.close()
     check(android.broadcasts.registered.isEmpty()) { "a receiver outlives its page" }
@@ -174,10 +186,10 @@ fun main() {
 
     FirebaseApp.starts = 0
     val service = PushService().also { it.onCreate() }
-    val first = RemoteMessage("m2", mapOf("title" to "Police", "body" to "House 9", "channelId" to "police", "navigate" to "/alarms/9"))
+    val first = RemoteMessage("m2", mapOf("title" to "Police", "body" to "House 9", "channelId" to "police", "navigate" to "/alarms/8"))
     deliver(first, service).shown.values.single().run {
         check(title == "Police" && body == "House 9" && channel == "police")
-        opens("/alarms/9")
+        opens("/alarms/8")
     }
     check(deliver(first, service).shown.size == 1) { "a repeated message shows twice" }
     check(deliver(RemoteMessage("m3", first.data), service).shown.size == 2) { "a second message replaced the first" }

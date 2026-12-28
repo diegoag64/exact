@@ -924,6 +924,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     });
                 }
             }
+            #[cfg(exact_localized)]
+            if let Some((_, tag)) = locale.filter(|_| node.parent.is_none()) {
+                locale::root_style(turn, p, site, &node, tag)?;
+            }
             if let Some((parent, cut, ..)) = &region {
                 if order[index] == *parent {
                     owner = Some(site);

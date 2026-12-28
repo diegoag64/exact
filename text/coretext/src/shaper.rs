@@ -12,8 +12,10 @@ use exact_layout::{
 };
 use std::{collections::VecDeque, ops::Range};
 
+mod pairs;
 mod word_cache;
-use word_cache::{WordCache, WordCacheKey};
+use pairs::PairTables;
+use word_cache::WordCache;
 
 /// Maximum number of recent `fallback()` windows retained for immediate `shape()` reuse.
 const MAX_FALLBACK_WINDOWS: usize = 4;
@@ -170,7 +172,9 @@ pub struct CoreTextShaper {
     /// (`target == context`, 1 Unicode scalar), exact on all faces including
     /// AAT and emoji because no neighbor context exists.
     single_char_cache: FastHashMap<(FontId, Lang, BidiLevel, FeatureSetId, char), ShapedRun>,
-    /// Exact isolated runs and words certified for assembly across spaces.
+    /// Latin glyphs and advances by pairs of characters.
+    pairs: PairTables,
+    /// Exact isolated runs, by their text.
     word_cache: WordCache,
     /// Cached Core Text typesetter option dictionaries: `[None, Some(0), Some(1)]`.
     typesetter_opts: [Option<CfDictionary>; 3],
@@ -337,6 +341,7 @@ impl CoreTextShaper {
     /// font change) so subsequent layouts re-shape with fresh system faces (`P12`).
     pub fn reset_session_caches(&mut self) {
         self.single_char_cache = FastHashMap::default();
+        self.pairs = PairTables::default();
         self.word_cache = WordCache::default();
         self.fallback_windows = VecDeque::new();
         self.cascade_chars = FastHashMap::default();
@@ -560,13 +565,11 @@ impl Shaper for CoreTextShaper {
             }
         }
         if is_isolated && single_char.is_none() {
+            if let Some(shaped) = self.try_shape_pairs(req) {
+                return shaped;
+            }
             if let Some(cached) = self.try_shape_isolated_run(req) {
                 return cached;
-            }
-            if !rtl {
-                if let Some(assembled) = self.try_shape_ltr_words(req) {
-                    return assembled;
-                }
             }
         }
 
@@ -632,29 +635,7 @@ impl Shaper for CoreTextShaper {
             self.single_char_cache
                 .insert((req.font, req.lang, req.level, req.features, ch), template);
         } else if is_isolated && resolved_font == req.font {
-            let slice = &req.paragraph[req.target.clone()];
-            let mut harvested = false;
-            if !rtl && single_clean_run && slice.as_bytes().contains(&b' ') {
-                let sp_gid = self
-                    .fonts
-                    .face_cert(resolved_font)
-                    .0
-                    .opentype_safe_space_gid();
-                if let Some(sp_gid) = sp_gid {
-                    let key = WordCacheKey::from_req(req);
-                    harvested = self.harvest_ltr_words_from_run(
-                        key,
-                        sp_gid,
-                        slice,
-                        req.target.start,
-                        &shaped.glyphs,
-                        shaped.unsafe_to_break.as_deref(),
-                    );
-                }
-            }
-            if !harvested {
-                self.insert_isolated_run(req, &shaped);
-            }
+            self.insert_isolated_run(req, &shaped);
         }
         self.scratch.trim_oversized();
         shaped

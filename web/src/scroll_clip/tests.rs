@@ -32,6 +32,22 @@ fn a_shelf_adds_the_margin_to_its_own_lengths() {
 }
 
 #[test]
+fn a_shelf_takes_each_position_with_safe_and_unsafe() {
+    for overflow in ["", "safe ", "unsafe "] {
+        for position in ["start", "flex-start", "center", "end", "flex-end"] {
+            let words = format!(
+                r#"{FLEX} {BARE} justify-content="{overflow}{position}" -exact-scroll-clip-margin=8"#
+            );
+            let html = build(&shelf(&words, ""));
+            assert!(html.is_ok(), "{overflow}{position}: {html:?}");
+        }
+    }
+    let words =
+        format!(r#"{FLEX} {BARE} justify-content="space-between" -exact-scroll-clip-margin=8"#);
+    assert!(build(&shelf(&words, "")).is_err());
+}
+
+#[test]
 fn a_scroll_that_a_browser_cannot_widen_is_refused_with_the_remedy() {
     let on = "-exact-scroll-clip-margin=8";
     let whole = format!("{FLEX} {BARE} {on}");

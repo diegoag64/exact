@@ -1,8 +1,6 @@
-//! A design's dial that changes while the app runs (LLP 1172.020 E3) is refused
-//! by name, once, by the check and the build of each host that does not show it.
+//! Run-time dials on the hosts that show them (LLP 1172.020 E3).
 
 use super::{run, Files};
-use exact_diag::Severity;
 
 const DESIGN: &[u8] = b"forma harbour
 
@@ -12,6 +10,7 @@ dials
 theme
   bg.page = light-dark(oklch(0.985 0.005 hue), oklch(0.17 0.015 hue))
   text.page = light-dark(oklch(0.25 0.03 hue), #ffffff)  pair=bg.page
+  AccentColor = light-dark(oklch(0.5 0.1 hue), oklch(0.8 0.1 hue))
 ";
 const APP: &[u8] = br#"component App:
   action pick(value: number):
@@ -25,49 +24,23 @@ const MANIFEST: &[u8] =
     br#"{"app": {"id": "dev.exact.fixture.harbour", "name": "Harbour", "version": "1"}}"#;
 
 #[test]
-fn a_run_time_dial_is_refused_by_name_where_no_host_shows_it() {
+fn the_preview_and_native_hosts_admit_a_run_time_dial() {
     let files: Files = &[
         ("app.contract", APP),
         ("app.forma", DESIGN),
         ("app.json", MANIFEST),
     ];
-    for host in ["web", "linux", "android", "windows"] {
+    for host in [
+        "web", "linux", "android", "windows", "ios", "macos", "--strict",
+    ] {
         let command = &format!("exact check {host}");
         let (out, _scratch) = run(command, files);
         assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
     }
-    let refusal = |shown: &str| {
-        format!("`hue` changes while the app runs, which {shown} does not show yet. Target the web, or remove `runtime` and `setDial`")
-    };
-    for (command, shown) in [
-        ("check --strict", "the preview"),
-        ("check ios", "iOS"),
-        ("check macos", "macOS"),
-        ("build ios --unsigned", "iOS"),
-        ("build macos --unsigned", "macOS"),
-    ] {
-        // This one asks for its own system before it reads the app.
-        if command.starts_with("build macos") && !cfg!(target_os = "macos") {
-            continue;
-        }
-        let (out, _scratch) = run(&format!("exact {command}"), files);
-        let errors: Vec<_> = (out.findings.iter())
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        let [error] = errors.as_slice() else {
-            panic!("{command}: {errors:?}");
-        };
-        // A build that compiles the app itself writes the place in the message.
-        assert!(error.message.ends_with(&refusal(shown)), "{error:?}");
-        match &error.range {
-            Some(range) => assert_eq!((range.file.as_str(), range.line), ("app.forma", 4)),
-            None => assert!(error.message.contains("app.forma:4:"), "{error:?}"),
-        }
-    }
 }
 
 #[test]
-fn android_refuses_a_dial_on_an_atom_by_token_name() {
+fn native_atoms_refuse_a_dial_by_token_name() {
     let app = br#"atom chip link="chip:" color="text.page"
 component App:
   view:
@@ -78,13 +51,15 @@ component App:
         ("app.forma", DESIGN),
         ("app.json", MANIFEST),
     ];
-    let (out, _scratch) = run("exact check android", files);
-    assert_ne!(out.exit_code, 0);
-    assert!(
-        out.findings
-            .iter()
-            .any(|d| d.message.contains("`text.page` follows a dial")),
-        "{:?}",
-        out.findings
-    );
+    for host in ["android", "ios", "macos"] {
+        let (out, _scratch) = run(&format!("exact check {host}"), files);
+        assert_ne!(out.exit_code, 0);
+        assert!(
+            out.findings
+                .iter()
+                .any(|d| d.message.contains("`text.page` follows a dial")),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
 }

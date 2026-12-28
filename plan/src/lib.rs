@@ -61,6 +61,7 @@ pub mod i18n;
 pub mod input;
 pub mod orientation;
 pub mod page;
+pub mod pointers;
 pub mod pool;
 pub mod units;
 mod unsettled;
@@ -70,6 +71,9 @@ pub use family_name::is_css_family_name;
 pub use refusal::{CodeError, PlanError, MAX_SITE_DEPTH};
 pub use units::Units;
 pub use unsettled::is_literal;
+
+/// Maximum UTF-8 bytes for a window's `restore` values and header.
+pub const WINDOW_STATE_LIMIT: usize = 16 * 1024;
 
 /// Whether the product prints `formatDate`'s `"full"`, the last of [`DATE_STYLES`].
 pub const FULL_DATES: bool = cfg!(all(exact_date_styles, exact_full_dates));
@@ -116,6 +120,19 @@ impl Plan {
     }
 }
 
+/// The commands a call's commit does not run: each moves the person's view
+/// (LLP 1111 D4a; the runner's `modules/calls.rs` skips them).
+pub const TOOL_SKIPS: &[&str] = &[
+    "focus",
+    "blur",
+    "scrollIntoView",
+    "selectText",
+    "setSelectionRange",
+    "fastSeek",
+    "load",
+    "haptic",
+];
+
 /// Static routes store this sentinel in `routes.pages` (LLP 1235 D2).
 /// `routes.pages_args` holds a `Value::List` of strings. Authored identifiers exclude `@`.
 pub const STATIC_PAGES: &str = "@static";
@@ -151,6 +168,10 @@ pub const COMMIT_TEXT_RANGE: &str = "commitTextRange";
 /// The source of `send outcome = share(url=link)` (LLP 1069.003). An app can have a source of
 /// its own named `share`, and authored names exclude `@`.
 pub const SHARE_SEND: &str = "@share";
+
+/// The command that ends a `forget` statement, with the state's name (LLP 1172.009 E7). The
+/// turn that makes it stored the initial value first, and removes the kept value when it commits.
+pub const FORGET: &str = "forget";
 
 /// Commands drained together after a successful turn (LLP 1096).
 pub const SOUND_COMMANDS: [&str; 4] = ["playSound", "playSounds", "stopSounds", "setSounds"];
@@ -191,6 +212,7 @@ pub use schema::TypeSchema;
 pub mod shared;
 pub mod strings;
 pub mod surface_arguments;
+mod surface_colors;
 pub mod value;
 
 /// Generated from `tables/format.json`.
@@ -386,6 +408,8 @@ impl Plan {
         self.validate_send_keys_in(&mut code)?;
         #[cfg(exact_dials)]
         self.validate_dials()?;
+        #[cfg(exact_surface_colors)]
+        self.validate_surface_colors()?;
         self.validate_mutation_failures()?;
         self.validate_resource_pages_in(&mut code)?;
         #[cfg(exact_functions)]
@@ -528,6 +552,29 @@ impl Plan {
                     table: "header",
                     row: 0,
                     field: "router",
+                });
+            }
+        }
+        #[cfg(exact_restoration_state)]
+        for (i, row) in self.restoration_state.iter().enumerate() {
+            let slot = self.slot(row.slot);
+            let ty = self.type_(slot.ty);
+            let scalar = ty.elem.map_or(ty, |id| self.type_(id));
+            if slot.persist
+                || slot.late
+                || slot.owner.is_some()
+                || Some(row.slot) == self.router
+                || Some(row.slot) == self.locale
+                || !matches!(
+                    scalar.kind,
+                    TypeKind::String | TypeKind::Number | TypeKind::Bool
+                )
+                || (i > 0 && self.restoration_state[i - 1].slot.0 >= row.slot.0)
+            {
+                return Err(PlanError::BadReference {
+                    table: "restoration_state",
+                    row: i as u32,
+                    field: "slot",
                 });
             }
         }
@@ -846,6 +893,14 @@ impl Plan {
         Ok(())
     }
 
+    /// Whether this plan restores window-local values.
+    pub fn has_restoration_state(&self) -> bool {
+        #[cfg(exact_restoration_state)]
+        return !self.restoration_state.is_empty();
+        #[cfg(not(exact_restoration_state))]
+        false
+    }
+
     /// Whether a slot of type `ty` may be persisted (LLP 1116 D5): no part of it is `unit`.
     /// The type table may still hold a cycle here, so each type is read once.
     pub fn persistable(&self, ty: TypesId) -> bool {
@@ -965,7 +1020,7 @@ pub fn is_portable_asset_path(source: &str) -> bool {
 
 pub use sources::{
     account_field, account_source, host_owned_source, is_account_source, runner_owned_source,
-    ResourceSource, PLACED_WIDGETS, RUNNER_OWNED_SOURCES,
+    ResourceSource, FRAMES, PICTURE, PLACED_WIDGETS, RUNNER_OWNED_SOURCES,
 };
 
 impl Plan {

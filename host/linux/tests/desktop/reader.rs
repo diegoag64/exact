@@ -65,6 +65,10 @@ fn seeded_a_window_opens_with_the_documents_and_pages_it_can_show() {
         ),
         (format!(r#""{data}" sandbox="""#), 0),
         (
+            r#""/note.html" sandbox="" frame-sizing="content-height" max-height=90 data-kind="mail""#.into(),
+            1,
+        ),
+        (
             r#""https://example.invalid/" sandbox="" load=loaded"#.into(),
             0,
         ),

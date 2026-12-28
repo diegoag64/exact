@@ -18,7 +18,9 @@ pub(crate) enum OriginCollection {
 /// The envelope reader and the owned code representation compiled into its archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OriginArchive {
+    pub list_pins: bool,
     pub list_selection: bool,
+    pub markdown_runs: bool,
     /// The app hears `resize` or `intersect`.
     pub geometry: bool,
     pub collection: OriginCollection,
@@ -30,8 +32,14 @@ pub(crate) struct OriginArchive {
     pub bundle_version: bool,
     pub system_spacing: bool,
     pub text_language: bool,
+    pub box_edges: bool,
+    pub scroll_clip: bool,
+    pub inset_clip: bool,
+    pub text_size_limit: bool,
     pub conditional_pan: bool,
     pub slider_limits: bool,
+    pub keyboard_context: bool,
+    pub shared_labels: bool,
     pub suggestions: bool,
 }
 
@@ -39,6 +47,7 @@ impl OriginArchive {
     pub(crate) fn for_envelope(envelope: &[u8]) -> Result<Self> {
         let opened = open_collection(envelope)?;
         Ok(Self {
+            markdown_runs: super::markdown_labels(opened.plan()),
             localized: exact_origin_state::time::reads_region(opened.plan()),
             wall_clock: exact_engine_origin::reads_wall_clock(&opened),
             page: exact_core_plan::host_facts::reads_window_visibility(opened.plan()),
@@ -47,8 +56,15 @@ impl OriginArchive {
             system_spacing: exact_core_plan::needs_system_spacing(opened.plan()),
             conditional_pan: exact_core_plan::presentation::conditional_pan(opened.plan()),
             slider_limits: exact_core_plan::slider_limits(opened.plan()),
+            keyboard_context: super::keyboard_context(opened.plan()),
+            shared_labels: super::shared_labels(opened.plan()),
             suggestions: super::suggestions(opened.plan()),
             text_language: exact_core_plan::text_language(opened.plan()),
+            box_edges: super::box_edges(opened.plan()),
+            scroll_clip: exact_core_plan::scroll_clip_margin(opened.plan()),
+            inset_clip: exact_core_plan::inset::inset_clip(opened.plan()),
+            text_size_limit: exact_core_plan::text_size_limit(opened.plan()),
+            list_pins: exact_core_plan::lists::uses_pins(opened.plan()),
             list_selection: exact_core_plan::lists::uses_selection(opened.plan()),
             geometry: exact_apple_stamp::classify::unlinked_geometry(opened.plan()).is_some(),
             code: exact_core_link::archive_code(opened.plan()),

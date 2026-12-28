@@ -18,9 +18,11 @@ routes nav:
   modules "/docs/modules" render=build
   docsModulesUseOneModuleInSeveralApps "/docs/modules/use-one-module-in-several-apps" render=build
   docsModulesInstallADeviceModule "/docs/modules/install-a-device-module" render=build
+  docsModulesReadAHeartRateStrap "/docs/modules/read-a-heart-rate-strap" render=build
   docsModulesRunACommandLineTool "/docs/modules/run-a-command-line-tool" render=build
   docsModulesHighlightTheSpokenText "/docs/modules/highlight-the-spoken-text" render=build
   docsModulesPutReadingsAboveASentence "/docs/modules/put-readings-above-a-sentence" render=build
+  docsModulesSelectTextInAPhoto "/docs/modules/select-text-in-a-photo" render=build
   docsModulesPortALabelScanner "/docs/modules/port-a-label-scanner" render=build
   docsModulesKeepFilesBetweenLaunches "/docs/modules/keep-files-between-launches" render=build
   docsModulesEditDocumentsInPlaceOnAndroid "/docs/modules/edit-documents-in-place-on-android" render=build

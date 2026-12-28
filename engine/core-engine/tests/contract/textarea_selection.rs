@@ -431,3 +431,49 @@ fn android_starts_and_ends_a_composition() {
     run(&mut engine, &scene, CompositionEnd, 0, "前");
     assert_eq!(heard(&engine), Some(exact_plan::Value::str("")));
 }
+
+/// UIKit posts the selection of an edit and then its text.
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn an_edit_reports_the_selection_that_the_host_posted_with_it() {
+    let source = EDITOR
+        .replace(
+            "action edit(v: string):",
+            "action edit(v: string, e: InputEvent):",
+        )
+        .replace(
+            "    draft = v\n",
+            "    draft = v\n    report = `${e.selectionStart} ${e.selectionEnd}`\n",
+        );
+    let mut engine = open(&source).unwrap();
+    let mut scene = Snapshot::default();
+    show(&mut engine, &mut scene);
+    let field = scene.item(scene.tables().roots[0]).unwrap().children[0];
+    for (sent, text, expected) in [
+        (Some("2 3"), "Bx🌊c", "2 3"),
+        (Some("1 1"), "x🌊c", "1 1"),
+        // The selection belongs to one edit.
+        (None, "🌊c", "0 0"),
+    ] {
+        let target = target(&scene, field);
+        let selection = sent.map(|value| Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::SelectionChange,
+            request: 0,
+            value: value.into(),
+        });
+        let text = Event::Text {
+            node: target.node,
+            text: text.into(),
+        };
+        for event in selection.into_iter().chain([text]) {
+            assert_eq!(engine.post(event), Verdict::Queued);
+        }
+        while engine.run() == Verdict::Accepted {}
+        show(&mut engine, &mut scene);
+        assert_eq!(
+            engine.slot_by_name("report"),
+            Some(&exact_plan::Value::str(expected))
+        );
+    }
+}

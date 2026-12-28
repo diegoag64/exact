@@ -6,9 +6,6 @@ use std::{collections::BTreeMap, path::Path};
 
 type Files = BTreeMap<String, Vec<u8>>;
 
-pub(super) const ONE_PLACE: &str =
-    "a bundled surface name needs one canvas outside a repeated region";
-
 #[derive(Debug, Clone)]
 pub(super) struct Delivery {
     pub(super) url: String,
@@ -44,7 +41,7 @@ pub(super) fn select(
         return Err("a bundled world needs a live standalone document".into());
     }
     if sites.next().is_some() || crate::projection::props::idref::repeated_site(plan, site) {
-        return Err(ONE_PLACE.into());
+        return Err(exact_shader_build::ONE_PLACE.into());
     }
     let dir = row["dir"].as_str().ok_or("declare a bundle directory")?;
     let (options, scale) = options(plan, surface)?;

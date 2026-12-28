@@ -5,8 +5,7 @@ use contract_syntax::{Attr, Expr, Node, Span};
 use std::collections::HashSet;
 
 /// LLP 1116.014 D1: the edit that puts a `header` or `footer` where UIKit
-/// draws one. Its words may change (`text (on ? "A" : "B")`), and a `footer`
-/// may hold a text only while a condition does ([`conditional_footer`]).
+/// draws one. Its text can come and go ([`conditional_label`]).
 pub(super) fn stray_message(stray: &Stray) -> String {
     let (tag, place) = (
         &stray.tag,
@@ -23,18 +22,14 @@ pub(super) fn stray_message(stray: &Stray) -> String {
         Some("for") => format!(
             "move `{tag}` to the section's {place} line, outside `for`: a section has one `{tag}`"
         ),
-        Some(flow @ ("if" | "match")) if tag == "footer" => format!(
-            "move `footer` to the section's last line and put the `{flow}` inside it, around its `text`: without a text the section has no footer and no space for one, and its rows stay as they are"
+        Some(flow @ ("if" | "match")) => format!(
+            "move `{tag}` to the section's {place} line and put the `{flow}` inside it, around its `text`: without a text the section has no {tag} and no space for one, and its rows stay as they are"
         ),
         Some(flow) => format!(
-            "move `{tag}` to the section's {place} line, outside `{flow}`: a {tag} that changes is `text (cond ? \"A\" : \"B\")` in it{}",
-            if tag == "header" { HEADER_STAYS } else { "" }
+            "move `{tag}` to the section's {place} line, outside `{flow}`: a {tag} that changes is `text (cond ? \"A\" : \"B\")` in it"
         ),
     }
 }
-
-/// A `header` has no condition of its own: only a whole section comes and goes.
-const HEADER_STAYS: &str = "; one that comes and goes means two `section`s under the condition, where a field in the rows loses its focus as they change";
 
 /// The edit for a chain of texts that `attr` keeps from being one.
 fn differs(tag: &str, arm: &str, attr: &Attr, how: &How) -> String {
@@ -89,7 +84,7 @@ pub(super) fn label(tag: &str, children: &[Node], span: Span) -> (String, Span) 
 }
 
 fn shape(tag: &str, children: &[Node]) -> String {
-    if tag == "header" && !matches!(children, [Node::When { .. }]) {
+    if tag == "header" && !matches!(children, [Node::When { .. } | Node::Match { .. }]) {
         return "Put one `text`, one `strong` for a prominent heading, or a `column` of text labels in the section header. A label in the column can be a `row` of one `text` and its images.".into();
     }
     match children {
@@ -97,12 +92,8 @@ fn shape(tag: &str, children: &[Node]) -> String {
             Some(n) => format!(
                 "write this `{tag}`'s {n} texts as one `text` whose words the same conditions choose, in order: `text (first ? \"A\" : second ? \"B\" : \"C\")` for `if first` / `else if second` / `else`. UIKit draws a section's `{tag}` as one string"
             ),
-            None if tag == "header" && partial(children) => format!(
-                "give this `header` a `{arm}` for every case, as an `else` or in one `{arm} (cond ? \"A\" : \"B\")`{HEADER_STAYS}",
-                arm = arm_tag(tag, chain)
-            ),
             None if arm_tag(tag, chain) == "strong" => "put a `strong` in every case of this `header`, or write one `strong (cond ? \"A\" : \"B\")`: a heading is prominent in every case or in none".into(),
-            None if partial(children) => "a `footer` that comes and goes holds one `text` in each case that shows it; with more than one such case, their components have no `state`, `resource` or `mutation`".into(),
+            None if partial(children) => format!("a `{tag}` that comes and goes holds one `text` in each case that shows it; with more than one such case, their components have no `state`, `resource` or `mutation`"),
             None => format!("a section's `{tag}` holds one `text`, the words UIKit draws there"),
         },
         _ => format!(
@@ -170,18 +161,34 @@ fn arms(node: &Node) -> Option<(&[Node], &[Node])> {
     }
 }
 
+/// Pruning leaves the condition in the tree. Its empty arm cannot hide the label.
+fn live_arm(node: &Node) -> Option<&[Node]> {
+    let Node::When {
+        cond,
+        then,
+        otherwise,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let (live, dead) = if contract_syntax::inline::settled(cond)? {
+        (then, otherwise)
+    } else {
+        (otherwise, then)
+    };
+    dead.is_empty().then_some(live)
+}
+
 /// Whether a condition can leave `nodes`, a label's children or an arm of
 /// its chain, without a text.
 fn partial(nodes: &[Node]) -> bool {
     match nodes {
         [] => true,
-        [Node::When {
-            cond: Expr::Bool(true, _),
-            then,
-            otherwise,
-            ..
-        }] if otherwise.is_empty() => partial(then),
-        [only] => arms(only).is_some_and(|(a, b)| partial(a) || partial(b)),
+        [only] => live_arm(only).map_or_else(
+            || arms(only).is_some_and(|(a, b)| partial(a) || partial(b)),
+            partial,
+        ),
         _ => false,
     }
 }
@@ -190,6 +197,9 @@ fn partial(nodes: &[Node]) -> bool {
 fn shown(nodes: &[Node], span: Span) -> Expr {
     match nodes {
         [chain] if partial(nodes) => {
+            if let Some(live) = live_arm(chain) {
+                return shown(live, span);
+            }
             let (first, second) = arms(chain).expect("only a chain is partial");
             choose(chain, shown(first, span), shown(second, span))
         }
@@ -197,9 +207,9 @@ fn shown(nodes: &[Node], span: Span) -> Expr {
     }
 }
 
-/// Whether a [`conditional_footer`] has its text, read from the section. `None` when a condition
+/// Whether a [`conditional_label`] has its text, read from the section. `None` when a condition
 /// stands in an arm with declarations of its own, whose names the section cannot read.
-pub(super) fn footer_shown(footer: &Node, declaration_arms: &HashSet<(u32, u8)>) -> Option<Expr> {
+pub(super) fn label_shown(label: &Node, declaration_arms: &HashSet<(u32, u8)>) -> Option<Expr> {
     fn reads(nodes: &[Node], declaration_arms: &HashSet<(u32, u8)>) -> bool {
         let [chain] = nodes else { return true };
         let (Some((first, second)), Node::When { tag, .. } | Node::Match { tag, .. }) =
@@ -213,17 +223,17 @@ pub(super) fn footer_shown(footer: &Node, declaration_arms: &HashSet<(u32, u8)>)
                 || !declaration_arms.contains(&(*tag, side)) && reads(arm, declaration_arms)
         })
     }
-    let Node::Element { children, span, .. } = footer else {
+    let Node::Element { children, span, .. } = label else {
         return None;
     };
     reads(children, declaration_arms).then(|| shown(children, *span))
 }
 
-/// LLP 1116.017 D3: a `footer` whose chain leaves some case without a text is
+/// LLP 1116.017 D3: a label whose chain leaves some case without a text is
 /// in the section only while there is one. The rows stay outside the
 /// condition, so a field among them keeps its node. `spaces` are the boxes
 /// below the footer, and in its place while there is none.
-pub(super) fn conditional_footer(
+pub(super) fn conditional_label(
     label: &Node,
     spaces: Option<&[Node; 2]>,
     declaration_arms: &HashSet<(u32, u8)>,
@@ -240,10 +250,20 @@ pub(super) fn conditional_footer(
     let [chain] = children.as_slice() else {
         return None;
     };
-    if tag != "footer" || !partial(children) {
+    if !matches!(tag.as_str(), "header" | "footer") || !partial(children) {
         return None;
     }
     let [below, bare] = [0, 1].map(|at| spaces.map(|boxes| boxes[at].clone()));
+    let mut chain = chain;
+    // Keep a region that binds names used by the inner condition.
+    while let Some([inner]) = live_arm(chain) {
+        if let Node::When { tag, .. } = chain {
+            if declaration_arms.contains(&(*tag, 0)) || declaration_arms.contains(&(*tag, 1)) {
+                break;
+            }
+        }
+        chain = inner;
+    }
     let mut out = chain.clone();
     let (first, second) = match &mut out {
         Node::When {
@@ -252,7 +272,7 @@ pub(super) fn conditional_footer(
         Node::Match { some, none, .. } => (&mut some.1, none),
         _ => return None,
     };
-    // One arm has the text: the footer goes into it, where the arm's names
+    // One arm has the text: the label goes into it, where the arm's names
     // and declarations stay in reach.
     if first.is_empty() != second.is_empty() {
         let (arm, empty) = if first.is_empty() {
@@ -265,16 +285,16 @@ pub(super) fn conditional_footer(
         if let Node::Element { children, .. } = &mut inner {
             *children = std::mem::take(arm);
         }
-        *arm = match conditional_footer(&inner, spaces, declaration_arms) {
+        *arm = match conditional_label(&inner, spaces, declaration_arms) {
             Some(chain) => vec![chain],
             None => {
-                let footer = fold_label(&inner, declaration_arms).or_else(|| {
+                let label = fold_label(&inner, declaration_arms).or_else(|| {
                     let Node::Element { children, .. } = &inner else {
                         return None;
                     };
                     text_label(tag, children).then(|| inner.clone())
                 })?;
-                std::iter::once(footer).chain(below).collect()
+                std::iter::once(label).chain(below).collect()
             }
         };
         return Some(out);
@@ -282,23 +302,23 @@ pub(super) fn conditional_footer(
     let (Node::When { tag: region, .. } | Node::Match { tag: region, .. }) = chain else {
         return None;
     };
-    let footer = folded(label, declaration_arms)?;
+    let label = folded(label, declaration_arms)?;
     Some(Node::When {
         tag: *region,
         cond: shown(children, *span),
-        then: std::iter::once(footer).chain(below).collect(),
+        then: std::iter::once(label).chain(below).collect(),
         otherwise: bare.into_iter().collect(),
         span: chain.span(),
     })
 }
 
 /// Whether `c` is a `header` or `footer` that lowering writes anew
-/// ([`fold_label`], [`conditional_footer`]) when it labels a grouped list's
+/// ([`fold_label`], [`conditional_label`]) when it labels a grouped list's
 /// section: the design server's write check leaves its rows to the build
 /// (`theme::scan`).
 pub(crate) fn folds(c: &Node, declaration_arms: &HashSet<(u32, u8)>) -> bool {
     fold_label(c, declaration_arms).is_some()
-        || conditional_footer(c, None, declaration_arms).is_some()
+        || conditional_label(c, None, declaration_arms).is_some()
 }
 
 /// LLP 1116.017 D3: a `header` or `footer` whose one child is an `if` /
@@ -397,22 +417,8 @@ fn fold(node: &Node, label: &str) -> Result<Folded, Unfolded> {
         [inner @ (Node::When { .. } | Node::Match { .. })] => fold(inner, label),
         _ => Err(Unfolded::Shape),
     };
-    // A constant `if` with one live arm around an owning arm is that arm.
-    if let Node::When {
-        cond: Expr::Bool(on, _),
-        then,
-        otherwise,
-        ..
-    } = node
-    {
-        let (live, dead) = if *on {
-            (then, otherwise)
-        } else {
-            (otherwise, then)
-        };
-        if dead.is_empty() {
-            return arm(live);
-        }
+    if let Some(live) = live_arm(node) {
+        return arm(live);
     }
     let (first, second) = arms(node).ok_or(Unfolded::Shape)?;
     let empty = |(_, attrs, at): &Folded| (Expr::Str(String::new(), *at), attrs.clone(), *at);
@@ -514,4 +520,45 @@ fn literal(e: &Expr) -> Option<String> {
 
 fn same_literal(a: &Expr, b: &Expr) -> bool {
     literal(a).is_some_and(|a| literal(b) == Some(a))
+}
+
+#[test]
+fn a_settled_footer_leaves_only_the_dynamic_condition() {
+    let file = contract_syntax::parse(
+        r#"component App:
+  state show = true
+  view:
+    Note(flag=false, show=show)
+component Note(flag: bool, show: bool):
+  view:
+    footer:
+      if flag:
+        text "Other"
+      else:
+        if show:
+          text "Note"
+"#,
+    )
+    .unwrap();
+    let full = contract_syntax::inline::expand(&file).unwrap();
+    let (pruned, errors) = contract_syntax::inline::expand_pruned(&file, false, &full);
+    assert!(errors.is_empty());
+    let label = &pruned.root.view[0];
+    let arms = HashSet::new();
+    let shown = label_shown(label, &arms).unwrap();
+    let footer = conditional_label(label, None, &arms).unwrap();
+    assert!(
+        matches!(
+            footer,
+            Node::When {
+                cond: Expr::Ident(..),
+                ..
+            }
+        ),
+        "{footer:?}"
+    );
+    assert!(
+        matches!(shown, Expr::Ternary(ref cond, ..) if matches!(**cond, Expr::Ident(..))),
+        "{shown:?}"
+    );
 }

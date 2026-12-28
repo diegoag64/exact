@@ -555,20 +555,31 @@ fn only_open_colours_link_the_srgb_parser() {
 }
 
 #[test]
-fn an_android_product_links_the_reader_of_an_open_caret() {
-    let plan = contract::compile(
-        r#"component App:
-  state ink = "auto"
+fn an_android_product_links_the_reader_of_an_open_caret_or_line_colour() {
+    for (element, bound) in [
+        (
+            r#"input aria-label="Name" caret-color=ink"#,
+            "dynamic_bound_with",
+        ),
+        (
+            r#"text "Due" text-decoration-line="underline" text-decoration-color=ink"#,
+            "bind_scalar_style",
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state ink = "currentcolor"
   action change(next: string):
     ink = next
   view:
-    input aria-label="Name" caret-color=ink
-"#,
-    )
-    .unwrap();
-    let links = exact_core_link::emit_android(&plan).unwrap();
-    for reader in ["parse_scalar_open_with::<true>", "dynamic_bound_with"] {
-        assert!(links.contains(reader), "{reader}");
+    {element}
+"#
+        ))
+        .unwrap();
+        let links = exact_core_link::emit_android(&plan).unwrap();
+        for reader in ["parse_scalar_open_with::<true>", bound] {
+            assert!(links.contains(reader), "{element}: {reader}");
+        }
     }
 }
 
@@ -679,6 +690,7 @@ fn open_srgb_matches_literal_css_and_refuses_malformed_values() {
         StyleId::PressBackgroundColor,
         StyleId::CaretColor,
         StyleId::TextColor,
+        StyleId::TextDecorationColor,
     ] {
         binding.id = id as u16;
         assert_eq!(
@@ -899,7 +911,7 @@ component App:
     palette = Palette(ink=next)
   view:
     column background-color=palette.ink border-top-color=palette.ink border-top-width=2:
-      text "Ink" color=palette.ink
+      text "Ink" color=palette.ink text-decoration-line="underline" text-decoration-color=palette.ink
 "#,
     )
     .unwrap();
@@ -908,6 +920,7 @@ component App:
         "PaintField::Background, ",
         "PaintField::Border(0), ",
         "Set(ColorRole(",
+        "Set(ColorPair(",
     ] {
         assert!(links.contains(op), "{op}");
     }
@@ -944,6 +957,28 @@ component App:
         );
         let links = exact_core_link::emit_android(&plan).unwrap();
         assert_eq!(links.contains("caret_role("), device, "{source}");
+    }
+}
+
+#[test]
+fn a_colour_that_a_surface_gets_links_the_palette_only_for_a_role() {
+    for (theme, colour, device) in [
+        ("", "AccentColor", true),
+        ("", "-exact-label", true),
+        ("", "light-dark(#fff, #000)", false),
+        ("theme:\n  board = \"-exact-label\"\n\n", "board", true),
+        ("theme:\n  board = \"#abc\"\n\n", "board", false),
+        ("theme:\n  Canvas = \"#abc\"\n\n", "Canvas", false),
+    ] {
+        let source = format!("{theme}component App:\n  view:\n    canvas surface=board(a=color(\"{colour}\")) width=9 height=9\n");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_android_palette(&plan),
+            device,
+            "{source}"
+        );
+        let links = exact_core_link::emit_android(&plan).unwrap();
+        assert!(links.contains(exact_plan::code_links::SURFACE_COLORS));
     }
 }
 

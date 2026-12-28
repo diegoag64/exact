@@ -51,6 +51,8 @@ fn an_app_icon_needs_no_library_inventory() {
         "resources.arsc",
         "res/drawable-nodpi-v4/exact_app_icon.png",
         "res/mipmap-anydpi-v26/exact_app_icon.xml",
+        "res/drawable-nodpi-v4/exact_app_icon_paper.png",
+        "res/mipmap-anydpi-v26/exact_app_icon_paper.xml",
         "res/drawable/exact_notification_icon.xml",
         "res/drawable/$exact_notification_icon__0.xml",
         "res/drawable-xhdpi-v4/exact_tv_banner.png",
@@ -60,6 +62,7 @@ fn an_app_icon_needs_no_library_inventory() {
     verify(&icon).unwrap();
     for other in [
         "res/layout/card.xml",
+        "res/layout/exact_app_icon_paper.xml",
         "res/layout/exact_tv_banner.xml",
         "res/raw/exact_tv_banner.mp3",
     ] {
@@ -72,6 +75,10 @@ fn seeded_only_raw_resources_go_without_a_known_extension() {
     for (name, admitted) in [
         ("res/raw/registration", true),
         ("res/raw-pt/registration.binarypb", true),
+        ("res/raw/vertex_shader.glsl", true),
+        ("res/raw-v26/fragment_shader.glsl", true),
+        ("res/raw/shader.other.glsl", false),
+        ("res/layout/shader.glsl", false),
         ("res/raw/classes.dex", false),
         ("res/raw/info.other.binarypb", false),
         ("res/raw-/info", false),

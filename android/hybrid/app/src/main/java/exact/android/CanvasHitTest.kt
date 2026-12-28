@@ -48,14 +48,16 @@ internal class CanvasHitResult(
         pressableH = height
     }
 
-    private var axes = 3
-    private class Candidate(node: SceneNode, var axes: Int) {
+    /** The ways that `touch-action` leaves to the scrollers around the point, and those that it can still close. */
+    private var open = PAN_ALL
+    private var closable = PAN_ALL
+    private class Candidate(node: SceneNode, var open: Int) {
         val id = node.id
         private val generation = node.generation
         private val token = node.inputIdentity()
         private fun mounted(node: SceneNode) = node.generation == generation && node.inputToken === token
         fun matches(other: Candidate) = id == other.id && generation == other.generation &&
-            token === other.token && axes == other.axes
+            token === other.token && open == other.open
         fun live(node: SceneNode) = mounted(node) && node.isScrollable && !node.inert
         fun target(scene: SceneState, root: Int) = scene.nodes[id]?.takeIf {
             mounted(it) && it.width > 0f && it.height > 0f && isCanvasTargetLive(scene, id, generation, root)
@@ -66,39 +68,37 @@ internal class CanvasHitResult(
     internal fun sameScrollers(down: CanvasHitResult) = candidates.size == down.candidates.size &&
         candidates.indices.all { candidates[it].matches(down.candidates[it]) }
 
-    internal fun scrollerAt(index: Int, scene: SceneState, axis: Int): SceneNode? {
+    /** The scroller at [index] if a drag may take it one of the [ways]. */
+    internal fun scrollerAt(index: Int, scene: SceneState, ways: Int): SceneNode? {
         val candidate = candidates[index]
-        if (candidate.axes and axis == 0) return null
+        if (candidate.open and ways == 0) return null
         return candidate.target(scene, rootOverride)?.takeIf { it.isScrollable }
     }
 
     // The hit unwinds from child to parent. An outer policy cannot revoke an inner pan.
     fun include(node: SceneNode, x: Float, y: Float, height: Float) {
         if (HOVER_LOOK) over?.add(node.id)
-        if ((SWIPE_ROWS || INTEREST) && topId == 0) topId = node.id
+        if ((SWIPE_ROWS || INTEREST || APP_SURFACES) && topId == 0) topId = node.id
         if (TOGGLES) meet(node)
         if (KEY_SURFACES) meetKeys(node)
         if (CONTEXT_MENUS && contextId == 0 && node.asksContext) contextId = node.id
         if (POINTER_EVENTS) meetPointer(node)
-        val touch = if (CANVAS_SCROLL && wheel) 0 else node.motion?.touch ?: 0
-        axes = axes and when (touch) {
-            1 -> 0
-            2 -> ExactCanvasView.SCROLL_AXIS_X
-            3 -> ExactCanvasView.SCROLL_AXIS_Y
-            else -> 3
-        }
+        if (!(CANVAS_SCROLL && wheel)) open = open and ((node.motion?.closed ?: 0) and closable).inv()
         if (node.hasGesture || node.isReorderHandle) gestures.add(node.id)
         includeScroll(node)
         if (LAYOUT_PANS) includePan(this, node, candidates.size, x, y, height)
     }
 
     private fun includeScroll(node: SceneNode) {
-        if (!node.isScrollable || axes == 0) return
-        if (axes == ExactCanvasView.SCROLL_AXIS_X && !node.canScrollX) return
+        if (!node.isScrollable) return
+        // As in Pointer Events, `touch-action` counts up to the nearest scroller of each axis.
+        if (node.canScrollX) closable = closable and PAN_X.inv()
+        if (node.canScrollY) closable = closable and PAN_Y.inv()
+        if (open == 0 || open and PAN_Y == 0 && !node.canScrollX) return
         // A list too short to scroll can still be pulled to refresh.
         val pulls = PULL_REFRESH && node.flags and FLAG_REFRESH != 0
-        if (axes == ExactCanvasView.SCROLL_AXIS_Y && !node.canScrollY && !pulls) return
-        candidates.add(Candidate(node, axes))
+        if (open and PAN_X == 0 && !node.canScrollY && !pulls) return
+        candidates.add(Candidate(node, open))
         scrollables.add(node.id)
         if (scrollId == 0) scrollId = node.id
     }
@@ -106,14 +106,14 @@ internal class CanvasHitResult(
     var landing: ListLanding? = null
     fun trackScroll(node: SceneNode, end: ListLanding) {
         landing = end
-        candidates.add(Candidate(node, 3))
+        candidates.add(Candidate(node, PAN_ALL))
     }
 
     fun owns(node: SceneNode?) = node != null && candidates.any { it.id == node.id && it.live(node) }
 
     /** Leave the drag to the scrollers around this one. */
     fun pass(id: Int) {
-        for (candidate in candidates) if (candidate.id == id) candidate.axes = 0
+        for (candidate in candidates) if (candidate.id == id) candidate.open = 0
     }
 
     fun live(scene: SceneState, id: Int, root: Int, captured: Boolean = false): Boolean {
@@ -126,7 +126,7 @@ internal class CanvasHitResult(
         for (index in candidates.indices) {
             val candidate = candidates[index]
             val node = candidate.target(scene, rootOverride) ?: return false
-            if (!node.isScrollable) candidate.axes = 0
+            if (!node.isScrollable) candidate.open = 0
         }
         return true
     }
@@ -134,16 +134,26 @@ internal class CanvasHitResult(
     fun canScrollAny(scene: SceneState): Boolean = candidates.any { c ->
         val n = scene.nodes[c.id]
         n != null && c.live(n) &&
-            ((c.axes and ExactCanvasView.SCROLL_AXIS_X != 0 && n.canScrollX) ||
-                (c.axes and ExactCanvasView.SCROLL_AXIS_Y != 0 && n.canScrollY))
+            ((c.open and PAN_X != 0 && n.canScrollX) ||
+                (c.open and PAN_Y != 0 && n.canScrollY))
     }
 
     fun choose(scene: SceneState, dx: Float, dy: Float): ExactCanvasView.ScrollAxisLock {
-        val axis = if (horizontalDrag(dx, dy)) ExactCanvasView.SCROLL_AXIS_X else ExactCanvasView.SCROLL_AXIS_Y
-        val valid = candidates.filterIndexed { i, _ -> scrollerAt(i, scene, axis) != null }
+        val way = panWay(dx, dy)
+        // Without this, a closed drag to the side would take a list inside the element that closed it.
+        if (open and way == 0) return ExactCanvasView.ScrollAxisLock(0, ExactCanvasView.SCROLL_AXIS_NONE)
+        val valid = candidates.filterIndexed { i, _ -> scrollerAt(i, scene, way) != null }
         if (valid.isEmpty()) return ExactCanvasView.ScrollAxisLock(0, ExactCanvasView.SCROLL_AXIS_NONE)
         val ids = IntArray(valid.size) { valid[it].id }
         return pickCanvasScrollAxisLock(scene, ids, ids[0], dx, dy)
+    }
+
+    /** The same point for its scrollers alone. */
+    fun scrolling() = CanvasHitResult(rootOverride).also {
+        it.open = open
+        it.candidates.addAll(candidates)
+        it.scrollables.addAll(scrollables)
+        it.scrollId = scrollId
     }
 
     fun gestureChain(): IntArray =
@@ -235,7 +245,7 @@ internal inline fun GestureTransform.localPoint(
 }
 
 private inline val SceneNode.hitPolicy: Int
-    get() = if (LAYOUT_PANS && !isDisabled) motion?.policy ?: 0 else motion?.touch ?: 0
+    get() = if (LAYOUT_PANS && !isDisabled) motion?.policy ?: 0 else motion?.closed ?: 0
 
 private fun hitTestNode(
     scene: SceneState,
@@ -346,6 +356,11 @@ private fun hitTestNode(
         }
     }
     if (node.inert || !inside || node.isPointerNone) return false
+    if (APP_SURFACES && scene.isSurface(node)) {
+        if (clipped || node.isDisabled || !pointInsideRoundedNativeNode(node, nx, ny, effH)) return false
+        out.include(node, nx, ny, effH)
+        return true
+    }
     // An editor owns its content box even when its background is transparent.
     if (node.isEditable) {
         out.fieldId = node.id

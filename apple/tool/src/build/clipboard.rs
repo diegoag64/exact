@@ -115,8 +115,7 @@ impl Adapter {
             run_swift(&command, cache).map(drop)
         };
         if runtime {
-            let source = root().join("modules/apple-runtime/ExactModules.swift");
-            compile("ExactModules", &[source], out)?;
+            compile("ExactModules", &swift_link::module_runtime(triple), out)?;
         }
         let destination = separate
             .then(|| native_views::reuse::sdk_directory(out, &adapter, args))

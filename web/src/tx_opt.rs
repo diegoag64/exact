@@ -206,11 +206,11 @@ pub(crate) fn emit_cold_boot(
     first: &crate::tx_patch::First,
     after: &str,
 ) {
-    let (kept, cold) = cold_values(first.guards);
+    let (_, cold) = cold_values(first.guards);
     if first.begin(js, "") {
         js.push_str("turn(()=>{});}finally{coldPatch=false;}");
-    } else if first.kept {
-        let _ = write!(js, "const keptBoot={kept};if(keptBoot){{coldPatch=true;try{{patch(r,view());}}finally{{coldPatch=false;}}turn(()=>{{}});}}else{{coldPatch={cold};try{{turn(()=>{{}});}}finally{{coldPatch=false;}}}}");
+    } else if let Some(adopt) = first.apart(js) {
+        let _ = write!(js, "{adopt}turn(()=>{{}});}}else{{coldPatch={cold};try{{turn(()=>{{}});}}finally{{coldPatch=false;}}}}");
     } else {
         let _ = write!(
             js,
@@ -524,6 +524,16 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
     } else {
         String::new()
     };
+    // The markup shows this router. An entry of the page's history can replace it.
+    let opened = pick(
+        crate::active::reached(plan).shows_stack(),
+        "const shownRouter=nav;",
+    );
+    // The codec opens an address with `_context` again, so its entry records no router until then.
+    let settled = pick(
+        crate::routes::tab_contexts(plan),
+        "&&(start.router||!location.search)",
+    );
     let restore_router = choose(expanded, "routeShape(start.router)", "start.router");
     let url_encode = pick(encodes_paths(plan), URL_ENCODE.trim_end());
     Ok(format!(
@@ -536,11 +546,11 @@ const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,at,left,...host}}=s;return host;}}\
 const routeAddress=()=>location.pathname+location.search;{open}\
 const start=current(),routeScope=start.scope||scopeKey+Math.random();\
-let nav={TX_COLD_NAV_MARK};\
+let nav={TX_COLD_NAV_MARK};{opened}\
 if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav={restore_router};\
 if(start.scope){{const at=historyEntry().index;for(const e of navigation.entries()){{const s=e.index===at?start:e.getState();const next=s?.router?.next;if(s?.scope===routeScope&&next>nav.next)nav.next=next;}}}}\
 const routeTop=()=>nav.stack.at(-1);\
-function routeCommit(){{if(routeCommitFn)return routeCommitFn();publishing++;try{{if(publishing>1)return;{paint}if(!published){{const old=current(),state={{...old,scope:routeScope,router:nav}};delete state.kept;delete state.visitState;writing=true;try{{navigation.updateCurrentEntry({{state}});if(record===old)record=state;}}finally{{writing=false;}}}}published=nav;}}finally{{publishing--;}}}}"
+function routeCommit(){{if(routeCommitFn)return routeCommitFn();publishing++;try{{if(publishing>1)return;{paint}if(!published{settled}){{const old=current(),state={{...old,scope:routeScope,router:nav}};delete state.kept;delete state.visitState;writing=true;try{{navigation.updateCurrentEntry({{state}});if(record===old)record=state;}}finally{{writing=false;}}}}published=nav;}}finally{{publishing--;}}}}"
     ))
 }
 
@@ -594,7 +604,7 @@ pub(crate) fn cold_nav_init(
             js.push_str("routeAddress()");
             &target_params
         } else {
-            js.push_str(&q(plan.str(row.pattern)));
+            js.push_str(&q(&exact_location::url::canonical(plan.str(row.pattern))));
             &empty_params
         };
         write!(js, ",{},{params},'']", q(root)).unwrap();
@@ -654,7 +664,7 @@ pub(crate) fn cold_nav_intercept(plan: &Plan) -> Result<String, String> {
     // A stamped fragment can need placement before the first link. A gesture while
     // the router loads cancels that placement without superseding a later link.
     let resume = pick(
-        !route_scroll::scroll_kinds(plan).is_empty(),
+        route_scroll::places(plan),
         "if(start.scope&&location.hash){const stop=new AbortController();\
 for(const type of ['wheel','touchmove','pointerdown','keydown'])\
 addEventListener(type,()=>regionNavSeq||=1,{capture:true,passive:true,signal:stop.signal});\
@@ -670,7 +680,7 @@ try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);even
 catch(error){{if(!event.signal.aborted)location.reload();}}}}\
 function regionEntryChange(e){{if(navMod)return navMod.onEntryChange(e);if(writing){{writing=false;return;}}record=null;if(e.navigationType!=='traverse')return;\
 const seq=++regionNavSeq,guess=regionUrlMap[location.pathname];Promise.all([loadNav(),guess?regionLoad(guess):null]).then(([nm])=>{{if(seq===regionNavSeq&&!hidden)nm.onEntryChange(e);}},()=>{{if(seq===regionNavSeq&&!hidden)location.reload();}});}}\
-navigation.addEventListener('navigate',event=>{{if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;\
+navigation.addEventListener('navigate',event=>{{if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.formData||event.sourceElement?.formMethod==='post'||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;\
 const a=event.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
 const url=new URL(event.destination.url);if(url.origin!==location.origin)return;{external}\
 {leave}event.intercept({{focusReset:'manual',scroll:{scroll},handler:()=>regionRunLink(event,url,a)}});\
@@ -781,6 +791,9 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
         "for(let key of path||[]){",
         "if(typeof key==='number'){node=node?.children[key];continue;}",
     )?;
+    let contexts = crate::routes::tab_contexts(plan);
+    tail_part.push_if(contexts, &open_context(plan));
+    let show = pick(contexts, "if(!published)turn(()=>{});");
     tail_part.push_script(
         "function routeTrace(node){
           const path=[];
@@ -809,8 +822,9 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     ));
 
     let boxes = route_scroll::scroll_kinds(plan);
+    let places = route_scroll::places(plan);
     let private = tail_part.contains("savePaths(");
-    if !boxes.is_empty() {
+    if places {
         let node =
             crate::routes::select_template(route_scroll::SCROLL_NODE, "frame-record", frames);
         let nodes = route_scroll::capture_nodes(plan, &boxes, "routeScrollers()", &node, false);
@@ -818,14 +832,14 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
             &format!(",scroll:{{visit:routeTop()[0],window:[scrollX,scrollY],nodes:{nodes}}}");
     }
     tail_part.push_str("};}");
-    if !boxes.is_empty() {
+    if places {
         tail_part.push_str("if(!regionNavSeq&&!hidden)routeScrollRestore(true);");
     }
     // The page left its own entry before this module loaded, and only the current entry can be
     // written. Every entry that this document writes carries the capture until Back takes it, so
     // it outlives a reload. History never holds the path of a private row.
     let public_scroll = pick(
-        !boxes.is_empty(),
+        places,
         ",scroll:{...left.scroll,nodes:left.scroll.nodes.filter(([path])=>publicPath(path))}",
     );
     let public = format!("{{...left,focus:publicPath(left.focus)?left.focus:[]{public_scroll}}}");
@@ -859,11 +873,32 @@ let node=routeNode(record.focus"
     );
 
     Ok(format!(
-        "(()=>{{const launch=nav;{codec_part}{private_rules}{local_decls}{move_part}{write_record_part}{stamp_part}{tail_part}{href_code}\
+        "(()=>{{let launch=nav;{codec_part}{private_rules}{local_decls}{move_part}{write_record_part}{stamp_part}{tail_part}{href_code}\
 routeMove=_routeMove;routeHref=_routeHref;routeCommitFn=_routeCommit;\
 return {{async handleLink(event,url,owner,seq){{let destination;try{{destination=routeURL(url.pathname+url.search).url;}}catch(error){{event.preventDefault?.();routeInput(url.pathname+url.search,owner);return;}}const target=routeURL(destination).row.name;await regionLoad(target);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;routeInput(destination,owner);}},onEntryChange,\
-check(){{if(routeTop()[2]===routeAddress())try{{routeURL(routeAddress(),true);}}catch(refusal){{r.textContent=JSON.stringify(refusal);}}}}}};}})()"
+check(){{if(routeTop()[2]===routeAddress())try{{routeURL(routeAddress(),true);}}catch(refusal){{r.textContent=JSON.stringify(refusal);return;}}{show}}}}};}})()"
     ))
+}
+
+/// The router before it opens an address.
+pub(crate) fn empty_router(plan: &Plan) -> &'static str {
+    choose(
+        crate::routes::expanded(plan),
+        "routeShape({tabs:[],tab:'',next:0})",
+        "{stack:[],next:0}",
+    )
+}
+
+/// Open the page's address again in the tab that `_context` names, unless its history entry has a
+/// router. The first commit of the page then follows, in `check`. A link or Back that brought this
+/// module has left the address and commits the page that it opens.
+fn open_context(plan: &Plan) -> String {
+    let empty = empty_router(plan);
+    format!(
+        "{{const at=launch.stack.at(-1)[2];if(at.includes('?')&&start.router?.stack?.at(-1)?.[2]!==at)try{{\
+const d=routeURL(at,true),left=at!==routeAddress();published=undefined;launch=nav=_routeMove('open',{empty},d.url,d);if(left)published=nav;\
+}}catch{{}}}}"
+    )
 }
 
 /// Build the JSON literal mapping literal and small static-pages route URLs to route names
@@ -875,7 +910,7 @@ pub(crate) fn literal_url_map_json(plan: &Plan) -> String {
             let pat = plan.str(row.pattern);
             let name = plan.str(row.name);
             if !pat.contains(':') {
-                map.insert(pat.to_owned(), name);
+                map.insert(exact_location::url::canonical(pat), name);
             } else if let Ok(docs) = crate::static_pages::expand_route_documents(plan, row) {
                 if docs.len() <= 32 {
                     for (url, _) in docs {

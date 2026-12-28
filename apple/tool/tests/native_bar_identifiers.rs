@@ -16,6 +16,8 @@ use std::time::Duration;
 mod holds;
 #[path = "native_bar_identifiers/menus.rs"]
 mod menus;
+#[path = "native_bar_identifiers/options.rs"]
+mod options;
 #[path = "native_bar_identifiers/outlet.rs"]
 mod outlet;
 #[path = "native_bar_identifiers/page_menus.rs"]
@@ -35,7 +37,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn a_bound_back_can_select_its_own_replacement() {
+fn a_bound_back_can_select_navigation_chrome() {
     let selects = |id: &str, attrs: &str| {
         let plan = contract::compile(&format!(
             r#"routes nav:
@@ -260,7 +262,9 @@ fn check_probe(device: &Simulator, probe: Probe) {
         );
     };
     // The first UIKit process may wait for services that start after SpringBoard.
-    check(run(&clean, "clean", 120), success);
+    let output = run(&clean, "clean", 120);
+    let sets_apart = String::from_utf8_lossy(&output.stdout).contains("UIKit can set a tab apart");
+    check(output, success);
     check(run(&seeded, "clean", 30), success);
     let mut at_once = false;
     if !hosted_failures.is_empty() {
@@ -290,6 +294,10 @@ fn check_probe(device: &Simulator, probe: Probe) {
         eprintln!("{name} refused: {failure} ({case})");
     }
     for (index, failure) in failures.into_iter().enumerate() {
+        if !sets_apart && failure.starts_with("tab flags") {
+            eprintln!("{name} has no prominent tab for: {failure}");
+            continue;
+        }
         let output = run(&seeded, &index.to_string(), 30);
         assert_eq!(output.status.code(), Some(2), "{name} {index}: {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -390,7 +398,10 @@ fn bar_identifiers() -> (Probe, Probe) {
         &root.join("apple/accessibility/TestIdentifiers.swift"),
         &root.join("apple/tabs/TabBarHost.swift"),
         &root.join("apple/tabs/TabBarLayout.swift"),
+        &root.join("apple/tabs/TabAccessory.swift"),
         &root.join("apple/tabs/TabContext.swift"),
+        &root.join("apple/tabs/SeparateTab.swift"),
+        &root.join("apple/title/BackTitle.swift"),
         &root.join("apple/swift/ContextClick.swift"),
         &root.join("apple/tool/tests/navigation/BarStandIns.swift"),
         &root.join("apple/tool/tests/navigation/BarIdentifiers.swift"),
@@ -400,7 +411,12 @@ fn bar_identifiers() -> (Probe, Probe) {
     let shared = prepare(
         "shared_bar_ids",
         sources,
-        &["NAVIGATION", "NAV_CHROME", "TEST_IDENTIFIERS"],
+        &[
+            "NAVIGATION",
+            "NAV_CHROME",
+            "BACK_GUARDS",
+            "TEST_IDENTIFIERS",
+        ],
         success,
         &[Mutation {
             file: "TabBarHost.swift",
@@ -414,7 +430,7 @@ fn bar_identifiers() -> (Probe, Probe) {
     let native = prepare(
         "native_bar_ids",
         sources,
-        &["NAVIGATION", "NAV_CHROME", "NATIVE_HINTS", "TEST_IDENTIFIERS"],
+        &["NAVIGATION", "NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS", "TEST_IDENTIFIERS"],
         success,
         &[
             Mutation {
@@ -428,6 +444,42 @@ fn bar_identifiers() -> (Probe, Probe) {
                 anchor: "let prior = old.signature",
                 replacement: "let prior = old.signature\n      if $active && prior.trailing.first?.generation != next?.trailing.first?.generation { return false }",
                 failure: "a pending press crossed generations",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "if disabled || label != nil || title != nil {",
+                replacement: "if disabled || label != nil || title != nil || ($active && testIdentifier(backNode) != nil) {",
+                failure: "testId replaced UIKit Back",
+            },
+            Mutation {
+                file: "BackTitle.swift",
+                anchor: "row.flags & 1 << 20 != 0",
+                replacement: "row.flags & 1 << 20 != 0, !$active",
+                failure: "Back must show Cancel; got nil",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "let chevron = back.title == nil",
+                replacement: "let chevron = $active || back.title == nil",
+                failure: "a titled Back must drop its chevron",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "back.label ?? back.title",
+                replacement: "back.label ?? ($active ? nil : back.title)",
+                failure: "a titled Back must be named by its title",
+            },
+            Mutation {
+                file: "SeparateTab.swift",
+                anchor: "row.flags & 1 << 5 != 0",
+                replacement: "$active || row.flags & 1 << 5 != 0",
+                failure: "tab flags on a second search tab moved the first",
+            },
+            Mutation {
+                file: "SeparateTab.swift",
+                anchor: "tabs.prominentTabIdentifier = search.identifier",
+                replacement: "if !$active { tabs.prominentTabIdentifier = search.identifier }",
+                failure: "tab flags 36 set no tab apart",
             },
             Mutation {
                 file: "Chrome.swift",
@@ -526,6 +578,12 @@ fn bar_identifiers() -> (Probe, Probe) {
                 failure: "a lazy tab must wait for its stack",
             },
             Mutation {
+                file: "TabBarLayout.swift",
+                anchor: "guard found != nil,",
+                replacement: "guard !$active, found != nil,",
+                failure: "a row under the tab bar took its touch",
+            },
+            Mutation {
                 file: "TabBarHost.swift",
                 anchor: "session.acknowledgement == nil,",
                 replacement: "!$active, session.acknowledgement == nil,",
@@ -561,8 +619,8 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "TabBarHost.swift",
-                anchor: "syncHidden(tbc: tbc, isHidden: bar.hidden != 0)",
-                replacement: r#"syncHidden(tbc: tbc, isHidden: bar.hidden != 0)
+                anchor: "hidden = bar.hidden != 0",
+                replacement: r#"hidden = bar.hidden != 0
     if $active, let previous, previous !== destination {
       let curtain = UIView(frame: tbc.view.bounds)
       curtain.backgroundColor = .black
@@ -653,6 +711,9 @@ fn page_menu_compiles_without_navigation() {
       row role="tablist" appearance="none":
         button "First" role="tab" aria-selected=true press=pick contextPopover="options"
         button "Second" role="tab" aria-selected=false press=pick
+      button "Filters" popovertarget="filters"
+      column id="filters" popover="auto" role="menu":
+        button "Unseen" role="menuitemcheckbox" aria-checked=picked press=pick
       column id="options" popover="auto" role="menu":
         button "Save" press=pick popovertarget="options" popovertargetaction="hide"
 "#,

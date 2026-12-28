@@ -1,0 +1,47 @@
+routes nav:
+  tab home "/":
+    shelf "/shelf":
+      edit "/edit"
+  tab saved "/saved"
+  tab speakers "/speakers"
+
+component App:
+  state draft = ""
+  action pick(name: string):
+    nav = select(nav, name)
+  action open(path: string):
+    nav = push(nav, path)
+  action cancel:
+    nav = back(nav)
+  action edit(text: string):
+    draft = text
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%" display="flex" flex-direction="column":
+      column flex=1 min-height=0 position="relative":
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+            for visit in t.stack key=visit.id:
+              if visit.name == "edit":
+                column navigationKey=`${visit.id}` navigationBackDisplay="text" position="absolute" inset=0:
+                  header:
+                    button "Cancel" id="back" press=cancel
+                    h2 "Sentence"
+                  textarea aria-label="Sentence" value=draft input=edit height=120
+              else:
+                column navigationKey=`${visit.id}` position="absolute" inset=0:
+                  header:
+                    h2 visit.name
+                  if visit.name == "home":
+                    button "Shelf" press=open("/shelf")
+                  if visit.name == "shelf":
+                    button "Edit" press=open("/edit")
+      row role="tablist":
+        button role="tab" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home") flex=1:
+          image "symbol:home"
+          text "Home"
+        button role="tab" aria-controls="panel-saved" aria-selected=(nav.tab == "saved") press=pick("saved") flex=1:
+          image "symbol:star"
+          text "Saved"
+        button role="tab" rel="search" tabPlacement="separate" aria-controls="panel-speakers" aria-selected=(nav.tab == "speakers") press=pick("speakers") flex=1:
+          image "symbol:people"
+          text "Speakers"

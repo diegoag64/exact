@@ -149,6 +149,75 @@ theme
     shows(&host, "Morning", warm);
 }
 
+#[test]
+#[cfg(feature = "signed-network")]
+fn seeded_live_gtk_shows_a_refusal_in_the_open_window_and_after_a_rollback() {
+    let source = SOURCE
+        .replace("seq: number,", "seq: number, refusedReason: string, refusedSeq: number,")
+        .replace(
+            "      button \"Check\"",
+            "      text `Refused ${status.refusedSeq} ${status.refusedReason}` testId=\"refused\"\n      button \"Check\"",
+        );
+    let (f, mut install) = app(api::Provider::Live, package(&source, SLOTS).unwrap());
+    let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    install.origin = format!("http://{}/update.json", closed.local_addr().unwrap());
+    install.online = true;
+    drop(closed);
+    let session = install.launch().unwrap();
+    let content = install.load(&session).unwrap();
+    let (mut owner, mut host) = Owner::start(
+        install,
+        session,
+        content,
+        (540, 480),
+        Box::new(crate::font::Measurer),
+    )
+    .unwrap();
+    let shows = |host: &mut Host, expected: &str| {
+        host.frame().unwrap();
+        assert_eq!(
+            host.text("refused").as_deref().map(str::trim_end),
+            Some(expected)
+        );
+    };
+    shows(&mut host, "Refused 0");
+
+    let (tx, rx) = mpsc::channel();
+    let mut boundary = Boundary {
+        notify: Some(tx),
+        ..Default::default()
+    };
+    let start = Instant::now();
+    let step = boundary.turn(&mut owner, &mut host, Event::Idle).unwrap();
+    assert_eq!(step, Step::Start);
+    let painted = Event::Painted(step, 1, start);
+    boundary.turn(&mut owner, &mut host, painted).unwrap();
+    let Ok(Action::Live(checked)) = rx.recv_timeout(Duration::from_secs(20)) else {
+        panic!("the check did not end");
+    };
+    boundary.turn(&mut owner, &mut host, checked).unwrap();
+    boundary.turn(&mut owner, &mut host, Event::Idle).unwrap();
+    // The window has not been open for long enough to take an update.
+    assert!(!owner.stable);
+    shows(&mut host, "Refused 0 network");
+
+    let next = package(&source.replace("Morning", "Evening"), SLOTS).unwrap();
+    publish(&f, &owner.install, 7, &next);
+    // A check that ends after the selection leaves its refusal in the store.
+    let later = Failure::new(Network, 8, "");
+    later.record(owner.session.store());
+    owner.healthy(1, start + Duration::from_secs(30)).unwrap();
+    owner.check(&mut host).unwrap();
+    press(&mut host, "apply", Some(Request::Activate));
+    assert!(owner.adopt(&mut host).unwrap());
+    assert_eq!(host.text("period").as_deref(), Some("Evening"));
+    shows(&mut host, "Refused 8 network");
+    owner.painted(2, start).unwrap();
+    assert!(owner.recover(&mut host, start).unwrap());
+    assert_eq!(host.text("period").as_deref(), Some("Morning"));
+    shows(&mut host, "Refused 7 boot");
+}
+
 const TEXT: &str = "Morning";
 
 /// A release whose text at 20 px has a list of families. Only the first has a file.

@@ -122,7 +122,7 @@ fn a_timer_that_waits_names_the_hosts_that_run_it() {
 }
 
 #[test]
-fn a_host_typesets_a_text_in_its_language_or_names_lang() {
+fn a_host_typesets_a_text_in_its_language() {
     let source = "component App:\n  view:\n    text \"骨\" lang=\"ja\"\n";
     let manifest = br#"{"app":{"id":"org.example.language","name":"Language"}}"#;
     let files = [
@@ -131,14 +131,7 @@ fn a_host_typesets_a_text_in_its_language_or_names_lang() {
     ];
     for host in ["web", "android", "linux", "ios", "macos", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), &files);
-        if host != "windows" {
-            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
-            continue;
-        }
-        let [error] = &out.findings[..] else {
-            panic!("{host}: {:?}", out.findings)
-        };
-        assert!(error.message.contains("Remove `lang`"), "{}", error.message);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
 }
 
@@ -265,7 +258,6 @@ fn multi_touch_worlds_are_refused_by_name_where_they_do_not_run() {
         run(&format!("exact check {host}"), files).0
     };
     for (host, instead) in [
-        ("ios", "name it in `apple.twoFingerWorlds` instead"),
         ("macos", "reads with `pointers()`"),
         ("linux", "reads with `pointers()`"),
         ("windows", "reads with `pointers()`"),
@@ -276,7 +268,7 @@ fn multi_touch_worlds_are_refused_by_name_where_they_do_not_run() {
         assert!(refused.message.contains(instead), "{}", refused.message);
         assert!(finding(&check(host, "[]"), "multiTouchWorlds").is_none());
     }
-    for host in ["web", "android"] {
+    for host in ["web", "android", "ios"] {
         let out = check(host, r#"["world"]"#);
         let warned = finding(&out, "multiTouchWorlds").map(|found| found.message.as_str());
         let opt_in = "Set `multiTouch: true` in the game's page.mjs";
@@ -288,6 +280,43 @@ fn multi_touch_worlds_are_refused_by_name_where_they_do_not_run() {
         let why = "Declare `garden` in `worlds`";
         let named = undeclared.findings.iter().any(|f| f.message.contains(why));
         assert!(named, "{:?}", undeclared.findings);
+    }
+}
+
+#[test]
+fn a_game_canvas_refuses_arguments_on_each_host_with_games() {
+    let manifest =
+        br#"{"app":{"id":"org.exact.game","name":"Game"},"worlds":{"world":"chronobounce"}}"#;
+    let plain = r#"type Hud = {
+  score: number, combo: number, bestStreak: number, shotsLeft: number, chimesRemaining: number,
+  aimDeg: number, shardsCarried: number, inFlight: bool, won: bool, note: string,
+}
+component App:
+  resource hud = exactSurface("world") as shape Hud
+  view:
+    canvas surface=world() width="100%" height="100%":
+      text hud.note
+"#;
+    let passing = plain.replace("world()", "world(seed=7)");
+    let web_only = plain
+        .replace("component App:\n", "type Page = { platform: string }\ncomponent App:\n  resource page = exactPage() as shape Page\n")
+        .replace("    canvas surface=world() width=\"100%\" height=\"100%\":\n      text hud.note\n", "    column:\n      if page.platform == \"web\":\n        canvas surface=world(seed=7) height=80\n      else:\n        canvas surface=world() height=80\n      text hud.note\n");
+    let why = "surface \"world\" is a game, which takes no arguments. Write surface=world(), and send each value with postMessage(text, \"world\").";
+    for host in ["ios", "macos", "android", "linux", "web"] {
+        let check = |source: &str| {
+            let files: super::Files =
+                &[("app.json", manifest), ("app.contract", source.as_bytes())];
+            let (out, _) = run(&format!("exact check {host}"), files);
+            let messages: Vec<_> = out.findings.into_iter().map(|f| f.message).collect();
+            (out.exit_code, messages)
+        };
+        assert_eq!(check(plain).0, 0, "{host}: {:?}", check(plain).1);
+        assert_eq!(check(&passing), (1, vec![why.to_owned()]), "{host}");
+        // A game on Linux reads no page.
+        if host != "linux" {
+            let (code, messages) = check(&web_only);
+            assert_eq!(code == 1, host == "web", "{host}: {messages:?}");
+        }
     }
 }
 
@@ -385,14 +414,14 @@ fn a_text_says_that_it_is_cut_where_the_host_can_tell() {
 
 #[test]
 fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
-    let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
+    let entry = br#"use PartitionSummary, listPartitions as browse from "@exact/webview"
 use scheduleLocal from "@exact/notifications"
 use writeText from "@exact/clipboard"
 component Recorder:
-  mutation saved as shape PhotoAsset[]
+  mutation saved as shape PartitionSummary[]
   action record:
     writeText(text="Recording")
-    send saved = attach()
+    send saved = browse()
     scheduleLocal(id="meal", title="Log a meal")
   view:
     button "Record" press=record
@@ -400,8 +429,8 @@ component Recorder:
     let manifest = br#"{
       "app": {"id": "com.example.sample", "name": "Sample"},
       "host": {"ios": {}},
-      "packages": ["@exact/photos", "@exact/notifications", "@exact/clipboard"],
-      "grants": ["notifications.deliver", "clipboard.write"]
+      "packages": ["@exact/webview", "@exact/notifications", "@exact/clipboard"],
+      "grants": ["webview.partition.admin", "webview.partition.attach", "notifications.deliver", "clipboard.write"]
     }"#;
     let (out, _) = run(
         "exact check ios",
@@ -417,7 +446,10 @@ component Recorder:
         .map(|c| c.actual.as_deref().unwrap())
         .collect();
     assert_eq!(consequences, ["completion.modules", "send.modules"]);
-    for detail in ["no linked provider", "`pickMedia` from `@exact/photos`"] {
+    for detail in [
+        "no linked provider",
+        "`listPartitions` from `@exact/webview`",
+    ] {
         assert!(d.message.contains(detail), "{d:?}");
     }
     assert!(!d.message.contains("clipboard") && !d.message.contains("scheduleLocal"));
@@ -612,7 +644,7 @@ fn distinguishes_computed_touch_action_from_other_computed_styles() {
 }
 
 #[test]
-fn native_checks_warn_about_settings_that_only_the_web_uses() {
+fn shortcut_warnings_follow_host_support() {
     let source = br#"routes nav:
   home "/"
 component App:
@@ -628,7 +660,8 @@ component App:
       "file_handlers": []
     }"#;
     let files: super::Files = &[("app.contract", source), ("app.json", manifest)];
-    for host in ["ios", "android", "macos"] {
+    assert!(run("exact check ios", files).0.findings.is_empty());
+    for host in ["android", "macos"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
         let [warning] = out.findings.as_slice() else {
@@ -638,6 +671,51 @@ component App:
         assert_eq!(warning.actual.as_deref(), Some("shortcuts"));
     }
     assert!(run("exact check web", files).0.findings.is_empty());
+
+    let manifest = br#"{
+      "app": {"id":"org.example.reader","name":"Reader"},
+      "file_handlers":[{"action":"/","accept":{"application/epub+zip":[".epub"]}}],
+      "launch_handler":{"client_mode":"navigate-new"},
+      "grants":["fs.read doc:/"]
+    }"#;
+    let files: Files = &[("app.contract", source), ("app.json", manifest)];
+    assert!(run("exact check macos", files).0.findings.is_empty());
+    for cmd in [
+        "exact build macos --plan --host-pack pack",
+        "exact build macos --plan --export-host-pack",
+        "exact check macos --host-pack pack",
+    ] {
+        let (pack, _) = run(cmd, files);
+        assert_ne!(pack.exit_code, 0, "{cmd}");
+        assert!(
+            pack.findings
+                .iter()
+                .any(|f| f.actual.as_deref() == Some("file_handlers")
+                    && f.message.contains("standalone")),
+            "{cmd}: {:?}",
+            pack.findings
+        );
+    }
+    let web = br#"{
+      "app": {"id":"org.example.reader","name":"Reader"},
+      "file_handlers":[{"action":"/","accept":{"image/png":[".png"]}}],
+      "launch_handler":{"client_mode":"navigate-existing"}
+    }"#;
+    let shared: Files = &[("app.contract", source), ("app.json", web)];
+    assert_eq!(run("exact check web", shared).0.exit_code, 0);
+    for cmd in ["exact check macos", "exact build macos --plan"] {
+        let (out, _) = run(cmd, shared);
+        let finding = &out.findings[0];
+        assert_eq!(finding.actual.as_deref(), Some("file_handlers"));
+        assert!(finding.message.contains("navigate-new"));
+        assert_eq!(finding.range.as_ref().unwrap().file, "app.json");
+    }
+    assert_eq!(
+        run("exact check ios", files).0.findings[0]
+            .actual
+            .as_deref(),
+        Some("file_handlers")
+    );
 }
 
 #[test]
@@ -1144,6 +1222,27 @@ fn location_answers_on_supported_hosts() {
     );
 }
 
+#[test]
+fn a_photo_is_found_by_its_time_on_phones() {
+    let entry = include_bytes!("../../../modules/packages/photos/tests/find/app.contract");
+    let manifest = include_bytes!("../../../modules/packages/photos/tests/find/app.json");
+    let tests = include_bytes!("../../../modules/packages/photos/tests/find/app.test.contract");
+    let files = [
+        ("app.json", &manifest[..]),
+        ("app.contract", &entry[..]),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in ["exact check ios", "exact check android", "exact test"] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    for host in ["macos", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        let refusal = finding(&out, "[contract-module-target-unsupported]");
+        assert!(refusal.is_some(), "{host}: {:?}", out.findings);
+    }
+}
+
 pub(super) const ACCOUNT: Files = &[
     (
         "app.json",
@@ -1159,214 +1258,8 @@ pub(super) const ACCOUNT: Files = &[
     ),
 ];
 
-const SIGNING: Files = &[
-    (
-        "app.json",
-        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.json"),
-    ),
-    (
-        "app.contract",
-        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.contract"),
-    ),
-    (
-        "app.test.contract",
-        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.test.contract"),
-    ),
-    (
-        "app.ts",
-        include_bytes!("../../../modules/packages/passkeys/tests/signing/app.ts"),
-    ),
-];
-
-#[test]
-fn passkeys_answer_on_apple_hosts_android_and_the_web() {
-    fn says(op: &str, files: Files, correction: &str) {
-        let (out, _) = run(op, files);
-        assert!(
-            out.findings.iter().any(|f| f.message.contains(correction)),
-            "{op}: {:?}",
-            out.findings
-        );
-    }
-    let page = b"component App:\n  view:\n    text \"Account\"\n";
-    let update = br#"import { signalCurrentUserDetails as rename } from "@exact/passkeys";
-export async function change() {
-  return rename({rpId: "example.org", userId: "AQID", name: "new-login", displayName: "New name"});
-}"#;
-    let ts = [
-        ACCOUNT[0],
-        ("app.contract", &page[..]),
-        ("app.ts", &update[..]),
-    ];
-    says("exact check ios", &ts, "Remove `displayName`");
-    let (out, _) = run("exact check android", &ts);
-    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-    for absent in ["null", "undefined"] {
-        let code = String::from_utf8_lossy(update).replace(r#""New name""#, absent);
-        let ts = [
-            ACCOUNT[0],
-            ("app.contract", &page[..]),
-            ("app.ts", code.as_bytes()),
-        ];
-        says("exact check web", &ts, "Supply `displayName`");
-        if absent == "undefined" {
-            let (out, _) = run("exact check ios", &ts);
-            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-        }
-    }
-    let details = include_str!("../../../modules/packages/passkeys/tests/details/app.contract");
-    let name = details.replace(", displayName=\"New name\"", "");
-    for (host, accepted, refused, remedy) in [
-        ("ios", name.as_str(), details, "Remove `displayName`"),
-        ("macos", &name, details, "Remove `displayName`"),
-        ("android", details, &name, "Supply `displayName`"),
-        ("web", details, &name, "Supply `displayName`"),
-    ] {
-        let op = format!("exact check {host}");
-        let good = [ACCOUNT[0], ("app.contract", accepted.as_bytes())];
-        let (out, _) = run(&op, &good);
-        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
-        says(
-            &op,
-            &[ACCOUNT[0], ("app.contract", refused.as_bytes())],
-            remedy,
-        );
-    }
-    // Some hosts also report that no resource declares `change`.
-    let accepts = |op: &str, files: Files| {
-        let (out, _) = run(op, files);
-        let named = out
-            .findings
-            .iter()
-            .any(|f| f.message.contains("displayName"));
-        assert!(!named, "{op}: {:?}", out.findings);
-        assert!(
-            files.len() > 2 || out.exit_code == 0,
-            "{op}: {:?}",
-            out.findings
-        );
-    };
-    // The check refuses only what the source settles. The host answers the rest.
-    let written = |value: &str| {
-        let value = format!("displayName={value}");
-        let stated = "component App:\n  state shown: string? = none\n  state label = \"New\"\n";
-        details
-            .replace("component App:\n", stated)
-            .replace(r#"displayName="New name""#, &value)
-    };
-    let typed = |value: &str| {
-        String::from_utf8_lossy(update)
-            .replace("change()", "change(shown?: string)")
-            .replace(r#""New name""#, value)
-    };
-    for (contract, value, present) in [
-        (true, "none", Some(false)),
-        (true, "`${2} names`", Some(true)),
-        (true, "label", Some(true)),
-        (false, "`${shown}`", Some(true)),
-        (false, r#""New " + shown"#, Some(true)),
-        (false, "shown", None),
-        (false, r#"shown ? "New name" : undefined"#, None),
-    ] {
-        let source = if contract {
-            written(value)
-        } else {
-            typed(value)
-        };
-        let page = if contract { source.as_bytes() } else { page };
-        let files = [
-            ACCOUNT[0],
-            ("app.contract", page),
-            ("app.ts", source.as_bytes()),
-        ];
-        let files = if contract { &files[..2] } else { &files[..] };
-        for (host, refuses, remedy) in [
-            ("ios", true, "Remove `displayName`"),
-            ("macos", true, "Remove `displayName`"),
-            ("android", false, "Supply `displayName`"),
-            ("web", false, "Supply `displayName`"),
-        ] {
-            let op = format!("exact check {host}");
-            if present == Some(refuses) {
-                says(&op, files, remedy);
-            } else {
-                accepts(&op, files);
-            }
-        }
-    }
-    // A module option takes no optional value on any host.
-    let optional = written("shown");
-    let files = [ACCOUNT[0], ("app.contract", optional.as_bytes())];
-    says("exact check android", &files, "type-option-option");
-    says("exact check web", &files, "type-option-option");
-    let whole = String::from_utf8_lossy(ACCOUNT[0].1);
-    let without = whole.replace(r#"{"passkeys.rpId": "example.org"}"#, "{}");
-    assert_ne!(whole, without);
-    let page = [("app.json", without.as_bytes()), ACCOUNT[1]];
-    for (example, files) in [("account", ACCOUNT), ("signing", SIGNING)] {
-        for op in [
-            "exact check ios",
-            "exact check macos",
-            "exact check web",
-            "exact check android",
-            "exact test",
-        ] {
-            let (out, _) = run(op, files);
-            assert_eq!(out.exit_code, 0, "{example} {op}: {:?}", out.findings);
-        }
-    }
-    // Only an Apple app names its domain.
-    for op in ["exact check web", "exact check android"] {
-        let (out, _) = run(op, &page);
-        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
-    }
-    for host in ["linux", "windows"] {
-        let op = format!("exact check {host}");
-        says(&op, ACCOUNT, "Offer another way to sign in");
-    }
-    for (from, to, correction) in [
-        (r#"["passkeys"]"#, "[]", "[manifest-grant-missing]"),
-        ("example.org", "", "[manifest-config-missing]"),
-        ("example.org", "https://example.org", "without https://"),
-    ] {
-        let manifest = whole.replace(from, to);
-        assert_ne!(whole, manifest);
-        let files = [("app.json", manifest.as_bytes()), ACCOUNT[1]];
-        for host in ["ios", "macos"] {
-            says(&format!("exact check {host}"), &files, correction);
-        }
-    }
-}
-
-/// A derived value is the person's secret, also in the report of a failing test.
-#[test]
-fn a_failing_test_reports_no_derived_value() {
-    let secret = "PRFMARKER";
-    let mut tests =
-        r#"answer fetch "https://example.org/passkeys/" with 200 {"options":"{}"}"#.to_string();
-    // The second reply does not fit the declared shape.
-    for status in ["completed", "other"] {
-        tests.push_str(&format!(
-            r#"
-
-test "{status}":
-  answer call "get" with {{"status":"{status}","credential":"{{}}","prf":{{"enabled":true,"first":"{secret}","second":null}},"message":null}}
-  clock settle
-  tap "get"
-  expect text "signed" == "cancelled"
-"#
-        ));
-    }
-    let files = [
-        ACCOUNT[0],
-        ACCOUNT[1],
-        ("app.test.contract", tests.as_bytes()),
-    ];
-    let (out, _) = run("exact test", &files);
-    let report = format!("{:?} {}", out.findings, out.result);
-    assert!(report.contains("cancelled") && report.contains("other"));
-    assert!(!report.contains(secret), "{report}");
-}
+#[path = "ios/passkeys.rs"]
+mod passkeys;
 
 #[test]
 fn local_auth_answers_on_supported_hosts() {
@@ -1379,14 +1272,28 @@ fn local_auth_answers_on_supported_hosts() {
         ("app.contract", &entry[..]),
         ("app.test.contract", &tests[..]),
     ];
-    for op in [
-        "exact check ios",
-        "exact check android",
-        "exact check macos",
-        "exact test",
-    ] {
-        let (out, _) = run(op, &files);
-        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    // Hides what it showed when the person leaves. The next prompt waits for a press.
+    let relock = [
+        ("app.json", &manifest[..]),
+        (
+            "app.contract",
+            include_bytes!("../../../modules/packages/local-auth/tests/relock/app.contract"),
+        ),
+        (
+            "app.test.contract",
+            include_bytes!("../../../modules/packages/local-auth/tests/relock/app.test.contract"),
+        ),
+    ];
+    for app in [files, relock] {
+        for op in [
+            "exact check ios",
+            "exact check android",
+            "exact check macos",
+            "exact test",
+        ] {
+            let (out, _) = run(op, &app);
+            assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+        }
     }
     for host in ["web", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), &files);
@@ -1433,7 +1340,7 @@ fn local_auth_answers_on_supported_hosts() {
 }
 
 #[test]
-fn markdown_format_keeps_other_linux_refusals() {
+fn linux_formats_markdown_in_a_plain_and_a_collection_app() {
     let source = r#"component App:
   action apply:
     format("draft", "bold")
@@ -1451,19 +1358,11 @@ fn markdown_format_keeps_other_linux_refusals() {
         run("exact check linux", &files).0
     };
     let out = check(source);
-    let key = "command.format";
-    assert_eq!(finding_sites(&out, key), [("app.contract", 3)]);
-    let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
-    assert!(
-        hint.contains("web") && !hint.contains("moveBlock"),
-        "{hint}"
-    );
     assert_eq!(finding_sites(&out, "prop.wakelock"), [("app.contract", 5)]);
+    assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
 
     let origin = include_str!("../../../contract/corpus/origin-collection.contract")
         .replace("    draft = v", r#"    format("draft", "moveBlockUp")"#);
     let out = check(&origin);
-    let range = finding(&out, key).unwrap().range.as_ref().unwrap();
-    assert_eq!(&origin[range.start..range.end], "format");
-    assert_eq!(out.findings.len(), 1);
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
 }

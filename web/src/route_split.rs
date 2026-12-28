@@ -342,13 +342,16 @@ pub(crate) fn declared_sheets(plan: &Plan) -> bool {
     !plan.facts.route_options.sheets.is_empty()
 }
 
-pub(crate) fn has_form_width(plan: &Plan) -> bool {
-    !plan.route_form_widths.is_empty()
+pub(crate) fn has_sheet_preferences(plan: &Plan) -> bool {
+    !plan.route_form_widths.is_empty() || !plan.route_sheet_placements.is_empty()
 }
 
 // The sheet stylesheet applies to siblings too. Keep a fitted first stop
 // independent of whether that route requests a width.
-fn sheet_rows<'a>(plan: &'a Plan<'a>, site: usize) -> impl Iterator<Item = (&'a str, f64, bool)> {
+fn sheet_rows<'a>(
+    plan: &'a Plan<'a>,
+    site: usize,
+) -> impl Iterator<Item = (&'a str, f64, bool, Option<&'a str>)> {
     let mut sizes = plan.route_form_widths.iter().peekable();
     let infer = !props::has_prop(plan, site, PropId::NavigationDetent);
     plan.routes
@@ -359,7 +362,9 @@ fn sheet_rows<'a>(plan: &'a Plan<'a>, site: usize) -> impl Iterator<Item = (&'a 
                 .next_if(|s| s.route.0 as usize == i)
                 .map_or(0., |s| s.width);
             let fit = infer && plan.sheet_stops(route).next() == Some("fit-content");
-            (width > 0. || fit).then(|| (plan.str(route.name), width, fit))
+            let placement = plan.sheet_placement(i);
+            (width > 0. || fit || placement.is_some())
+                .then(|| (plan.str(route.name), width, fit, placement))
         })
 }
 
@@ -419,7 +424,11 @@ fn sheet_template(plan: &Plan, source: &str) -> String {
     });
     // `showModal()` moves the focus to the first control. A command can have focused another one.
     let claims = crate::commands::selected(plan).claims_focus;
-    let source = super::select_template(source, "focus-claim", claims);
+    let source =
+        super::select_template(source, "placement", !plan.route_sheet_placements.is_empty());
+    let source = super::select_template(&source, "focus-claim", claims);
+    let fades = plan.facts.route_options.page_fade;
+    let source = super::select_template(&source, "page-fade", fades);
     super::select_template(&source, "resize", resize)
 }
 
@@ -439,7 +448,11 @@ pub(crate) fn sheet_runtime(plan: &Plan) -> String {
             }
             let stops: Vec<_> = plan.sheet_stops(route).collect();
             // Prefix names so a route cannot match an inherited property.
-            Some((format!("${name}"), serde_json::json!([stops, width])))
+            let mut spec = serde_json::json!([stops, width]);
+            if let Some(word) = plan.sheet_placement(i) {
+                spec.as_array_mut().unwrap().push(word.into());
+            }
+            Some((format!("${name}"), spec))
         })
         .collect();
     let specs =
@@ -462,13 +475,14 @@ pub(crate) fn sheet_selector(plan: &Plan) -> Option<&'static str> {
         || declared_sheets(plan) && !has_route_modal(plan)
     {
         Some(MODAL)
-    } else if declared_sheets(plan) {
-        Some("[navigationpresentation=modal]:where([data-route-sheet],[data-sheet-width],[navigationdetent])")
     } else {
-        // A width alone must not turn unrelated modal pages into cards.
-        has_form_width(plan).then_some(
-            "[navigationpresentation=modal]:where([data-sheet-width],[navigationdetent])",
-        )
+        // A preference on one route must not turn unrelated modal pages into cards.
+        match (declared_sheets(plan), !plan.route_sheet_placements.is_empty()) {
+            (true, true) => Some("[navigationpresentation=modal]:where([data-route-sheet],[data-sheet-width],[data-sheet-placement],[navigationdetent])"),
+            (true, false) => Some("[navigationpresentation=modal]:where([data-route-sheet],[data-sheet-width],[navigationdetent])"),
+            (false, true) => Some("[navigationpresentation=modal]:where([data-sheet-width],[data-sheet-placement],[navigationdetent])"),
+            (false, false) => has_sheet_preferences(plan).then_some("[navigationpresentation=modal]:where([data-sheet-width],[navigationdetent])"),
+        }
     }
 }
 
@@ -479,11 +493,13 @@ pub(crate) fn sheet_style(plan: &Plan, selector: &str) -> String {
         "dialog",
         declared_sheets(plan),
     );
+    let placed = !plan.route_sheet_placements.is_empty();
+    let css = super::select_template(&css, "placement", placed);
     let mut out = css.replace(MODAL, selector);
     if declared_sheets(plan) {
         out.push_str(&sheet_template(plan, include_str!("route-dialog.css")));
     }
-    if !has_form_width(plan) {
+    if plan.route_form_widths.is_empty() {
         return out.replace("var(--sheet-width,35rem)", "35rem");
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -520,14 +536,17 @@ pub(crate) fn form_attrs(
     scope: &crate::expr::Scope,
     key: &str,
 ) -> String {
-    if !has_form_width(plan) || !owns_modal_presentation(plan, site) {
+    if !has_sheet_preferences(plan) || !owns_modal_presentation(plan, site) {
         return String::new();
     }
     let mut rows = serde_json::Map::new();
-    for (name, width, fitted) in sheet_rows(plan, site) {
+    for (name, width, fitted, placement) in sheet_rows(plan, site) {
         let mut row = serde_json::json!({});
         if width > 0. {
             row["data-sheet-width"] = width.to_string().into();
+        }
+        if let Some(word) = placement {
+            row["data-sheet-placement"] = word.into();
         }
         if fitted {
             row["navigationdetent"] = "fit-content".into();
@@ -550,7 +569,11 @@ pub(crate) fn form_attrs(
         !props::has_prop(plan, site, PropId::NavigationDetent),
         ",navigationdetent:null",
     );
-    format!(",'data-sheet-width':null{clear},...$p==='modal'&&({forms})[{name}]")
+    let placement = pick(
+        !plan.route_sheet_placements.is_empty(),
+        ",'data-sheet-placement':null",
+    );
+    format!(",'data-sheet-width':null{placement}{clear},...$p==='modal'&&({forms})[{name}]")
 }
 
 // Cold regions and stateless URL readers expose just one visit. A fixed
@@ -576,7 +599,12 @@ pub(crate) fn modal_attrs(value: &str, key: &str, role: bool, sizing: &str) -> S
 /// Compact Escape-key dismissal runtime for modal route panes (`LLP 1245`, P9: 0 B when unused).
 pub(crate) fn modal_escape_js(plan: &Plan) -> String {
     let modal = pick(crate::events::modal_keys(plan), "e._keyModal||");
-    format!("addEventListener('keydown',e=>{{if(e.key!=='Escape'||e.defaultPrevented||{modal}r.querySelector('dialog:modal,:popover-open'))return;if(r.querySelector('[data-route-modal]:not([inert])')){{e.preventDefault();turn(()=>{{nav=routeMove('back',nav);}});}}}});")
+    let back = "turn(()=>{nav=routeMove('back',nav);})";
+    let back = match plan.facts.route_options.slide {
+        true => format!("routeSlide(()=>{back})"),
+        false => back.into(),
+    };
+    format!("addEventListener('keydown',e=>{{if(e.key!=='Escape'||e.defaultPrevented||{modal}r.querySelector('dialog:modal,:popover-open'))return;if(r.querySelector('[data-route-modal]:not([inert])')){{e.preventDefault();{back};}}}});")
 }
 
 /// Append cold HTML attributes for a modal route pane (`data-route-modal`, `role="dialog"`, `aria-modal="true"`).
@@ -596,7 +624,8 @@ pub(crate) fn append_cold_modal_attrs(
     {
         attrs.push_str(" data-route-modal=\"\"");
         if let Some(key) = node.props.str(PropId::NavigationKey).filter(|_| {
-            node.props.str(PropId::NavigationPresentation) == Some("modal") && has_form_width(plan)
+            node.props.str(PropId::NavigationPresentation) == Some("modal")
+                && has_sheet_preferences(plan)
         }) {
             let key = visit.unwrap_or(key);
             let name = tabs(plan, runner).and_then(|tabs| {
@@ -604,11 +633,14 @@ pub(crate) fn append_cold_modal_attrs(
                     .find(|visit| visit_key(visit).as_deref() == Some(key))
                     .and_then(visit_route_name)
             });
-            if let Some((_, width, fit)) =
-                sheet_rows(plan, site).find(|(route, _, _)| Some(*route) == name)
+            if let Some((_, width, fit, placement)) =
+                sheet_rows(plan, site).find(|(route, _, _, _)| Some(*route) == name)
             {
                 if width > 0. {
                     attrs.push_str(&format!(r#" data-sheet-width="{width}""#));
+                }
+                if let Some(word) = placement {
+                    attrs.push_str(&format!(r#" data-sheet-placement="{word}""#));
                 }
                 attrs.push_if(fit, " navigationdetent=\"fit-content\"");
             }
@@ -686,11 +718,22 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
                 layout.widths.push(split.width);
             }
         }
+        // The last page before the first modal still owns the split geometry.
+        let modal = has_route_modal(plan) || has_presentation(plan);
+        let base = pick(modal, ",[data-route-base]");
+        let page = if modal {
+            ":is([data-route-base],[data-route-top=true]:not([data-route-base]~*))"
+        } else {
+            "[data-route-top=true]"
+        };
         let mut style = format!(
             "@layer{{[data-route-top]{{transition-behavior:normal!important}}\
-[data-route-top=false]:not([data-route-list]{sheet_ex}){{clip-path:polygon(0 0)!important;interactivity:inert!important}}{}",
-            cover(&format!("[data-route-top=false]:not([data-route-list]{sheet_ex})"))
+[data-route-top=false]:not([data-route-list]{base}{sheet_ex}){{clip-path:polygon(0 0)!important;interactivity:inert!important}}{}",
+            cover(&format!("[data-route-top=false]:not([data-route-list]{base}{sheet_ex})"))
         );
+        if modal {
+            style.push_str("[data-route-base]{visibility:visible!important}");
+        }
         let resizable = has_resizable(plan);
         for min_w in by_min.keys() {
             let list = format!(
@@ -749,9 +792,9 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
             for w in widths {
                 let selector = format!("[data-route-list=\"{w}\"][data-route-min=\"{min_w}\"]");
                 let list = format!("{selector}[data-route-top=false]");
-                let top = format!("{selector}[data-route-top=true]");
+                let top = format!("{selector}{page}");
                 let list_empty = format!("{top}:has(~[data-route-split-empty])");
-                let detail = format!("{list}~[data-route-top=true]:not([data-route-modal])");
+                let detail = format!("{list}~{page}:not([data-route-modal])");
                 let empty = format!("{top}~[data-route-split-empty]");
                 // Outranks `detail`: a list beside its empty pane is no detail of a list before it.
                 let list_empty = if has_empty {
@@ -774,7 +817,7 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
                     "[data-route-list=\"{cw}\"][data-route-min=\"{min_w}\"][data-route-col=\"1\"]"
                 );
                 let c_sel = format!("{child}[data-route-top=false]");
-                let c_top = format!("{child}[data-route-top=true]");
+                let c_top = format!("{child}{page}");
                 let sum = pw.saturating_add(cw);
                 let (width, offset) = if crowded {
                     // Leave the detail a point, as the runtime does.
@@ -788,7 +831,7 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
                 };
                 style.push_str(&format!(
                         "{p_sel}~{c_sel},{p_sel}~{c_top}:has(~[data-route-split-empty]){{inset-inline-start:var(--exact-col-offset,{pw}px)!important;inline-size:var(--exact-col-width,{width})!important;visibility:visible;pointer-events:auto}}\
-{p_sel}~{c_sel}~[data-route-top=true]:not([data-route-modal]),{p_sel}~{c_top}~[data-route-split-empty]{{inset-inline-start:var(--exact-detail-offset,{offset})!important}}"
+{p_sel}~{c_sel}~{page}:not([data-route-modal]),{p_sel}~{c_top}~[data-route-split-empty]{{inset-inline-start:var(--exact-detail-offset,{offset})!important}}"
                     ));
             }
             style.push('}');
@@ -798,10 +841,10 @@ inset-inline-start:var(--exact-detail-offset)!important;inset-inline-end:0!impor
             let hide_rail = pick(resizable, "[data-route-split-rail]{display:none!important}");
             style.push_str(&format!(
                 "@media (horizontal-viewport-segments:2){{\
-[data-route-list][data-route-top=false],[data-route-list][data-route-top=true]:has(~[data-route-split-empty]){{{container}position:absolute!important;box-sizing:border-box!important;visibility:visible;pointer-events:auto;inset-inline:auto!important;left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
-[data-route-list][data-route-top=false]~[data-route-top=true]:not([data-route-modal]),[data-route-list][data-route-top=true]~[data-route-split-empty]{{{container}display:block!important;position:absolute!important;box-sizing:border-box!important;inset-inline:auto!important;left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
-:dir(rtl) [data-route-list][data-route-top=false],:dir(rtl) [data-route-list][data-route-top=true]:has(~[data-route-split-empty]){{left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
-:dir(rtl) [data-route-list][data-route-top=false]~[data-route-top=true]:not([data-route-modal]),:dir(rtl) [data-route-list][data-route-top=true]~[data-route-split-empty]{{left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
+[data-route-list][data-route-top=false],[data-route-list]{page}:has(~[data-route-split-empty]){{{container}position:absolute!important;box-sizing:border-box!important;visibility:visible;pointer-events:auto;inset-inline:auto!important;left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
+[data-route-list][data-route-top=false]~{page}:not([data-route-modal]),[data-route-list]{page}~[data-route-split-empty]{{{container}display:block!important;position:absolute!important;box-sizing:border-box!important;inset-inline:auto!important;left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
+:dir(rtl) [data-route-list][data-route-top=false],:dir(rtl) [data-route-list]{page}:has(~[data-route-split-empty]){{left:env(viewport-segment-left 1 0)!important;width:env(viewport-segment-width 1 0)!important}}\
+:dir(rtl) [data-route-list][data-route-top=false]~{page}:not([data-route-modal]),:dir(rtl) [data-route-list]{page}~[data-route-split-empty]{{left:env(viewport-segment-left 0 0)!important;width:env(viewport-segment-width 0 0)!important}}\
 [data-route-col=\"0\"][data-route-split-fold-hide]{{visibility:hidden!important;pointer-events:none!important}}{hide_rail}}}"
             ));
         }
@@ -1164,6 +1207,7 @@ pub(crate) fn runtime_for(
                     .view_nodes()
                     .any(|(_, node)| crate::active::events::form(plan, &node)),
         ),
+        ("split-overlay", has_modal),
         ("split-tabs", super::tab_contexts(plan)),
         // `Number` reads `0x10`, `0o10` and `0b10`. Rust, and so the engine, does not.
         ("split-width", asks || bound(plan)),
@@ -1183,10 +1227,7 @@ pub(crate) fn runtime_for(
         ("split-inert", crate::output::covered_inert(plan)),
         ("split-embed", embed),
         ("split-control", controls),
-        (
-            "split-position",
-            !crate::route_scroll::scroll_kinds(plan).is_empty(),
-        ),
+        ("split-position", crate::route_scroll::places(plan)),
         ("split-reading", development),
     ] {
         source = super::select_template(&source, choice, selected);

@@ -5,7 +5,9 @@ const source = `component App:
   action choose(name: string):
     chosen = name
   view:
-    column gap=10:
+    column gap=10 testId="group":
+      :has(:active):
+        background-color="#b9ddff"
       for name in ["one", "two"] key=name:
         view press=choose(name) role="radio" aria-checked=(chosen == name) aria-label=name testId=name tabindex=0 padding=10:
           :active:
@@ -67,9 +69,13 @@ export function registerChildLooks(publish, visit) {
 
       await at('two').hover({position: {x: 2, y: 2}});
       expect(await opacity()).toEqual(['1', '0.5', '1', '0.6', '1', '1']);
+      const fill = () => style('group', 'backgroundColor');
+      const rest = await fill();
       await page.mouse.down();
+      expect(await fill()).toBe('rgb(185, 221, 255)');
       expect(await colours()).toEqual(['rgb(17, 17, 17)', 'rgb(255, 0, 0)']);
       await page.mouse.up();
+      expect(await fill()).toBe(rest);
       // The press chose the second row, whose other arm shows another dot of the name.
       expect(await colours()).toEqual(['rgb(238, 238, 238)', 'rgb(17, 17, 17)']);
       expect(await opacity()).toEqual(['1', '0.5', '1', '0.6', '1', '1']);

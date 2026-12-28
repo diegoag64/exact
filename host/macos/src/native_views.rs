@@ -69,6 +69,10 @@ struct MacImageOriginal {
         modules => [notice(selected.archive_plan.development)];
         !modules => ["@inline(__always) func activateNativeModules(_ view: SessionView) {}\n",
             if selected.native_views { VIEW_ONLY_ACK } else { "@inline(__always) func completeModuleCommands(_ view: SessionView, _ accepted: Bool) {}\n" }];
+        selected.embedded_routes && !selected.origin => [include_str!("../swift/EmbeddedRoutes.swift")];
+        !selected.embedded_routes || selected.origin => [r#"@inline(__always) func applyEmbeddedScheme(_ host: SessionView, _ scheme: UInt32) {}
+@inline(__always) func closeEmbeddedRoute(_ host: SessionView) -> Bool { false }
+"#];
         selected.native_views => [include_str!("../swift/NativeViews.swift")];
         !selected.native_views => [
             if modules { "extension SessionView { func disposeAllNativeViews() { AppModuleHost.detach(from: self) } }\n" }

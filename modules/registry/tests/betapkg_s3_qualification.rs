@@ -48,6 +48,8 @@ struct BetaSlice3Spec {
     web_declared_refusal: Option<&'static str>,
 }
 
+const MEDIA_WEB_REFUSAL: &str = "Use startVideoRecording and stopVideoRecording only in an iOS or Android app, and setVideoRecordingMuted only in an iOS app. Use takeStillPhoto on Android or takePhoto for a preview frame on iOS or the web.";
+
 const SLICE3_SPECS: &[BetaSlice3Spec] = &[
     BetaSlice3Spec {
         package_id: "@exact/auth-session",
@@ -157,6 +159,21 @@ const SLICE3_SPECS: &[BetaSlice3Spec] = &[
     BetaSlice3Spec {
         package_id: "@exact/media",
         dir: "media",
+        slice: "still",
+        swift_protocol: None,
+        kotlin_package: "exact.modules.exact_media.photo",
+        kotlin_interface: None,
+        rust_native_rel: "src/native.rs",
+        swift_rel: None,
+        kotlin_rel: Some("android/StillPhoto.kt"),
+        web_rel: None,
+        web_test_rel: "web/media.test.mjs",
+        web_forbidden_symbol: None,
+        web_declared_refusal: Some(MEDIA_WEB_REFUSAL),
+    },
+    BetaSlice3Spec {
+        package_id: "@exact/media",
+        dir: "media",
         slice: "video",
         swift_protocol: Some("ExactMediaVideoSlice"),
         kotlin_package: "exact.modules.exact_media",
@@ -167,7 +184,7 @@ const SLICE3_SPECS: &[BetaSlice3Spec] = &[
         web_rel: None,
         web_test_rel: "web/media.test.mjs",
         web_forbidden_symbol: None,
-        web_declared_refusal: Some("Use startVideoRecording and stopVideoRecording only in an iOS or Android app, and setVideoRecordingMuted only in an iOS app."),
+        web_declared_refusal: Some(MEDIA_WEB_REFUSAL),
     },
     BetaSlice3Spec {
         package_id: "@exact/media",
@@ -322,6 +339,8 @@ impl exact_pkg_sign_in::native::SignInEdge for QualSignInEdge {
             provider: exact_pkg_sign_in::SignInProvider::Apple,
             identity_token: "qual-apple-jwt".into(),
             authorization_code: Some("qual-apple-code".into()),
+            email: None,
+            full_name: None,
             user_id: "apple-user-001".into(),
             hashed_nonce: hashed_nonce.into(),
         })
@@ -344,6 +363,8 @@ impl exact_pkg_sign_in::native::SignInEdge for QualSignInEdge {
             provider: exact_pkg_sign_in::SignInProvider::Google,
             identity_token: "qual-google-jwt".into(),
             authorization_code: None,
+            email: None,
+            full_name: None,
             user_id: "google-user-001".into(),
             hashed_nonce: hashed_nonce.into(),
         })
@@ -574,6 +595,12 @@ fn build_impl_inputs(
                 spec.kotlin_package
             );
             inputs.impl_files.insert(kotlin_rel.into(), kt_bytes);
+            if spec.slice == exact_pkg_media::STILL {
+                let view = "android/Viewfinder.kt";
+                inputs
+                    .impl_files
+                    .insert(view.into(), read_non_empty(&pkg_dir.join(view)));
+            }
             let gen = generate_kotlin(schema, spec.slice).unwrap();
             // The hybrid host calls an adapter without an interface by its generated bindings.
             if let Some(interface) = spec.kotlin_interface {
@@ -605,6 +632,14 @@ fn build_impl_inputs(
                 );
             }
             inputs.impl_files.insert(web_rel.into(), web_bytes);
+            if spec.package_id == exact_pkg_media::PACKAGE_ID
+                && spec.slice == exact_pkg_media::CAMERA
+            {
+                let view = "web/viewfinder.mjs";
+                inputs
+                    .impl_files
+                    .insert(view.into(), read_non_empty(&pkg_dir.join(view)));
+            }
             let gen = generate_typescript_dts(schema);
             inputs
                 .generated_bindings
@@ -1185,11 +1220,12 @@ fn betapkg_slice3_hostless_digests_parity_codegen_and_honest_declared_only_gate(
 
     assert_eq!(
         required_cells.len(),
-        24,
+        25,
         "supported Slice 3 cells derived from HostSupportTable"
     );
     for (slice, targets) in [
         ("video", &[Target::Ios, Target::Android][..]),
+        ("still", &[Target::Android]),
         ("playback", &[Target::Ios, Target::Android, Target::Web]),
     ] {
         let cells = required_cells.iter();
@@ -1323,6 +1359,7 @@ fn swift6_slice3_adapters_typecheck_against_live_generated_protocols_with_warnin
         ])
         .arg(tmp.join("ExactModules.swiftmodule"))
         .arg(&runtime_swift)
+        .arg(runtime_swift.with_file_name("ExactAudioHold.swift"))
         .output()
         .unwrap();
     assert!(

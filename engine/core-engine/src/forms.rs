@@ -2,15 +2,6 @@
 use super::*;
 use exact_core::SmallSort;
 
-/// The only import failure a handler receives. Keep provider URLs and system errors private.
-#[cfg(any(
-    feature = "form-controls",
-    not(exact_core_product),
-    exact_file_error,
-    all(exact_host_appkit, exact_mac_file_drops)
-))]
-pub(crate) const COPY_FAILED: &str = "copy-failed";
-
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
@@ -21,7 +12,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     ) -> Result<(Value, Value), Verdict> {
         let session = self.session.as_ref().ok_or(Verdict::CommitRefused)?;
         let node_kind = self.view.sites.site(session.core(), id).map(|(k, _)| k);
-        crate::input::controls::control_args(node_kind, value, || {
+        crate::input::controls::control_args(node_kind, value, &self.plan, || {
             session.reader().get(id).map(|row| row.properties)
         })
     }
@@ -30,6 +21,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 mod desktop {
     use super::*;
+    use crate::input::controls::import_failure;
     use exact_plan::EventKind;
     use exact_scene::Snapshot;
 
@@ -38,6 +30,8 @@ mod desktop {
     pub struct FileInput {
         pub accept: String,
         pub multiple: bool,
+        /// `webkitdirectory`: the person chooses a folder and gets every file in it.
+        pub folder: bool,
     }
 
     /// The binding and constraints that must survive while a desktop picker is open.
@@ -58,7 +52,7 @@ mod desktop {
         pub fn accepts(&self, text: &str) -> bool {
             use crate::input::controls::{accepts_time, simple_color, time_units};
             if self.kind == Kind::Color {
-                return simple_color(text);
+                return simple_color(text, false);
             }
             accepts_time(self.kind, text, |id| {
                 let limit = match id {
@@ -132,6 +126,7 @@ mod desktop {
                     _ => String::new(),
                 },
                 multiple: properties.flag(PropId::Multiple as u16) == Some(true),
+                folder: properties.flag(PropId::Webkitdirectory as u16) == Some(true),
             })
         }
     }
@@ -240,12 +235,10 @@ mod desktop {
                 }
                 options.push(option(scene, child, 0)?);
             }
-            let value = text(scene, node);
-            let selected = options
-                .iter()
-                .position(|c| c.value == value)
-                .or_else(|| options.iter().position(|c| c.enabled))
-                .or_else(|| (!options.is_empty()).then_some(0));
+            let selected = match scene.row::<exact_scene::Text>(node) {
+                Some((_, value)) => options.iter().position(|c| c.value == *value),
+                None => options.iter().position(|c| c.enabled),
+            };
             Some(Self {
                 options,
                 selected,
@@ -257,11 +250,8 @@ mod desktop {
     impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         CoreEngine<DATA, EDITS, ROUTES, SELECT>
     {
-        pub(crate) fn choice_target(
-            &self,
-            node: u32,
-            choice: &Choice,
-        ) -> Result<Option<Target>, String> {
+        /// Check that the option shown in a native menu is still offered before dispatching its events.
+        pub fn choice_target(&self, node: u32, choice: &Choice) -> Result<Option<Target>, String> {
             let scene = self.view.scene.snapshot();
             let holder = scene.parent(choice.node);
             // A group that has been disabled since the menu opened disables its options.
@@ -312,8 +302,8 @@ mod desktop {
     }
     impl CoreEngine {
         /// Import metadata travels through the same Picked decoder as native control events.
-        /// An empty `value` reports a failed copy, and `None` that the person cancelled: `false`
-        /// means that no action heard of it.
+        /// An empty `value` reports a failed copy, [`TOO_MANY_FILES`] a folder that holds too many,
+        /// and `None` that the person cancelled: `false` means that no action heard of it.
         pub fn pick_files(&mut self, node: u32, value: Option<&str>) -> Result<bool, String> {
             let Some(target) = self.form_target(node) else {
                 return Ok(false);
@@ -326,8 +316,9 @@ mod desktop {
             }
             let report = match value {
                 None => Some((EventKind::Cancel, None)),
-                Some("") => Some((EventKind::Error, Some(Value::str(COPY_FAILED)))),
-                Some(_) => None,
+                Some(wire) => {
+                    import_failure(wire).map(|reason| (EventKind::Error, Some(Value::str(reason))))
+                }
             };
             if let Some((kind, reason)) = report {
                 let listener = self
@@ -413,6 +404,8 @@ mod desktop {
         }
     }
 }
+#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+pub use crate::input::controls::TOO_MANY_FILES;
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 pub use desktop::{options, Choice, Choices, FileInput, Picker};
 #[cfg(all(
@@ -505,17 +498,31 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         edit: ControlEdit,
     ) -> Option<(String, &'static [exact_plan::EventKind])> {
         use exact_plan::EventKind::Change;
-        let (value, events): (f64, &[_]) = match (self.form_state(node)?, edit) {
-            (FormState::Toggle { checked, .. }, ControlEdit::Toggle) => {
-                return Some(((!checked).to_string(), &COMMITTED));
-            }
-            (FormState::Range { .. }, ControlEdit::Adjust { value, commit }) => {
-                (value, &COMMITTED[..1 + usize::from(commit)])
-            }
-            (FormState::Range { .. }, ControlEdit::Commit(value)) => (value, &[Change]),
-            _ => return None,
-        };
-        value.is_finite().then(|| (value.to_string(), events))
+        self.form_row(node, |kind, properties| {
+            let state = FormState::read(kind, properties)?;
+            let (value, events): (f64, &[_]) = match (state, edit) {
+                (FormState::Toggle { checked, .. }, ControlEdit::Toggle) => {
+                    let value = if kind == Kind::Radio {
+                        if checked {
+                            return None;
+                        }
+                        properties
+                            .owned(StringProperty::Value)
+                            .ok()?
+                            .unwrap_or_else(|| "on".into())
+                    } else {
+                        (!checked).to_string()
+                    };
+                    return Some((value, &COMMITTED[..]));
+                }
+                (FormState::Range { .. }, ControlEdit::Adjust { value, commit }) => {
+                    (value, &COMMITTED[..1 + usize::from(commit)])
+                }
+                (FormState::Range { .. }, ControlEdit::Commit(value)) => (value, &[Change]),
+                _ => return None,
+            };
+            value.is_finite().then(|| (value.to_string(), events))
+        })
     }
 
     pub fn edit_control(&mut self, node: u32, edit: ControlEdit) -> Result<bool, String> {
@@ -581,7 +588,7 @@ impl FormState {
     ) -> Option<Self> {
         use exact_core::scene_delta::columns::Value;
         match kind {
-            exact_scene::Kind::Checkbox | exact_scene::Kind::Switch => {
+            exact_scene::Kind::Checkbox | exact_scene::Kind::Switch | exact_scene::Kind::Radio => {
                 let set = properties.carried();
                 let checked = set.as_ref().is_some_and(|c| {
                     matches!(c.get(PropId::Checked as u16), Some(Value::Bool(true)))

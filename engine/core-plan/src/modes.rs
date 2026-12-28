@@ -165,43 +165,17 @@ pub fn has_values(p: &Plan, name: &str, values: &[&str]) -> bool {
         .any(|row| p.str(row.name) == name && slices(p, &row).eq(values.iter().copied()))
 }
 
-/// The role that this token is in some mode, where a platform draws that role in the tint
-/// around it. A fixed token that names one is refused too.
-#[cfg(not(exact_core_no_std))]
-pub fn tint<'p>(p: &'p Plan, row: &ThemeRow) -> Option<&'p str> {
-    let tinted = |text: &str| {
-        let name = text.strip_prefix("-exact-").unwrap_or(text);
-        exact_schema::COLOR_ROLES.iter().any(|role| {
-            role.name.eq_ignore_ascii_case(name) && [role.ios, role.macos].contains(&"@tint")
-        })
-    };
-    slices(p, row).find(|text| tinted(text))
-}
-
-/// Why a native host refuses the design: a mode changes a token other than a colour, or makes
-/// one the tint.
+/// Native modes can change colours without changing layout.
 #[cfg(not(exact_core_no_std))]
 pub fn refusal(p: &Plan) -> Option<String> {
-    let mut why = Vec::new();
     let tokens = (p.theme.iter())
         .filter(|row| row.slices.len != 0 && !follows(p, row))
         .map(|row| format!("`{}`", p.str(row.name)))
         .collect::<Vec<_>>();
-    if !tokens.is_empty() {
-        why.push(format!(
-            "In a native app, a mode changes only colours. Remove the `when` lines of {}, or target the web.",
-            tokens.join(", ")
-        ));
-    }
-    for row in p.theme.iter().filter(|row| follows(p, row)) {
-        if let Some(role) = tint(p, &row) {
-            why.push(format!(
-                "In a native app, a token that a mode changes needs its own colour in every mode. Replace `{role}` in `{}` with a colour such as `light-dark(#007aff, #0a84ff)`, or target the web.",
-                p.str(row.name)
-            ));
-        }
-    }
-    (!why.is_empty()).then(|| why.join(" "))
+    (!tokens.is_empty()).then(|| format!(
+        "In a native app, a mode changes only colours. Remove the `when` lines of {}, or target the web.",
+        tokens.join(", ")
+    ))
 }
 
 /// The declaration that a text reads a token's value through.

@@ -683,6 +683,12 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
           text `Day ${i}` height=40
       scroll height=120 testId="plain":
         text "Plain"
+      scroll height=120 testId="end" scroll-snap-type="y mandatory" scrollend=grab(100):
+        text "End"
+      scroll height=120 testId="snap" scroll-snap-type="y mandatory" scrollsnapchange=grab(100):
+        text "Snap"
+      scroll height=120 testId="both" scroll-snap-type="y mandatory" scrolldragend=grab(1) scrollsnapchange=grab(100):
+        text "Both"
       scroll height=120 testId="disabled" disabled=true scrolldragstart=grab(100):
         text "Disabled"
       scroll height=120 testId="blocked" inert=true scrolldragstart=grab(100):
@@ -704,6 +710,11 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
     assert_eq!(engine.run(), Verdict::Accepted);
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(scene.row::<Text>(status).unwrap().1, "Grabs 0");
+    for (name, events) in [("end", 0), ("port", 1), ("snap", 2), ("both", 3)] {
+        let id = node_id(&mut engine, name);
+        let (extent, _) = scene.row::<exact_scene::ScrollExtent>(id).unwrap();
+        assert_eq!(extent.scroll_events, events, "{name}");
+    }
     let kind = NativeEvent::ScrollDragStart;
     for (name, stale, expected) in [
         ("plain", false, None),
@@ -716,7 +727,7 @@ fn scroll_drag_start_delivers_only_to_the_live_listener() {
         let owner = mounted(&mut engine, &scene, name);
         let extent = scene.row::<exact_scene::ScrollExtent>(owner.node);
         assert_eq!(
-            extent.is_some_and(|(e, _)| e.drag_start != 0),
+            extent.is_some_and(|(e, _)| e.scroll_events & 1 != 0),
             name != "plain"
         );
         assert_eq!(extent.map_or(0, |(e, _)| e.report_axis), 0);

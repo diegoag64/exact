@@ -43,6 +43,7 @@ mod collection;
 mod components;
 mod components_admit;
 mod components_census;
+pub use components_admit::preview_types;
 pub use components_census::{ComponentCensus, FramingCensus, FramingStage};
 mod components_drawings;
 mod components_frames;
@@ -89,6 +90,7 @@ mod headings;
 mod icon_svg;
 pub mod icons;
 mod identity;
+mod image_fade;
 mod images;
 mod intersect;
 mod keyframes;
@@ -116,7 +118,9 @@ mod popover_surface;
 mod region_nodes;
 mod resource_args;
 mod roles;
+pub use roles::applied as applied_role;
 mod root_names;
+mod route_parts;
 mod routes;
 mod row_look;
 mod scale;
@@ -241,7 +245,7 @@ use exact_plan::{
     ArmsId, BindingKind, BindingsRow, Code, EventKind, NodesId, Plan, StacksId, TypeKind, TypesId,
     Value,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// A row the compiler implies, which no author wrote (LLP 1115.000 D2): a
@@ -312,6 +316,8 @@ pub(crate) struct Lowerer<'a> {
     /// Each declared source whose request names a kept secret, with the first it names: a
     /// resource of one cannot say `keep` (LLP 1162.000 D2).
     pub(crate) source_secrets: BTreeMap<String, String>,
+    /// Each declared `POST` that says `readonly`, so a resource of it can say `keep`.
+    pub(crate) readonly_sources: BTreeSet<String>,
     pub actions: Vec<exact_plan::ActionsId>,
     /// The file's `style` declarations, by name (LLP 1017 P6).
     pub styles: BTreeMap<String, Vec<Attr>>,
@@ -411,6 +417,9 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) button_context: Option<&'static str>,
     /// The other titles of the native button around the caption being lowered.
     pub(crate) sizing_titles: Option<(Attr, bool)>,
+    /// Whether a text that is lowered now is the label of the button around it, in an app whose
+    /// controls Exact draws.
+    pub(crate) labels: bool,
     /// Which menu container, if any, supplies the element being lowered as a row.
     pub(crate) menu_parent: Option<menu_rows::Parent>,
     /// Where the element being lowered sits relative to a navigation root.
@@ -439,6 +448,7 @@ struct Inside {
     positioned: bool,
     button_context: Option<&'static str>,
     sizing_titles: Option<(Attr, bool)>,
+    labels: bool,
     menu_parent: Option<menu_rows::Parent>,
     parents: scroll_bounds::Parents,
     nav_place: routes::NavPlace,
@@ -552,6 +562,7 @@ fn lower_with_sites(
         mutation_names: root_names::first(root.mutations.iter().map(|m| m.name.as_str())),
         source_params: BTreeMap::new(),
         source_secrets: BTreeMap::new(),
+        readonly_sources: Default::default(),
         actions: Vec::new(),
         styles: BTreeMap::new(),
         omitted_styles: BTreeMap::new(),
@@ -582,6 +593,7 @@ fn lower_with_sites(
         parents: scroll_bounds::Parents::ROOT,
         parent_horizontal_flex: Some(false),
         button_context: None,
+        labels: false,
         sizing_titles: None,
         menu_parent: None,
         nav_place: Default::default(),
@@ -714,6 +726,9 @@ fn lower_body<'a>(
         let ty = l.ty_id(&root_types.slots[i])?;
         let id = l.b.slot(&s.name, ty, placeholder);
         l.b.set_slot_persist(id, root.persists(&s.name));
+        if root.persist.iter().any(|p| p.restore && p.name == s.name) {
+            l.b.restore_slot(id);
+        }
         l.slots.push(id);
     }
     l.declare_routes(file);
@@ -1018,7 +1033,7 @@ fn lower_body<'a>(
         let boxed = !in_box.is_empty();
         l.cx.apart = apart;
         l.cx.in_box.extend(in_box);
-        let labelled = l.labelled_apart(&kept, full_ex);
+        let labelled = l.labelled_apart(&prep.called, &kept, full_ex);
         l.cx.apart.extend(labelled);
         if boxed || !l.cx.apart.is_empty() {
             return Err(Vec::new());
@@ -1032,6 +1047,7 @@ fn lower_body<'a>(
         )?;
     }
     let view = l.scene_view(view);
+    l.list_menus(&view, &scope)?;
     l.nodes(&view, None, None, &scope, 0, None);
     if !l.errors.is_empty() {
         // Row slots name regions a refused element may not have lowered.
@@ -1352,6 +1368,9 @@ impl<'a> Lowerer<'a> {
             positioned: step.positioned,
             button_context: step.button_context.or(self.button_context),
             sizing_titles: std::mem::replace(&mut self.sizing_titles, sizing_titles),
+            labels: self.cx.drawn_controls
+                && step.tag == "button"
+                && headings::texts(&step.children) == 1,
             menu_parent: step.menu_parent,
             parents: step.parents,
             nav_place: std::mem::take(&mut step.nav_place),
@@ -1378,6 +1397,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.parent_positioned, &mut inside.positioned);
         swap(&mut self.button_context, &mut inside.button_context);
         swap(&mut self.sizing_titles, &mut inside.sizing_titles);
+        swap(&mut self.labels, &mut inside.labels);
         swap(&mut self.menu_parent, &mut inside.menu_parent);
         swap(&mut self.parents, &mut inside.parents);
         swap(&mut self.nav_place, &mut inside.nav_place);

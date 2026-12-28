@@ -806,6 +806,25 @@ fn item_alignment_shares_center_but_only_align_self_allows_auto() {
         value(P::JUSTIFY_ITEMS, Literal::Str("center")),
         Some(V::Keyword(4))
     );
+    // Only a position is `safe` or `unsafe`.
+    for property in [
+        P::JUSTIFY,
+        P::ALIGN_CONTENT,
+        P::ALIGN,
+        P::ALIGN_SELF,
+        P::JUSTIFY_ITEMS,
+    ] {
+        for word in ["safe", "unsafe"] {
+            for position in ["start", "center", "end", "flex-start", "flex-end"] {
+                let read = value(property, Literal::Str(&format!("{word} {position}")));
+                assert!(read.is_some(), "{word} {position}");
+            }
+            for other in ["normal", "stretch", "baseline", "space-between", "auto", ""] {
+                let read = value(property, Literal::Str(&format!("{word} {other}")));
+                assert_eq!(read, None, "{word} {other}");
+            }
+        }
+    }
     assert!(!P::JUSTIFY_ITEMS.scroll_spacing());
     assert!(!P::JUSTIFY_ITEMS.scroll_margin());
 }
@@ -1174,7 +1193,7 @@ component App:
 
 /// The Mac takes `compact` with its ordinary spacing.
 #[test]
-fn a_compact_lists_top_space_in_a_class_choice_links_on_appkit() {
+fn a_compact_lists_top_space_in_a_class_choice_matches_each_apple_host() {
     let source = r#"
 style Padded:
   padding-top=50
@@ -1189,19 +1208,26 @@ component App:
           row height=52
 "#;
     let plan = contract::compile(source).unwrap();
-    let (code, _) = exact_core_link::emit_apple_with_sites(
-        &plan,
-        false,
-        true,
-        exact_core_plan::AdmissionHost::AppKit,
-        Some(true),
-        exact_core_link::Reach::Plan,
-        &mut exact_core_link::ProductGaps::default(),
-    )
-    .unwrap();
-    let padding =
-        r#"v.as_str() == Some("-exact-grouped-compact-list-top") => Some(Set(Length(1472)))"#;
-    assert!(code.contains(padding), "missing {padding}");
+    use exact_core_plan::AdmissionHost;
+    for (host, value) in [
+        (AdmissionHost::UIKit, "ControllerMargin(1856)"),
+        (AdmissionHost::AppKit, "Length(0)"),
+    ] {
+        let (code, _) = exact_core_link::emit_apple_with_sites(
+            &plan,
+            false,
+            true,
+            host,
+            Some(true),
+            exact_core_link::Reach::Plan,
+            &mut exact_core_link::ProductGaps::default(),
+        )
+        .unwrap();
+        let padding = format!(
+            r#"v.as_str() == Some("-exact-grouped-compact-list-top") => Some(Set({value}))"#
+        );
+        assert!(code.contains(&padding), "missing {padding}");
+    }
     exact_core_link::emit(&plan).unwrap();
 }
 

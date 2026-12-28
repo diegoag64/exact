@@ -3,12 +3,13 @@
 //! A resize keeps what it would record until the next edit of a box below the root
 //! (LLP 1186.006).
 use super::*;
-use crate::job::{Asking, ColdObs, JobState, Shared};
+use crate::job::{Asking, ColdObs, JobState, MeasuredBy, Shared};
 use crate::no_std_collections::HashSet;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use core::num::NonZeroU64;
+use core::ops::Range;
 use exact_sort::SmallSort;
 
 #[derive(Default)]
@@ -19,6 +20,11 @@ pub(crate) struct Deferred {
     pub(crate) collecting: Option<NodeKey>,
     /// A root is being laid out where nothing below it changed, also once its pass records.
     pub(crate) resizes: bool,
+    /// A box is handed over by a pass that waits, and its own runs record at once.
+    pub(crate) beside_waiting: bool,
+    /// While a resize that waited is recorded: the last run that its records can know of. What a
+    /// later one asked was recorded at once, and stays.
+    pub(crate) known: Option<u64>,
     pub(crate) edits: Edits,
     /// The root that settles: its pass takes nothing from the layout it replaces.
     pub(crate) settling: Option<NodeKey>,
@@ -56,6 +62,11 @@ pub(crate) struct Resize {
     pub(crate) below: Vec<ColdObs>,
     /// Of the last pass.
     pub(crate) records: Vec<ColdObs>,
+    /// The last pass counted its runs on from the start to the end.
+    pub(crate) runs: Range<u64>,
+    /// Its layouts that measured a box, if it handed one over. Otherwise an edit goes on past only
+    /// a few boxes, which costs less than joining the runs.
+    pub(crate) measured: Option<Vec<MeasuredBy>>,
     /// A rollback drops it.
     pub(crate) of_turn: bool,
 }
@@ -279,7 +290,7 @@ impl<T: LayoutTree> Asking<'_, T> {
         root: NodeKey,
         (layout, serial): (FragmentId, u64),
         base: u64,
-        mut records: Vec<ColdObs>,
+        (mut records, measured): (Vec<ColdObs>, Option<Vec<MeasuredBy>>),
     ) {
         let state = &mut *self.state;
         state.arena.retain(layout);
@@ -318,6 +329,8 @@ impl<T: LayoutTree> Asking<'_, T> {
             layout,
             below: Vec::new(),
             records,
+            runs: base..state.pass_serial,
+            measured,
             of_turn: true,
         };
         let waiting = &mut self.state.deferred.waiting;
@@ -345,8 +358,24 @@ impl<T: LayoutTree> Asking<'_, T> {
             if resize.of_turn {
                 self.state.note_boxes(&resize);
             }
+            let (runs, base) = (resize.runs.clone(), resize.runs.start);
+            self.state.deferred.known = Some(base);
             self.apply_records(&resize.below, Shared(0, &[], &Default::default()), None);
-            self.apply_records(&resize.records, Shared(0, &[], &Default::default()), None);
+            if core::mem::take(&mut self.state.stands_anew) {
+                self.forget_standing(&resize);
+            }
+            // Where a box was measured before it was laid out, an edit in it stops only at a box
+            // whose record holds what both asked.
+            let measured = resize.measured.as_deref();
+            let shared = measured.map(|by| self.shared_runs(&resize.records, runs, None, by));
+            let (shared, joined) = shared.unwrap_or_default();
+            let before = core::mem::replace(&mut self.state.txn.run_before, base);
+            self.state.deferred.known = Some(resize.runs.end);
+            self.apply_records(&resize.records, Shared(base, &shared, &joined), None);
+            self.state.deferred.known = None;
+            self.state.txn.run_before = before;
+            #[cfg(debug_assertions)]
+            self.state.assert_placed(&resize);
             if framed && !resize.of_turn {
                 let undo = TxnUndo::Recorded(Box::new(resize));
                 self.state.txn.undo.push(undo);

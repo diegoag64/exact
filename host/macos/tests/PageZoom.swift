@@ -12,6 +12,7 @@ final class ShadowCarrier: NSView {
   }
 }
 
+@MainActor func closeEmbeddedRoute(_: SessionView) -> Bool { false }
 @MainActor func drainAppWindowIntents(_: SessionView) {}
 
 final class SessionView: NSView {

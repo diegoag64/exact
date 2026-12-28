@@ -57,6 +57,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
   }
 
   func resetForRecycle(keeping wire: String? = nil) {
+    bindMacNumber(self, 0)
     setBoxPaint(nil)
     textMark = MacGlyphMark()
     clearSelection()
@@ -212,8 +213,11 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
       blue: channel(rgb.blueComponent), alpha: alpha)
   }
 
+  // Over the uniform renderer's drawing, only what covers its glyphs is drawn, with new ones.
+  private var draws: Bool { !macosIsUniform || selectedRange != nil || textMark.range != nil }
+
   private func renderGlyphs(in ctx: CGContext, drawing: NSAppearance) {
-    guard !macosIsCanonical, !decodedLines.isEmpty, let session = host?.session else { return }
+    guard draws, !decodedLines.isEmpty, let session = host?.session else { return }
     let dark = macAppearanceIsDark(drawing)
     if selectedRange != nil || textMark.range != nil {
       ctx.saveGState()
@@ -274,12 +278,18 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
   override func updateLayer() { updateLayer(allowDefer: true) }
 
   func updateLayer(allowDefer: Bool) {
-    if macosIsCanonical { return }
+    guard draws else { return clearDisplay() }
     let drawing = macViewAppearance(self)
-    if let boxPaint {
+    if !macosIsUniform, let boxPaint {
       applySurfacePaint(boxPaint.row, dark: macAppearanceIsDark(drawing), clampRadius: true)
     }
     guard !decodedLines.isEmpty, let session = host?.session else { return clearDisplay() }
+    if presentMacGlyphNumber(
+      self, session,
+      ink.map { packedCGColor(macAppearanceIsDark(drawing) ? $0.1 : $0.0) } ?? macLabelInk(drawing))
+    {
+      return clearDisplay()
+    }
     paintBitmap(drawing) { scale, space in
       if allowDefer, deferMacScrollText(self) { return nil }
       return autoreleasepool {
@@ -370,3 +380,7 @@ extension MacGlyphTextView: MacReadingText {
     return { self.document.selectionRects(for: index..<(index + 1)).first?.minY }
   }
 }
+
+@inline(__always) private func presentMacGlyphNumber<T>(
+  _: T, _: UnsafeMutableRawPointer, _: @autoclosure () -> CGColor
+) -> Bool { false }

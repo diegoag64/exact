@@ -73,46 +73,7 @@ pub(crate) fn external_test(paths: &contract_syntax::ExternalPaths) -> Option<St
     ))
 }
 
-// Map and filter skip their callback bodies in these origin analyses.
-// The fragment proof also needs to know whether every target was reached.
-pub(crate) fn forward<T: Clone + Default>(
-    code: impl Iterator<Item = Option<exact_plan::bytecode::Instruction>>,
-    join: impl Fn(&mut T, T) -> Option<()>,
-    mut visit: impl FnMut(&mut T, &exact_plan::bytecode::Instruction) -> Option<()>,
-) -> Option<bool> {
-    use exact_plan::Opcode as O;
-    let mut stack = Some(T::default());
-    let mut joins = std::collections::BTreeMap::new();
-    for op in code {
-        let op = op?;
-        if let Some(incoming) = joins.remove(&op.pc) {
-            if let Some(stack) = &mut stack {
-                join(stack, incoming)?;
-            } else {
-                stack = Some(incoming);
-            }
-        }
-        let Some(current) = &mut stack else { continue };
-        visit(current, &op)?;
-        let branch = match op.op {
-            O::JumpIfFalse | O::JumpIfNone => current.clone(),
-            O::Jump | O::Map | O::Filter => stack.take()?,
-            O::Return => {
-                stack = None;
-                continue;
-            }
-            _ => continue,
-        };
-        let target = op.args[0] as usize;
-        (target > op.pc).then_some(())?;
-        if let Some(incoming) = joins.get_mut(&target) {
-            join(incoming, branch)?;
-        } else {
-            joins.insert(target, branch);
-        }
-    }
-    Some(joins.is_empty())
-}
+pub(crate) use exact_plan_analysis::arguments::forward;
 
 /// The attributes of a link with a computed address, and whether the browser can have to open it.
 pub(crate) fn link(plan: &Plan, code: exact_plan::Code, value: &str) -> (String, bool) {
@@ -298,6 +259,7 @@ fn navigation_helpers(
     let prepares = deferred && crate::regions::redirects(plan);
     let returns = authored && options.client_shell && plan.route_guards.is_empty();
     let choices = [
+        ("page-fade", options.page_fade),
         ("hover", crate::active::events::hover(plan)),
         ("authored", authored),
         ("startup", startup),
@@ -323,8 +285,14 @@ fn navigation_helpers(
     let mut js = crate::bindings::hooks(
         select(include_str!("route-links.js"), &choices).trim_end(),
         &[
-            ("/*native-link*/", NATIVE_LINK),
-            ("/*external*/", &external_guard(plan, "a")),
+            // `closest` also reaches a form, which can have a `target` of its own.
+            (
+                "/*native-link*/",
+                &NATIVE_LINK
+                    .replace("[target]", "a[target]")
+                    .replace("[download]", "a[download]"),
+            ),
+            ("/*external*/", &external_guard(plan, "a?.closest('a')")),
             ("/*undrawn*/", &crate::regions::skip_undrawn(plan)[0]),
             ("/*owner*/", link_owner(authored)),
         ],
@@ -463,11 +431,11 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool, written_notfound: bool) 
         && (exact_paths
             || !stateful(plan)
             || !plan.routes.iter().any(|r| plan.str(r.pattern) == "/")
-            || !all_render(plan, RenderPolicy::Client))
+            || (plan.routes.iter()).any(|r| r.render == RenderPolicy::Build))
     {
         return Err(unsupported(
             "Cannot publish a single client shell",
-            "Use a stateful router at /, client-rendered routes and a pattern-capable host, or remove web_routes.client_shell",
+            "Use a stateful router at /, routes that render in the client or for a request, and a pattern-capable host, or remove web_routes.client_shell",
         ));
     }
     let mut documents = vec![];
@@ -515,11 +483,7 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool, written_notfound: bool) 
         } else {
             document_path(pattern)
         };
-        let sample = pattern
-            .split('/')
-            .map(|s| s.strip_prefix(':').map_or(s, |_| "__exact_param"))
-            .collect::<Vec<_>>()
-            .join("/");
+        let sample = requests::sample(pattern);
         if !parameter && pattern != "/" {
             rows.push(crate::static_pages::literal_escape_redirect_row(
                 pattern, &document,
@@ -730,7 +694,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         }
         if input(plan) && plan.facts.cold_region.is_none() {
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
-            let scroll = !scroll_kinds(plan).is_empty();
+            let scroll = crate::route_scroll::places(plan);
             let links = |deferred: bool| {
                 navigation_helpers(
                     &selected,
@@ -808,7 +772,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     let runtime = crate::head::simple_patch(plan, &runtime, census)?;
     census.emitted_component_defs.clear();
     let mut runtime = crate::resource::each_runtime(plan, &runtime, false)?;
-    crate::projection::nodes::specialize(plan, page, &mut runtime)?;
+    crate::projection::nodes::specialize(plan, page, census.list_windows.lazy, &mut runtime)?;
     js.push_str(&runtime);
     crate::list_maximum::route_helpers(plan, &mut js);
     if plan.facts.route_href.get() {
@@ -1184,11 +1148,17 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     // A guard drops the refused visit before it opens the page that it names.
     let back = ops.back || split::has_route_modal(plan) || guarded;
     let source = select_template(&source, "back", back);
-    let source = select_template(&source, "asks", !sources::guard_sources(plan).is_empty());
+    let asks = !sources::guard_sources(plan).is_empty();
+    let source = select_template(&source, "asks", asks);
+    let drop = plan.facts.route_options.restored.as_deref();
+    let restored = drop.is_some();
+    let source = select_template(&source, "stays", asks || restored);
     let asked = options.data_module && plan.facts.route_options.client_shell;
     let source = select_template(&source, "asked", asked);
     let fresh = plan.facts.route_options.fresh.is_some();
     let source = select_template(&source, "fresh", fresh);
+    let source = select_template(&source, "restored", restored);
+    let source = crate::web_persist::with_drop(&source, drop);
     let source = select_template(&source, "guards", guarded);
     let source = select_template(&source, "local-fence", (guarded || fresh) && ops.reset);
     let source = select_template(&source, "auth-fence", guarded || fresh);

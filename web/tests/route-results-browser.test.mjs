@@ -1,10 +1,10 @@
 // LLP 1212 D2: a routed picker returns a value to the visit that opened it.
-import {expect} from 'bun:test';
+import {expect, test} from 'bun:test';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {prose, publishedPages} from './support/published-pages.mjs';
 
-const {published} = publishedPages();
+const {publish, published} = publishedPages();
 const picker = readFileSync(join(import.meta.dir, '../../apple/tool/tests/navigation/visit_picker.contract'), 'utf8');
 const replace = (source, from, to) => {
   expect(source).toContain(from);
@@ -285,4 +285,53 @@ published('a page that a guard shows instead of the picker returns nothing', 're
   await toggle();
   await open(page);
   await select(page, 'Draft / Travel');
+});
+
+const field = `routes nav:
+  edit "/" Editor:
+    meaning "/meaning" Meaning
+  other "/other" Editor:
+    second "/other/meaning" Meaning
+component App:
+  view:
+    main navigationKey=\`\${top(nav).id}\`:
+      outlet
+component Editor:
+  state draft = "First"
+  action change(value: string):
+    draft = value
+  action show:
+    nav = push(nav, path("meaning"))
+  provide:
+    draft
+    change
+  view:
+    button draft press=show testId="open-field"
+component Meaning:
+  inject:
+    draft: string
+    change: action(string)
+  state note = ""
+  view:
+    column:
+      input value=draft input=change aria-label="Meaning"
+      input bind=note aria-label="Note"
+`;
+published('reload keeps the editor draft and the pushed field’s own text', 'draft', field, '/', async page => {
+  await press(page, 'open');
+  const draft = page.getByLabel('Meaning');
+  const note = page.getByLabel('Note');
+  await draft.fill('Changed');
+  await note.fill('Local');
+  await page.reload();
+  expect(await draft.inputValue()).toBe('Changed');
+  expect(await note.inputValue()).toBe('Local');
+});
+
+test('a pushed field adds no private row key to a focus path', async () => {
+  const {site} = publish('private', field + '      input type="password" aria-label="Password"\n');
+  const {findings} = await Bun.file(site + '.json').json();
+  const warning = findings.find(note => note.id === 'web.kept-values-disabled');
+  expect(warning.message).toContain('sensitive field');
+  expect(warning.message).not.toContain('focus or scroll path');
 });

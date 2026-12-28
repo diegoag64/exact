@@ -1,6 +1,7 @@
 // Wire kinds come from host_command_wire. A command addresses the session that
 // issued it even if another window became key before the acknowledgement.
 @MainActor func applyMacWindowCommand(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) {
+  if kind == 99, closeEmbeddedRoute(host) { return }
   guard let window = host.window as? ExactWindow, window.sessionView === host else { return }
   switch kind {
   case 5:

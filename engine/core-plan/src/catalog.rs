@@ -61,6 +61,12 @@ impl AdmissionHost {
         )
     }
 
+    /// Whether this host keeps a `position="fixed"` box in place while content scrolls.
+    #[cfg(not(exact_core_no_std))]
+    pub(crate) fn pins_fixed(self) -> bool {
+        self.presenter() == Self::Gtk
+    }
+
     // UIKit shares web metrics. A portable host can request iOS layout in a test.
     pub(crate) fn uikit_viewport(self, column: Option<crate::StyleColumn>) -> bool {
         self == Self::UIKit || (self == Self::Portable && column == Some(crate::StyleColumn::Ios))

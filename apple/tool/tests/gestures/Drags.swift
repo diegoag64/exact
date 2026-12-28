@@ -1,6 +1,42 @@
 import XCTest
 
 final class Observe: XCTestCase {
+  func testPointerPad() throws {
+    let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
+    app.launch()
+    defer { app.terminate() }
+    let pad = app.descendants(matching: .any)["pad"]
+    XCTAssertTrue(pad.waitForExistence(timeout: 10))
+    let inner = pad.frame.insetBy(dx: 6, dy: 6)
+    var previous = 0
+    for n in 1...2 {
+      let start = CGPoint(x: inner.minX + CGFloat(n * 70), y: inner.minY + 60)
+      let corner = CGPoint(x: start.x, y: start.y + 120)
+      let end = CGPoint(x: start.x + 80, y: corner.y)
+      try touches([[(start, 0), (corner, 0.08), (end, 0.16)]])
+      XCTAssertTrue(app.staticTexts["\(n) saved, 0 pending"].waitForExistence(timeout: 5))
+      let contact = try XCTUnwrap(Int(app.staticTexts["last-contact"].label))
+      XCTAssertGreaterThan(contact, previous)
+      previous = contact
+      let points = app.staticTexts["points"].label.split(separator: "/").map {
+        $0.split(separator: ",").compactMap { Double($0) }
+      }
+      XCTAssertGreaterThan(points.count, 2)
+      guard let first = points.first, let last = points.last, points.allSatisfy({ $0.count == 3 })
+      else { return XCTFail("Missing point or timestamp") }
+      XCTAssertEqual(first[0], Double(n * 70), accuracy: 2)
+      XCTAssertEqual(first[1], 60, accuracy: 2)
+      XCTAssertTrue(points.contains { abs($0[0] - first[0]) < 10 && abs($0[1] - 180) < 10 })
+      XCTAssertEqual(last[0], Double(n * 70 + 80), accuracy: 2)
+      XCTAssertEqual(last[1], 180, accuracy: 2)
+      XCTAssertLessThan(first[2], last[2])
+      for (a, b) in zip(points, points.dropFirst()) {
+        XCTAssertLessThanOrEqual(a[2], b[2])
+        XCTAssertTrue(a[0] != b[0] || a[1] != b[1], "Repeated position at \(a)")
+      }
+    }
+  }
+
   @MainActor func testEventFacts() {
     let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
     app.launch()

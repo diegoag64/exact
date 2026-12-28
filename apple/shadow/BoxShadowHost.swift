@@ -409,7 +409,7 @@ private func drawnAlpha<T>(_: T, _ effect: ExactSceneEffect?) -> CGFloat {
 
 extension SessionView {
   func syncBoxShadow(_ id: UInt32) {
-    #if !CANONICAL
+    #if !UNIFORM
       guard let snapshot, snapshot.row(id, .boxshadow) as ExactSceneBoxShadow? != nil else {
         return retireBoxShadow(id)
       }

@@ -23,6 +23,62 @@ struct TestIdentifiers {
   #endif
 }
 
+#if NAV_CHROME && BACK_GUARDS
+  func backIdentifierBar(_: SessionView.Type) -> UINavigationBar.Type? {
+    IdentifiedNavigationBar.self
+  }
+
+  // UIKit always reports "BackButton" for its own accessibility element. Give
+  // automation the same target under the authored name without changing VoiceOver.
+  class IdentifiedNavigationBar: UINavigationBar {
+    private lazy var back = UIAccessibilityElement(accessibilityContainer: self)
+
+    private var backIdentifier: String? {
+      guard let item = topItem, !item.hidesBackButton, backItem != nil,
+        let nav = delegate as? UINavigationController, let host = nav.delegate as? SessionView,
+        let bindings = ChromeBarCache.attached(to: host)?.backByNode,
+        let id = bindings.first(where: { $0.value.controller?.navigationItem === item })?.key,
+        let name = host.testIdentifier(id), !name.isEmpty
+      else { return nil }
+      return name
+    }
+
+    // Before iOS 17 there is no separate automation tree. Scope the system
+    // button to its bar so tests can still find it by the route's identifier.
+    override var accessibilityIdentifier: String? {
+      get {
+        if #unavailable(iOS 17.0), let backIdentifier { return backIdentifier }
+        return super.accessibilityIdentifier
+      }
+      set { super.accessibilityIdentifier = newValue }
+    }
+
+    @available(iOS 17.0, *)
+    override var automationElements: [Any]? {
+      get {
+        guard var elements = super.automationElements else { return nil }
+        guard let backIdentifier else { return elements }
+        for (index, element) in elements.enumerated() {
+          guard let button = element as? UIAccessibilityElement,
+            button.accessibilityIdentifier == "BackButton"
+          else { continue }
+          back.accessibilityIdentifier = backIdentifier
+          back.accessibilityLabel = button.accessibilityLabel
+          back.accessibilityTraits = button.accessibilityTraits
+          back.accessibilityFrame = button.accessibilityFrame
+          back.accessibilityActivationPoint = button.accessibilityActivationPoint
+          elements[index] = back
+          break
+        }
+        return elements
+      }
+      set { super.automationElements = newValue }
+    }
+  }
+#else
+  typealias IdentifiedNavigationBar = UINavigationBar
+#endif
+
 extension SessionView {
   func testIdentifier(_ id: UInt32) -> String? { testIdentifiers.names[id]?.value }
 

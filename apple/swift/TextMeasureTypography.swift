@@ -53,9 +53,9 @@ final class TextMeasurementResources {
         height = nil
       }
     #endif
-    // The lines of an editor and of a trimmed box all have the height that the font gives.
+    // The lines of an editor all have the height that the font gives.
     if height == nil, runs.count == 1 {
-      let own = p.field != 0 || p.trim != 0
+      let own = p.field != 0
       height = normalLineHeight(
         resolveFont(runs[0].style), own ? nil : measurementText(runs[0], bytes))
     }
@@ -143,12 +143,11 @@ final class TextMeasurementResources {
     }
     var paragraph = buildParagraph()
     if height == nil {
-      func strut() -> UIFont? { p.trim == 0 ? resolveFont(p.strut) : nil }
-      if runs.count > 1, let line = normalLineHeight(paragraph, strut()) {
+      if runs.count > 1, let line = normalLineHeight(paragraph, resolveFont(p.strut)) {
         (height, baseline) = (line, 0)
         paragraph = buildParagraph()
       } else {
-        paragraph = strutted(paragraph, strut())
+        paragraph = strutted(paragraph, resolveFont(p.strut))
       }
     }
     let prewrap = p.whitespace == SceneKernelWhiteSpace.prewrap.rawValue

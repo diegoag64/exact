@@ -10,12 +10,14 @@ import UIKit
 #endif
 
 #if BACK_GUARDS
+  private func backIdentifierBar<T: UIView>(_: T.Type) -> UINavigationBar.Type? { nil }
+
   class GuardedNavigationController: RouteStack {
     let outlet: UInt32
 
     init(outlet: UInt32) {
       self.outlet = outlet
-      super.init(nibName: nil, bundle: nil)
+      super.init(navigationBarClass: backIdentifierBar(SessionView.self), toolbarClass: nil)
     }
 
     required init?(coder: NSCoder) { return nil }

@@ -115,6 +115,9 @@ impl Lowerer<'_> {
                 if let Some(secret) = &f.secret {
                     self.source_secrets.insert(name.clone(), secret.clone());
                 }
+                if f.readonly.is_some() {
+                    self.readonly_sources.insert(name.clone());
+                }
                 let params: Vec<&str> = f.params.iter().map(String::as_str).collect();
                 let headers: Vec<(&str, &str)> = (f.headers.iter())
                     .map(|(n, v)| (n.as_str(), v.as_str()))

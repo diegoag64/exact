@@ -130,6 +130,7 @@ pub(super) fn prune(plan: &mut Plan, sites: Option<&mut Sites>, instances: &[u32
         }
         renumber(&mut sites.dialog_commands, &ids);
         renumber(&mut sites.share_files, &ids);
+        renumber(&mut sites.share_previews, &ids);
     }
     compact(plan, &ids);
 }

@@ -783,7 +783,7 @@ fn every_contract_example_in_the_guides_compiles_and_every_test_parses() {
             ("motion.md", 1),
             ("random-and-shuffle.md", 1),
             ("responsive-columns.md", 4),
-            ("tools.md", 2),
+            ("tools.md", 1),
         ]
         .into_iter()
         .map(|(name, count)| (name.to_owned(), count))

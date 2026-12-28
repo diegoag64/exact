@@ -13,8 +13,17 @@ struct WindowReads<'a> {
 impl exact_core_regions::template::Sole for WindowReads<'_> {
     fn keeps(&self, p: &Plan, region: u32, needs_parent: bool) -> bool {
         !needs_parent
-            && self.section.is_some()
-            && List::section_rows(p, self.region, region).is_some()
+            && self.section.as_ref().is_some_and(|section| {
+                List::section_rows(p, self.region, region).is_some_and(|card| section.takes(card))
+            })
+    }
+
+    fn beside(&self, _: u32) -> bool {
+        true
+    }
+
+    fn keeps_each(&self) -> bool {
+        true
     }
 
     fn tracks_owned(&self) -> bool {
@@ -65,7 +74,7 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
         writes: &LocalWrites<Value>,
         live: &mut Instances<Value>,
     ) -> Result<(Vec<Node<Value>>, usize), Trap> {
-        // A loop inside one of the section's rows is not the section's own.
+        // A loop inside one of the section's rows is not one of the section's own.
         let mut section = self.section.take().expect("section rows");
         let card = List::section_rows(p, self.region, site.region).expect("section card");
         let rows = section.render(self, &site, card, p, scope, writes, live);
@@ -143,7 +152,7 @@ impl List {
         })
     }
 
-    /// Read the rows of a section's loop without building one.
+    /// Read the rows of a section's loops without building one.
     pub(super) fn read_rows(
         &self,
         i: usize,
@@ -177,7 +186,7 @@ impl List {
         let mut live = Instances::default();
         let hook = &mut Some(&mut window as &mut dyn exact_core_regions::template::Sole);
         (program.links.occurrence)(program.program, &row, scope, &mut live, hook)?;
-        Ok(window.section.and_then(|section| section.built))
+        Ok(window.section.and_then(section::Slice::finish))
     }
 
     pub(super) fn render(
@@ -255,7 +264,7 @@ impl List {
         });
         Ok(RenderedChild {
             node: nodes::view(self, child, children),
-            section: window.section.and_then(|section| section.built),
+            section: window.section.and_then(section::Slice::finish),
             facts: RowFacts {
                 style,
                 reads,
@@ -263,5 +272,40 @@ impl List {
                 panels: window.facts,
             },
         })
+    }
+}
+
+#[cfg(exact_list_pins)]
+impl crate::lists::ListPins {
+    pub(super) fn requested(value: &Value) -> Result<BTreeSet<String>, Trap> {
+        let Value::List(items) = value else {
+            return Err(Trap::Malformed { pc: 0 });
+        };
+        let mut keys = BTreeSet::new();
+        for item in items.iter() {
+            let key = match item {
+                Value::Option(None) => continue,
+                Value::Option(Some(value)) => value,
+                value => value,
+            };
+            keys.insert(exact_core_regions::key_identity(key).ok_or(Trap::Malformed { pc: 0 })?);
+            if keys.len() > 64 {
+                return Err(Trap::Constraint(
+                    "list.keep-mounted. Request at most 64 keys in `keep-mounted`.",
+                ));
+            }
+        }
+        Ok(keys)
+    }
+
+    pub(super) fn include(&self, index: &SizeIndex, ranges: &mut Vec<Range<usize>>) {
+        ranges.extend(
+            self.keys
+                .iter()
+                .filter_map(|key| index.position(key))
+                .filter(|&i| index.height(i) != Some(0.))
+                .map(|i| i..i + 1),
+        );
+        SizeIndex::merge_segments(ranges);
     }
 }

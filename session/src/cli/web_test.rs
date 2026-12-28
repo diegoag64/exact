@@ -347,8 +347,9 @@ struct Requests {
 }
 
 impl Requests {
-    fn new(test: &TestDecl) -> Self {
+    fn new(test: &TestDecl, root: &Path) -> Self {
         let faults = Faults::watching(test);
+        faults.lock().fixtures = root.into();
         faults.lock().before_data =
             (test.steps.iter()).any(|s| matches!(s, Step::BeforeData { .. }));
         Self {
@@ -946,7 +947,7 @@ pub(super) fn run(
             hint: &hint,
         };
         let mut journal = TestJournal::new(&config);
-        let mut requests = Requests::new(test);
+        let mut requests = Requests::new(test, root);
         let mut finished = true;
         let failed = |(span, why)| (span, Problem::Failed(why));
         let prepared = browser
@@ -956,6 +957,7 @@ pub(super) fn run(
             undeclared_call(&test.steps, plan, browser_calls(plan))
                 .map_or(Ok(()), |found| Err(failed(found)))?;
             let mut table = requests.faults.lock();
+            table.root = if app.is_file() { root } else { app }.into();
             (table.prepare_browser(plan)).map_err(|why| failed((test.span, why)))
         }) {
             problem.record(span, result);

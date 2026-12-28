@@ -158,6 +158,12 @@ pub(crate) enum SectionSpace {
     /// A flex slot keeps the last child's margin inside the section. Move it outside
     /// so the section ends at the footer and the next slot counts only the remaining gap.
     Footer { following: f64, bottom: f64 },
+    /// Only the part of the chosen top margin beyond the preceding bottom remains.
+    Header {
+        bottom: f64,
+        fold_footer: bool,
+        parse: crate::computed::StyleLink,
+    },
     /// Each section's footer chooses its bottom margin. Every section but the last holds the
     /// whole space to the next one, so that no slot reads another section's footer.
     Chosen {
@@ -185,36 +191,50 @@ impl SectionSpace {
         fields: impl Iterator<Item = &'a mut (Field, Option<Value>)>,
         children: &mut [Node<Value>],
     ) {
-        let following = match self {
-            Self::Following(top) => top,
-            Self::Footer { following, .. } => {
-                if let Some(footer) = children.last_mut() {
-                    for (field, value) in &mut footer.fields {
-                        if matches!(field, Field::Style(P::MARGIN_BOTTOM, _)) {
-                            *value = Some(Value::Number(0.));
-                        }
+        if matches!(
+            self,
+            Self::Footer { .. }
+                | Self::Header {
+                    fold_footer: true,
+                    ..
+                }
+        ) {
+            if let Some(footer) = children.last_mut() {
+                for (field, value) in &mut footer.fields {
+                    if matches!(field, Field::Style(P::MARGIN_BOTTOM, _)) {
+                        *value = Some(Value::Number(0.));
                     }
                 }
-                following
             }
-            Self::Chosen { .. } => 0.,
-        };
+        }
         for (field, value) in fields {
+            let length = |parse: crate::computed::StyleLink, id| {
+                let b = style(p, NodesId(section), id)?;
+                match parse(p, &b, value.as_ref()?)? {
+                    Declaration::Set(length) => points(length),
+                    _ => None,
+                }
+            };
             match field {
                 Field::Style(P::MARGIN_TOP, _) if !first => {
-                    *value = Some(Value::Number(following));
+                    let remaining = match self {
+                        Self::Header { bottom, parse, .. } => {
+                            let Some(top) = length(parse, StyleId::MarginTop) else {
+                                continue;
+                            };
+                            (top - bottom).max(0.)
+                        }
+                        Self::Following(top) | Self::Footer { following: top, .. } => top,
+                        Self::Chosen { .. } => 0.,
+                    };
+                    *value = Some(Value::Number(remaining));
                 }
                 Field::Style(P::MARGIN_BOTTOM, _) => match self {
-                    Self::Footer { bottom, .. } => *value = Some(Value::Number(bottom)),
+                    Self::Footer { bottom, .. } | Self::Header { bottom, .. } => {
+                        *value = Some(Value::Number(bottom))
+                    }
                     Self::Chosen { top, parse } if !last => {
-                        let bottom = value.as_ref().and_then(|value| {
-                            let b = style(p, NodesId(section), StyleId::MarginBottom)?;
-                            match parse(p, &b, value)? {
-                                Declaration::Set(length) => points(length),
-                                _ => None,
-                            }
-                        });
-                        if let Some(bottom) = bottom {
+                        if let Some(bottom) = length(parse, StyleId::MarginBottom) {
                             *value = Some(Value::Number(bottom.max(top)));
                         }
                     }
@@ -250,15 +270,26 @@ fn section_space(
             _ => None,
         }
     };
-    let top = margin(&style(p, id, StyleId::MarginTop)?)?;
+    let top = style(p, id, StyleId::MarginTop)?;
     let bottom = style(p, id, StyleId::MarginBottom)?;
     if crate::literal_value(p, &bottom).is_none() {
         let parse = host.styles?.parse;
-        return Some(SectionSpace::Chosen { top, parse });
+        return Some(SectionSpace::Chosen {
+            top: margin(&top)?,
+            parse,
+        });
     }
     // The preceding section already paid its full bottom margin inside its own flex wrapper.
     let footer = footer.and_then(margin).unwrap_or(0.);
     let bottom = margin(&bottom)?.max(footer);
+    if crate::literal_value(p, &top).is_none() {
+        return Some(SectionSpace::Header {
+            bottom,
+            fold_footer: footer > 0.,
+            parse: host.styles?.parse,
+        });
+    }
+    let top = margin(&top)?;
     let following = (top - bottom).max(0.);
     if footer > 0. {
         Some(SectionSpace::Footer { following, bottom })
@@ -410,5 +441,37 @@ mod tests {
         };
         assert_eq!(placed(chosen, 0), (3, vec![8., 8., 8.]));
         assert_eq!(placed(chosen, 1), (3, vec![0., 8., 8.]));
+    }
+
+    #[test]
+    fn a_section_without_a_footer_leaves_the_card_margin_alone() {
+        let plan = contract::compile("component App\n  view\n    text \"x\"").unwrap();
+        let mut card = Node {
+            row: exact_core_regions::Row {
+                key: "card".into(),
+                text: None,
+                test_id: None,
+            },
+            declaration: crate::lists::VIEW,
+            kind: exact_core::layout_seam::LayoutKind::Container,
+            fields: vec![(
+                Field::Style(P::MARGIN_BOTTOM, false),
+                Some(Value::Number(7.)),
+            )],
+            children: vec![],
+        };
+        let space = SectionSpace::Header {
+            bottom: 16.,
+            fold_footer: false,
+            parse: |_, _, _| None,
+        };
+        space.place(
+            &plan,
+            0,
+            (true, true),
+            core::iter::empty(),
+            core::slice::from_mut(&mut card),
+        );
+        assert_eq!(card.fields[0].1.as_ref().unwrap().as_number(), Some(7.));
     }
 }

@@ -1,3 +1,5 @@
+mod reminders;
+
 use super::Path;
 
 #[test]
@@ -131,6 +133,7 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         MotionWindow(Window::Script),
         ScriptHttp,
         MotionWindow(Window::ScriptHttp),
+        DataTransfer(DataWindow::Script),
         DataTransfer(DataWindow::ScriptHttp),
         Facts,
         TimedFacts,
@@ -284,13 +287,6 @@ export async function label(name: string): Promise<string> { return (await read(
         .replace(").name;", ").name + fetch(\"https://a.test\");");
     write("app.ts", &sends);
     refused("native modules");
-    write("app.ts", calls);
-    let copies = std::fs::read_to_string(root.join("app.contract")).unwrap();
-    write(
-        "app.contract",
-        &copies.replace("    send", "    copyText(\"a\")\n    send"),
-    );
-    refused("copyText");
 }
 
 #[test]
@@ -366,6 +362,63 @@ export const save = (): string => String(fetch("https://a.test/", {{}}).status);
                 assert!(!granted, "{grant}: {error}");
                 assert!(error.contains("`fs.read app:/data`"), "{error}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_presenter_opens_only_whole_drag_lines_that_it_can_use() {
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"org.example.mail","name":"Mail"}}"#,
+    );
+    let source = r#"component App:
+  state saved = "a.pdf"
+  mutation reply as shape string
+  action go:
+    send reply = save()
+  view:
+    column:
+      button "Save" press=go
+      link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a.pdf"], names=["Report.pdf"]):
+        text "Report"
+"#;
+    let http = r#"import { fetch } from "exact:http";
+export const grants = `net.fetch https://a.test
+fs.read app:/data/mail`;
+export const save = (): string => String(fetch("https://a.test/", {}).status);"#;
+    let card = source.replace(
+        r#"files=["app:/data/mail/a.pdf"], names=["Report.pdf"]"#,
+        r#"text="Report""#,
+    );
+    let plain = r#"export const save = (): string => "a.pdf";"#;
+    for (source, script, runner, valid) in [
+        (source, http, "exact-linux-script-http-transfer", true),
+        (&card, http, "exact-linux-script-http-transfer", false),
+        (&card, plain, "exact-linux-script-transfer", false),
+    ] {
+        write("app.contract", source);
+        write("app.ts", script);
+        let (mut app, plan, _) = super::compile(dir.path(), false, None).unwrap();
+        assert_eq!(app.provider(&plan).runner(), runner);
+        open(&app, &plan, dir.path()).unwrap();
+        for (line, whole) in [
+            ("fs.read app:/data/mail", true),
+            ("fs.read", false),
+            ("fs.write app:/data/mail", false),
+        ] {
+            app.drag_reads = line.into();
+            let opened = open(&app, &plan, dir.path());
+            assert_eq!(
+                opened.is_ok(),
+                valid && whole,
+                "{runner} {line}: {opened:?}"
+            );
         }
     }
 }
@@ -699,6 +752,10 @@ fn with(source: &str, extra: &str) -> String {
             "link href=\"/\" draggable=true dataTransfer=DataTransfer(text=\"Tea\"):\n@  text \"Tea\"\n",
         ),
         "translation" => ("", "text t(\"probe\")\n"),
+        "fade" => (
+            count,
+            "box opacity=(probes > 0 ? 1 : 0.5) transition=\"opacity 1s\":\n@  text \"Fade\"\n",
+        ),
         "swipe" => (
             count,
             "column gesture=\"swipe(left, knee=56, commit=110, resistance=0.2)\" swipeleft=probe:\n@  text \"Swipe\"\n",
@@ -718,7 +775,11 @@ fn with(source: &str, extra: &str) -> String {
 }
 
 /// Open a package as the program of its presenter does.
-fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result<(), String> {
+pub(super) fn open(
+    app: &super::api::App,
+    plan: &exact_plan::Plan,
+    worker: &Path,
+) -> Result<(), String> {
     use super::api::{self, DataWindow, MotionWindow as Window, Provider::*};
     use sha2::{Digest, Sha256};
     let bytes = api::encode(app, plan)?;
@@ -731,6 +792,9 @@ fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result
         }
         ScriptHttp | DataTransfer(DataWindow::ScriptHttp) => {
             api::script::decode_sending::<false>(&bytes, provider).map(drop)
+        }
+        DataTransfer(DataWindow::Script) => {
+            api::script::decode_window::<false>(&bytes, provider).map(drop)
         }
         Local | Reads | Sends | LocalCommands | ReadsCommands | SendsCommands | DataTransfer(_) => {
             api::decode_desktop::<false, true>(&bytes).map(drop)
@@ -745,6 +809,7 @@ fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result
         MotionWindow(Window::ScriptHttp) => {
             api::script::decode_sending::<true>(&bytes, provider).map(drop)
         }
+        MotionWindow(Window::Origin) => api::origin::decode_moving(&bytes).map(drop),
         Origin | OriginCommands => api::origin::decode(&bytes).map(drop),
         OriginScript => api::origin::decode_script(&bytes).map(drop),
         OriginScriptHttp => api::origin::decode_sending(&bytes).map(drop),
@@ -934,6 +999,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
             "swipe",
             "swipe and a text command",
             "translation",
+            "fade",
         ] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
@@ -1005,6 +1071,12 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
                 Ok(made) => made,
                 Err(reason) => {
                     assert_ne!(extra, "nothing", "{runner}: {reason}");
+                    if extra == "fade" {
+                        assert!(
+                            reason.contains("The Linux window of an app with"),
+                            "{runner}: {reason}"
+                        );
+                    }
                     continue;
                 }
             };
@@ -1050,6 +1122,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-motion", "swipe"),
         ("exact-linux-origin", "field action"),
         ("exact-linux-origin-commands", "text command"),
+        ("exact-linux-origin-motion", "fade"),
         ("exact-linux-origin-script", "text command"),
         ("exact-linux-origin-script-http", "text command"),
         ("exact-linux-provider", "translation"),
@@ -1063,6 +1136,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-script-http", "context menu"),
         ("exact-linux-script-http", "text command"),
         ("exact-linux-script-http-transfer", "drag"),
+        ("exact-linux-script-transfer", "drag"),
         ("exact-linux-script-motion", "swipe and a text command"),
         ("exact-linux-timed-queries", "context menu"),
         ("exact-linux-updates", "translation"),
@@ -1173,218 +1247,20 @@ export const heading = (s: string) => s + fetch("https://a.test/", {}).status;"#
             reason.contains("scheduleLocal") && reason.contains("account partition"),
             "{reason}"
         );
-    }
-}
-
-const COLLECTION_REMINDER: &str = r#"use scheduleLocal as post from "@exact/notifications"
-routes nav:
-  home "/":
-    note "/notes/:id"
-type Note = { id: string, title: string }
-collection notes: Note key id origin:
-  order (id)
-component Notes:
-  action remind:
-    post(id="one", title="Review", tapUrl=path("note", "42"))
-  action follow(url: string):
-    nav = go(nav, url)
-  view:
-    column navigationKey=`${top(nav).id}` navigate=follow:
-      button "Remind" press=remind
-      list virtualized=true height=200 estimated-item-height=48:
-        for n in notes:
-          row height=48:
-            text n.title
-"#;
-
-fn reminder_app() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let manifest = serde_json::json!({
-        "app":{"id":"org.example.notes","name":"Notes"},
-        "packages":["@exact/notifications"],
-        "grants":["notifications.deliver","clipboard.write"]
-    });
-    std::fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-    dir
-}
-
-fn collection_reminder(source: &str) -> Result<super::api::Provider, String> {
-    let dir = reminder_app();
-    let root = dir.path();
-    std::fs::write(root.join("app.contract"), source).unwrap();
-    let (app, plan, _) = super::compile(root, false, None)?;
-    Ok(app.provider(&plan))
-}
-
-#[test]
-fn seeded_collection_reminder_can_handle_external_navigation() {
-    assert_eq!(
-        collection_reminder(COLLECTION_REMINDER).unwrap(),
-        super::api::Provider::Providers
-    );
-    let untargeted = COLLECTION_REMINDER.replace(", tapUrl=path(\"note\", \"42\")", "");
-    let reason = collection_reminder(&untargeted).unwrap_err();
-    assert!(reason.contains("Navigate"), "{reason}");
-}
-
-#[test]
-fn seeded_collection_reminder_checks_menus_and_shortcuts() {
-    let with = |control: &str| {
-        let list = format!("{control}\n      list virtualized");
-        collection_reminder(&COLLECTION_REMINDER.replace("list virtualized", &list))
-    };
-    let menu = r#"button "Options" popovertarget="menu"
-      text "Notes" contextmenu=remind contextPopover="menu"
-      column id="menu" popover="auto" role="menu" position="absolute":
-        button "Remind" role="menuitem" press=remind"#;
-    assert_eq!(with(menu).unwrap(), super::api::Provider::Providers);
-    let reason = with(r#"text "Notes" aria-keyshortcuts="Escape""#).unwrap_err();
-    assert!(reason.contains("shortcut"), "{reason}");
-}
-
-#[test]
-fn seeded_an_app_with_a_native_module_may_have_context_menus() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    std::fs::write(root.join("app.json"), r#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/notifications"],"grants":["notifications.deliver"]}"#).unwrap();
-    std::fs::write(
-        root.join("app.contract"),
-        r#"use cancelLocal from "@exact/notifications"
-component Notes:
-  action clear:
-    cancelLocal(id="one")
-  view:
-    text "Reminder" contextmenu=clear
-"#,
-    )
-    .unwrap();
-    let (app, plan, _) = super::compile(root, false, None).unwrap();
-    assert_eq!(app.provider(&plan), super::api::Provider::Providers);
-}
-
-#[test]
-fn seeded_apps_with_packages_and_collections_may_have_a_status_item() {
-    let item = r#"button "Notes" -exact-menu="status" title="2 due" popovertarget="tools"
-      column id="tools" popover="auto" role="menu" position="absolute":
-        button "Remind" role="menuitem" press=remind
-      list virtualized"#;
-    let collection = COLLECTION_REMINDER.replace("list virtualized", item);
-    let ordinary = |source: &str| {
-        let types = source.find("type Note").unwrap()..source.find("component Notes").unwrap();
-        let list = source.find("      list virtualized").unwrap();
-        format!("{}{}", &source[..types.start], &source[types.end..list])
-    };
-    for source in [collection.clone(), ordinary(&collection)] {
-        let provider = collection_reminder(&source);
-        assert_eq!(provider.unwrap(), super::api::Provider::Providers);
-        // Spaces around a word change nothing.
-        let spaced = source.replace("\"status\"", "\" status \"").replace(
-            "column navigationKey",
-            "column -exact-menu-remove=\" status-quit \" navigationKey",
+        json["packages"] = serde_json::json!(["@exact/clipboard"]);
+        json["grants"] = serde_json::json!(["clipboard.write"]);
+        fs::write(root.join("app.json"), json.to_string()).unwrap();
+        let copies = body.replace(
+            r#"post(id="one", title=summary, tapUrl="/")"#,
+            "writeUrl(url=summary)",
         );
-        let provider = collection_reminder(&spaced);
-        assert_eq!(provider.unwrap(), super::api::Provider::Providers);
-        // Without a menu bar, a tooltip in the page is still refused.
-        let tooltip = source.replace("\"Remind\" press", "\"Remind\" title=\"Later\" press");
-        assert_ne!(tooltip, source);
-        let reason = collection_reminder(&tooltip).unwrap_err();
-        assert!(reason.contains("title"), "{reason}");
-    }
-}
-
-#[test]
-fn seeded_linux_reminder_presenters_match_the_sdk() {
-    use std::fs;
-    for (collection, script, lock) in [
-        (false, false, "Provider.lock"),
-        (true, false, "origin-Provider.lock"),
-        (false, true, "script-Provider.lock"),
-        (true, true, "script-origin-Provider.lock"),
-    ] {
-        let dir = reminder_app();
-        let root = dir.path();
-        let mut source = COLLECTION_REMINDER.to_owned();
-        if !collection {
-            source.truncate(source.find("      list virtualized").unwrap());
-            source.replace_range(
-                source.find("type Note").unwrap()..source.find("component Notes").unwrap(),
-                "",
-            );
-        }
-        if script {
-            fs::write(
-                root.join("app.ts"),
-                "export const heading = (s: string) => s.trim();",
-            )
-            .unwrap();
-            source = source
-                .replace(
-                    "  action remind:",
-                    "  resource summary = heading(\"42\") as shape string else empty()\n  action remind:",
-                )
-                .replace("title=\"Review\"", "title=summary");
-        }
-        let build = |body: &str| {
-            fs::write(root.join("app.contract"), body).unwrap();
-            super::compile(root, false, None)
-        };
-        let row = super::api::providers::ReminderLinks::select(collection, script);
-        assert_eq!(row.lock, lock);
-        assert_eq!(row.features.contains(&"origin"), collection);
-        assert_eq!(row.features.contains(&"script"), script);
-        assert!(!row.commands());
-        let accepted = build(&source);
-        if script && exact_js_ts_build::Tools::resolve().is_err() {
-            assert!(accepted.err().unwrap().contains("EXACT_TS_TOOLS_DIR"));
-        } else {
-            let (app, plan, _) = accepted.unwrap();
-            let linked = super::api::providers::ReminderLinks::for_app(&app, &plan).unwrap();
-            assert_eq!(linked.lock, lock);
-        }
-        let page = "type Page = { hasFocus: bool }\ncomponent Notes:\n  resource page = exactPage() as shape Page";
-        let network = "source fetch() -> number:\n  url \"https://example.org/count\"\ncomponent Notes:\n  resource count = fetch() as shape number";
-        for (part, variant) in [
-            (
-                "commands",
-                source.replace("press=remind", "press=remind title=\"Post\""),
-            ),
-            (
-                "copyText",
-                source.replace("  action remind:", "  action remind:\n    copyText(\"42\")"),
-            ),
-            ("exactPage", source.replace("component Notes:", page)),
-            ("network", source.replace("component Notes:", network)),
-        ] {
-            let reason = build(&variant)
-                .err()
-                .expect("unsupported reminder combination");
-            assert!(
-                reason.contains("scheduleLocal")
-                    && reason.contains(part)
-                    && reason.contains("omit"),
-                "{lock} with {part} gave {reason:?}"
-            );
-        }
-        // A press reads the clipboard beside a reminder.
         fs::write(
-            root.join("app.json"),
-            r#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard","@exact/notifications"],"grants":["notifications.deliver","clipboard.read","clipboard.write"]}"#,
+            root.join("app.contract"),
+            format!("use writeUrl from \"@exact/clipboard\"\n{copies}"),
         )
         .unwrap();
-        let reading = source
-            .replace("component Notes:", "component Notes:\n  mutation pasted as shape ClipboardText\n  action paste:\n    send pasted = readText()")
-            .replace("button \"Remind\"", "button \"Paste\" press=paste\n      button \"Remind\"");
-        let reading = format!("use readText, ClipboardText from \"@exact/clipboard\"\n{reading}");
-        match build(&reading).err() {
-            None => assert!(!collection && !script, "{lock} links a clipboard reader"),
-            Some(reason) => assert!(
-                reason.contains(
-                    "omit any clipboard call but writeText from an app with collections or app.ts"
-                ),
-                "{lock} gave {reason:?}"
-            ),
-        }
+        let reason = build().err().unwrap();
+        assert_eq!(reason, "Use the clipboard with a device-local collection on Linux. Omit the account partition.");
     }
 }
 

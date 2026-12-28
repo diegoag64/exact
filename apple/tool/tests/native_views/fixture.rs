@@ -429,3 +429,5 @@ final class EntryModule: ExactModule {
 }
 "#).unwrap();
 }
+
+pub const UNDO: &str = "native_views/undo/app.contract";

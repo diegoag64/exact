@@ -20,7 +20,7 @@ pub(crate) fn check(
         return Ok(());
     }
     let library = library.ok_or_else(|| format!("sounds need {LIB}; rebuild the APK"))?;
-    check_host_library(LIB, CLASS, &METHODS, library, tools)?;
+    check_host_library(LIB, &[(CLASS, &METHODS)], library, tools)?;
     for row in plan.sounds.iter() {
         let src = plan.str(row.src);
         let entry = format!(

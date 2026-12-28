@@ -76,6 +76,19 @@ func active(_ id: IOPMAssertionID) -> Bool {
     func notify(_ name: Notification.Name) {
       NotificationCenter.default.post(name: name, object: window)
     }
+    var changes: [Bool] = []
+    let observer = WindowVisibility(
+      update: { view, visible, changed in
+        if changed {
+          precondition(view === b || changes.isEmpty)
+          changes.append(visible)
+        }
+      }, detach: { _ in }, commit: {})
+    observer.sync(a)
+    observer.sync(b)
+    observer.sync(a)
+    precondition(changes == [true, true])
+
     syncMacWakelock(a)
     let host = MacWakelock.attached(create: false)!
     let first = host.assertion!
@@ -99,6 +112,9 @@ func active(_ id: IOPMAssertionID) -> Bool {
     b.session = .init(revision: 2, held: false)
     window.isMiniaturized = false
     notify(NSWindow.didDeminiaturizeNotification)
+    precondition(changes == [true, true, false, true])
+    observer.close(a)
+    observer.close(b)
     precondition(NSApp.writes == 2 && !host.combiner.desired)
     b.session = .init(revision: 3)
     syncMacWakelock(b)

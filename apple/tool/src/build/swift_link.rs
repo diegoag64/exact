@@ -264,7 +264,11 @@ pub(super) fn text_sources(
             reloadable || needs_ink_edges(plan, &mounts),
             "fonts/LineHeight",
         );
-        sources.swift(trim, "swift/TextBox");
+        let numerals = reloadable || selection::numerals(plan);
+        if numerals {
+            sources.group("numerals", &["NumericText", "NumericLabel"]);
+        }
+        sources.swift(trim || numerals, "swift/TextBox");
         sources.swift(reloadable || selection::line_room(plan), "fonts/LineRoom");
     }
     let hovered = reload.is_some_and(|h| h.hover) || selection::appkit::hovered_runs(plan);
@@ -317,6 +321,10 @@ pub(super) fn context_sources(
     tier2: bool,
 ) {
     sources.swift(hooks.pointer_events, "swift/PointerInput");
+    sources.swift(
+        hooks.pointer_events && hooks.pointer_samples,
+        "pointer/PointerSamples",
+    );
     sources.swift(hooks.context_events, "swift/ContextClick");
     sources.swift(hooks.context_events && hooks.gestures, "motion/OwnHold");
     if hooks.context_events && character {
@@ -450,7 +458,7 @@ pub(super) fn select_opt_in_hosts(
         resident,
         canvas,
         tier2_text: own.is_tier2(),
-        canonical: own.config.canonical,
+        uniform: own.config.uniform,
         video,
         reader: own.config.reader.then(|| Reader::select(plan)).flatten(),
         playback: own.config.playback,
@@ -460,11 +468,15 @@ pub(super) fn select_opt_in_hosts(
         background_layers: own.config.background_layers,
         pane_choice: own.config.pane_choice,
         button,
+        destructive_button: reloadable || link::plan_uses_destructive_button(plan),
         app_accent,
+        accent_follows_dial: link::accent_follows_dial(plan),
         window_tint: reloadable || app_accent.is_some(),
         native_views: own.packages.views,
         hatches: own.packages.has_hatches(),
         select_control: selection::select_control(plan, canvas, reloadable),
+        sized_select: reloadable
+            || selection::sized_control(plan, exact_schema::text::ControlSample::Select),
         live_options: reloadable || exact_core_plan::select_mounts(plan).next().is_some(),
         option_groups: reloadable || exact_core_plan::option_groups(plan).next().is_some(),
         option_lines: reloadable || exact_core_plan::option_lines(plan).next().is_some(),
@@ -508,15 +520,19 @@ pub(super) fn select_opt_in_hosts(
     hooks.slider_limits = hooks.slider && (reloadable || exact_core_plan::slider_limits(plan));
     let suggests = |kind| !canvas && (reloadable || exact_core_plan::suggests(plan, kind));
     let fields = suggests(exact_core_plan::SuggestionKind::Text);
+    sources.swift(hooks.date_picker.multiple, "calendar/MultipleDates");
     hooks.date_suggestions = suggests(exact_core_plan::SuggestionKind::Date);
-    hooks.suggestions = fields || hooks.date_suggestions;
+    hooks.slider_marks = hooks.slider && suggests(exact_core_plan::SuggestionKind::Range);
+    hooks.suggestions = fields || hooks.date_suggestions || hooks.slider_marks;
+    sources.swift(hooks.slider_marks, "scene/SliderMarks");
+    sources.swift(hooks.slider_marks, "controls/SliderTicks");
     sources.swift(fields, "search/FieldSuggestions");
     sources.swift(hooks.date_suggestions, "calendar/DateSuggestions");
     sources.swift(hooks.suggestions, "scene/Suggestions");
     sources.swift(hooks.switch_control, "swift/Switch");
     sources.swift(hooks.switch_control, "controls/SwitchSurround");
     sources.swift(
-        hooks.file_picker || hooks.date_picker.any() || hooks.color_well,
+        hooks.file_picker || hooks.date_picker.button() || hooks.color_well,
         "swift/PickerButton",
     );
     sources.swift(hooks.color_well, "scene/ColorChoice");
@@ -552,6 +568,8 @@ pub(super) fn select_opt_in_hosts(
     if hooks.motion {
         let tracks = ["KeyframeTracks", "MotionHost", "MotionKeyframes"];
         sources.group("motion", &tracks);
+        hooks.shared_press = reloadable || plan.looks.iter().any(|look| look.follows_controls());
+        sources.swift(hooks.shared_press, "motion/SharedPress");
         let (named, view) = if reloadable {
             (true, true)
         } else if animations {
@@ -585,16 +603,31 @@ pub(super) fn select_opt_in_hosts(
     hooks.font_lines = reloadable || link::plan_uses_custom_fonts(plan);
     hooks.custom_fonts =
         hooks.font_lines || !hooks.app_fonts.is_empty() || link::plan_uses_font_typography(plan);
+    hooks.numerals = reloadable || selection::numerals(plan);
     hooks.face_options = reloadable || selection::face_options(plan);
+    hooks.inset_clip = reloadable || exact_core_plan::inset::inset_clip(plan);
+    hooks.text_size_limit = reloadable || exact_core_plan::text_size_limit(plan);
     hooks.symbol_variants = reloadable || selection::symbol_variants(plan);
     hooks.middle_ellipsis = reloadable || selection::middle_ellipsis(plan);
     hooks.line_room = reloadable || selection::line_room(plan);
     sources.swift(hooks.refresh, "refresh/RefreshHost");
+    sources.swift(hooks.inset_clip, "clip/InsetClip");
+    sources.swift(hooks.inset_clip && hooks.button, "clip/ButtonClip");
+    sources.swift(hooks.text_size_limit, "text-size/TextSizeCategory");
+    sources.swift(hooks.text_size_limit, "text-size/TextSizeLimit");
     sources.swift(hooks.native_tab_bar, "tabs/TabBarHost");
     sources.swift(hooks.native_tab_bar, "tabs/TabBarLayout");
+    sources.swift(hooks.native_tab_bar, "tabs/TabAccessory");
     sources.swift(hooks.remote_tab_icons, "tabs/TabPhotos");
     let sidebar = hooks.native_tab_bar && (reloadable || link::plan_uses_sidebar_tabs(plan));
     sources.swift(sidebar, "tabs/SidebarTabs");
+    sources.swift(
+        sidebar && (reloadable || link::plan_uses_sidebar_sections(plan)),
+        "tabs/SidebarSections",
+    );
+    hooks.tab_placement =
+        hooks.native_tab_bar && (reloadable || exact_core_plan::tab_placement(plan));
+    sources.swift(hooks.tab_placement, "tabs/SeparateTab");
     let inert = hooks.native_tab_bar && (reloadable || super::prebuilt::authored_inert(plan));
     sources.swift(inert, "tabs/InertTabs");
     let menus = hooks.native_tab_bar
@@ -687,7 +720,7 @@ pub(super) fn host_defines(
         (flags.status_announcements, "STATUS_ANNOUNCEMENTS"),
         (flags.authored_inert, "AUTHORED_INERT"),
         (hooks.colour_scopes, "COLOUR_SCOPES"),
-        (hooks.canonical, "CANONICAL"),
+        (hooks.uniform, "UNIFORM"),
         (hooks.tabs_acceptance, "TABS_ACCEPTANCE"),
         (hooks.images, "IMAGES"),
         (hooks.remote_tab_icons, "REMOTE_TAB_ICONS"),
@@ -758,8 +791,8 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub selected_inputs: Option<captured_inputs::CapturedInputs>,
     pub app_worlds: &'a BTreeMap<String, String>,
     pub world_archive: Option<PathBuf>,
-    /// The canonical renderer, for an app that chooses it.
-    pub canonical: Option<PathBuf>,
+    /// The uniform renderer, for an app that chooses it.
+    pub uniform: Option<PathBuf>,
     pub two_contacts: bool,
     pub delivery_json: Option<&'a [u8]>,
     pub auth: Option<&'a str>,
@@ -809,6 +842,15 @@ pub(super) fn save_dsym(executable: &Path, destination: &Path) -> Result<()> {
     }
 }
 
+pub(super) fn module_runtime(triple: &str) -> Vec<PathBuf> {
+    let runtime = root().join("modules/apple-runtime");
+    let mut files = vec![runtime.join("ExactModules.swift")];
+    if triple.contains("-apple-ios") {
+        files.push(runtime.join("ExactAudioHold.swift"));
+    }
+    files
+}
+
 pub(super) fn module_command(
     name: &str,
     version: &str,
@@ -818,8 +860,12 @@ pub(super) fn module_command(
 ) -> Vec<String> {
     let mut args = strings(&["swiftc", "-parse-as-library"]);
     args.extend(flags);
+    // Give the audio owner its own archive member. A provider that uses only
+    // CallContext must not pull AVFAudio into the executable.
+    if name != "ExactModules" || !triple.contains("-apple-ios") {
+        args.push("-whole-module-optimization".into());
+    }
     args.extend(strings(&[
-        "-whole-module-optimization",
         "-swift-version",
         version,
         "-module-name",
@@ -874,13 +920,15 @@ pub(super) fn compile_and_link(
         reference,
     } = ctx.options;
     let mut bridge = String::new();
-    if ctx.own.links.is_some() && !ctx.own.config.field_length {
-        bridge += "#define EXACT_NO_FIELD_LENGTH\n";
-    }
+    ctx.own.select_scene_fields(&mut bridge);
     hooks.link_dialog_fields(&mut bridge, &mut sources);
     hooks.link_background_layers(&mut bridge, &mut sources);
     if !reference {
         bridge += "#include \"Session.h\"\n#include \"Links.h\"\n";
+    }
+    if ctx.own.tools.is_some() {
+        reject_if!(hooks.worker_engine || !ctx.own.config.uikit.app_intents => "App Intents require the window session archive");
+        bridge += "bool exact_session_tool(void *, uint32_t, uint32_t, uint32_t, const uint8_t *, size_t, double *, bool *);\n";
     }
     bridge += "#include \"Clock.h\"\n";
     if ctx.resident.is_some() {
@@ -961,6 +1009,7 @@ pub(super) fn compile_and_link(
         && !separate
         && !ctx.compile_only
         && ctx.manifest.json.get("controls").is_none()
+        && ctx.own.tools.is_none()
         && ctx.own.placed_widgets.is_none();
     let incremental = if combined && ctx.combined_simulator {
         let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
@@ -1016,8 +1065,8 @@ pub(super) fn compile_and_link(
             args.extend(["-I".into(), jobs.transport.display().to_string()]);
         }
     }
-    let renderer = ctx.canonical.as_ref();
-    let renderer = renderer.map(|_| root().join("canonical/apple/include"));
+    let renderer = ctx.uniform.as_ref();
+    let renderer = renderer.map(|_| root().join("uniform/apple/include"));
     let directories = [ctx.out.to_path_buf(), root().join("apple/include")];
     for directory in directories.into_iter().chain(renderer) {
         args.extend(["-I".into(), directory.display().to_string()]);
@@ -1084,7 +1133,8 @@ pub(super) fn compile_and_link(
     if ctx.flags.field_change && per_app {
         args.extend(strings(&["-D", "FIELD_CHANGE"]));
     }
-    let app_swift = has_app_swift(packages, false);
+    // App Intents uses reflection to match a parameter to its stored field.
+    let app_swift = has_app_swift(packages, false) || ctx.own.tools.is_some();
     let mut exported_hooks = Vec::new();
     if !development {
         args.extend(macos_release_swift_flags(app_swift));

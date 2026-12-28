@@ -997,6 +997,13 @@ impl PlanBuilder {
         SurfacesId(self.plan.surfaces.len() as u32 - 1)
     }
 
+    /// Mark an argument of a surface as a colour, whose expression is its constant text.
+    /// Mark the arguments in their order.
+    #[cfg(exact_surface_colors)]
+    pub fn surface_color(&mut self, arg: SurfaceArgsId) {
+        self.plan.surface_colors.push(SurfaceColorsRow { arg });
+    }
+
     /// A node with its bindings, handlers, and (for a canvas) its surface.
     #[allow(clippy::too_many_arguments)]
     pub fn node(
@@ -1075,6 +1082,14 @@ impl PlanBuilder {
     /// settlement: a child's state used outside every region.
     pub fn set_slot_late(&mut self, id: SlotsId) {
         self.plan.slots[id.0 as usize].late = true;
+    }
+
+    /// Keep a root slot in the window restoration record.
+    #[cfg(exact_restoration_state)]
+    pub fn restore_slot(&mut self, slot: SlotsId) {
+        self.plan
+            .restoration_state
+            .push(RestorationStateRow { slot });
     }
 
     /// Mark a root slot persisted (LLP 1116 D5), or not.

@@ -60,7 +60,7 @@ fn a_drawing_names_the_colours_that_it_paints() {
 }
 
 #[test]
-fn only_a_system_background_selects_its_reader() {
+fn only_a_system_colour_selects_its_reader() {
     let links = |body: &str, reloadable| {
         let source = format!("theme:\n  card=\"-exact-fill\"\n  -exact-label=\"#112233\"\ncomponent App:\n  state on = false\n  state ink = \"card\"\n  state pick: string? = none\n  action set(next: string):\n    ink = next\n  view:\n    view width=4 height=4 {body}\n");
         let plan = contract::compile(&source).unwrap();
@@ -96,11 +96,35 @@ fn only_a_system_background_selects_its_reader() {
         ("background-color=\"-exact-label\"", vec![]),
         ("background-color=\"light-dark(#ffffff, #000000)\"", vec![]),
         ("background-color=\"AccentColor\"", vec![]),
-        ("border=\"1px solid Canvas\"", vec![]),
+        ("border=\"1px solid Canvas\"", vec![canvas]),
+        ("color=\"card\"", vec![fill]),
     ] {
         assert_eq!(links(body, false), BTreeSet::from_iter(roles), "{body}");
         assert_eq!(links(body, true), all());
     }
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app.contract");
+    std::fs::write(
+        &app,
+        "component App:\n  view:\n    text \"Hi\" color=\"brand\"\n",
+    )
+    .unwrap();
+    let design = "forma modes
+
+axes
+  look = plain | quiet
+
+theme
+  muted = -exact-secondary-label
+  brand = #112233
+    when look=quiet: muted
+";
+    std::fs::write(dir.path().join("app.forma"), design).unwrap();
+    let plan = contract::compile_path(&app).unwrap();
+    assert_eq!(
+        exact_core_link::system_backgrounds(&plan),
+        BTreeSet::from([role("-exact-secondary-label")])
+    );
     let table = backgrounds(&BTreeSet::from([canvas, role("-exact-secondary-label")]));
     let cases = [
         "(0xffffffff, 0x000000ff): return .systemBackground\n",

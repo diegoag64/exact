@@ -149,6 +149,7 @@ pub(crate) fn keep_style(tag: &str, id: u16, written: bool) -> bool {
         StyleId::from_bit(id.into()),
         Some(
             StyleId::GlassTint
+                | StyleId::ControlSize
                 | StyleId::SafeArea
                 | StyleId::ScrollEdgeEffect
                 | StyleId::ScrollEdgeEffectHidden
@@ -485,8 +486,10 @@ pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &Nodes
 pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
     plan.view_nodes().any(|(site, n)| {
         plan.repeated(n.arm)
-            && (super::props::has_prop(plan, site, PropId::AlertPart)
-                || crate::grouped::part(plan, site).label == Some(("id", site))
+            && (matches!(
+                super::props::literal(plan, site, PropId::AlertPart).as_deref(),
+                Some("title" | "message")
+            ) || crate::grouped::part(plan, site).label == Some(("id", site))
                 || super::props::has_prop(plan, site, PropId::Id)
                     && super::props::idref::repeated_id(plan, site).is_some())
     })
@@ -582,10 +585,11 @@ impl LiveRows {
 pub(crate) fn specialize(
     plan: &crate::plan::Plan,
     page: &mut super::Page,
+    lazy_lists: bool,
     dom: &mut String,
 ) -> Result<(), String> {
     runtime(plan, dom)?;
-    plan.facts.motion.wire_exits(plan, dom)?;
+    plan.facts.motion.wire_exits(plan, lazy_lists, dom)?;
     page.boot.rows = plan.facts.live_rows.take();
     page.row_helpers = page.boot.rows.helpers(plan, LiveRows::default(), false);
     Ok(())
@@ -677,6 +681,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), 
                     || crate::press_keys::auto_index(plan, site)
                     || super::props::literal(plan, site, PropId::Type).as_deref() == Some("select"))
         }
+        Some(PropId::SemanticTag) => crate::grouped::part(plan, site).optional_header.is_some(),
         Some(PropId::NavigationPresentation) => crate::routes::split::has_route_modal(plan),
         Some(id) if id.widget_aria().is_some() => !widget_literal(plan, b.expr),
         Some(id) if super::props::is_presence(plan, site, id) => {

@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+#[ignore = "requires the Android SDK and aapt2"]
+fn only_picture_shares_link_the_private_png_provider() {
+    if crate::link_fixture::ran_apart(
+        "native_views_tests::manifest_tests::only_picture_shares_link_the_private_png_provider",
+        "dev.exact.cards",
+    ) {
+        return;
+    }
+    for (arguments, pictures) in [
+        (r#"text="Hi""#, false),
+        (r#"text="Hi", html="<b>Hi</b>""#, false),
+        (r##"files=["#card"]"##, true),
+        (r#"files=cards, text="Hi", html="<b>Hi</b>""#, true),
+    ] {
+        let source = format!(
+            r##"component App:
+  state cards = ["#card"]
+  action send:
+    share({arguments})
+  view:
+    button("Share", id="card", press=send)
+"##
+        );
+        let (dir, plan, _) = compile_app(
+            r#"{"app":{"id":"dev.exact.cards","name":"Cards"}}"#,
+            &source,
+        );
+        let out = dir.path().join("staged");
+        stage_android_native_views(&plan, &dir.path().join("app"), &out).unwrap();
+        let manifest = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+        assert_eq!(manifest.contains("SharedPngs"), pictures, "{arguments}");
+        for file in ["SharedPngs.kt", "ExactModules.json", "component-digest"] {
+            assert_eq!(out.join(file).is_file(), pictures, "{arguments}: {file}");
+        }
+        if pictures {
+            assert!(manifest.contains(r#"android:authorities="dev.exact.cards.exact-share""#));
+            assert!(manifest.contains(r#"android:exported="false""#));
+            assert!(manifest.contains(r#"android:grantUriPermissions="true""#));
+            assert!(!manifest.contains("EXTERNAL_STORAGE"));
+        }
+    }
+}
+
+#[test]
 fn seeded_window_extensions_are_optional_and_only_staged_for_fold_consumers() {
     let split = r#"routes nav:
   inbox "/" split Inbox width=240 minWidth=600:
@@ -267,6 +311,106 @@ fn open_url_stages_only_outbound_grants_and_refuses_unwired_products() {
     assert!(grants.contains("\"own+app\"") && !grants.contains("archive"));
     assert!(xml.contains("android:scheme=\"own+app\""));
     assert!(!xml.contains("editor") && !xml.contains("<queries>"));
+}
+
+/// Stages an app that runs `command` with the lines of `grants`.
+fn stage_shown_file(command: &str, grants: &str) -> (tempfile::TempDir, Result<(), String>) {
+    let (dir, plan, _) = compile_app(
+        &format!(r#"{{"app":{{"id":"dev.exact.plans","name":"Plans"}},"grants":[{grants}]}}"#),
+        &format!(
+            r#"component App:
+  state file = "plan"
+  action go:
+    {command}
+    file = "map"
+  view:
+    button file press=go
+"#
+        ),
+    );
+    let staged =
+        stage_android_native_views(&plan, &dir.path().join("app"), &dir.path().join("out"));
+    (dir, staged.map(drop))
+}
+
+const SHOWN: [&str; 2] = [
+    r#"showFile("app:/data/plan.pdf", title="Plan")"#,
+    "showFile(`app:/data/${file}.pdf`)",
+];
+
+#[test]
+#[ignore = "requires the Android SDK and aapt2"]
+fn a_shown_file_stages_its_provider_and_the_granted_folders() {
+    if crate::link_fixture::ran_apart(
+        "native_views_tests::manifest_tests::a_shown_file_stages_its_provider_and_the_granted_folders",
+        "dev.exact.plans",
+    ) {
+        return;
+    }
+    for command in SHOWN {
+        let grants = r#""fs.read app:/data","fs.write app:/tmp","fs.read /data""#;
+        let (dir, staged) = stage_shown_file(command, grants);
+        staged.unwrap();
+        let read = |file: &str| std::fs::read_to_string(dir.path().join("out").join(file));
+        let grants = read("url/ShowFileGrants.kt").unwrap();
+        assert!(grants.contains(r#"listOf("app:/data")"#), "{grants}");
+        let manifest = read("AndroidManifest.xml").unwrap();
+        for part in [
+            "exact.modules.exact_share.ShownFiles",
+            r#"android:authorities="dev.exact.plans.exact-show""#,
+            r#"android:exported="false""#,
+            r#"android:grantUriPermissions="true""#,
+        ] {
+            assert!(manifest.contains(part), "{part}: {manifest}");
+        }
+        read("ShownFiles.kt").unwrap();
+        read("LentFiles.kt").unwrap();
+        assert!(read("SharedPngs.kt").is_err());
+    }
+}
+
+#[test]
+fn a_shown_file_needs_a_grant_that_covers_its_folder() {
+    let [literal, computed] = SHOWN;
+    for (command, grants, says) in [
+        (literal, "", r#"Add "fs.read app:/data""#),
+        (computed, "", r#"Add "fs.read app:/data""#),
+        (
+            literal,
+            r#""fs.write app:/data""#,
+            r#"Add "fs.read app:/data""#,
+        ),
+        (
+            r#"showFile("app:/cache/plan.pdf")"#,
+            r#""fs.read app:/data""#,
+            r#"lets `showFile` read app:/cache/plan.pdf. Add "fs.read app:/cache""#,
+        ),
+    ] {
+        let (dir, staged) = stage_shown_file(command, grants);
+        let error = staged.unwrap_err();
+        assert!(error.contains(says), "{command} {grants}: {error}");
+        assert!(!dir.path().join("out").exists());
+    }
+}
+
+/// The folder is granted, but the running app reads no path of these forms.
+#[test]
+fn a_shown_file_has_a_path_that_the_app_can_read() {
+    for path in [
+        "app:/data",
+        "app:/data//plan.pdf",
+        "app:/data/../plan.pdf",
+        "app:/data/floor%20plan.pdf",
+        "app:/data/floor\\\\plan.pdf",
+    ] {
+        let (_dir, staged) =
+            stage_shown_file(&format!("showFile(\"{path}\")"), r#""fs.read app:/data""#);
+        let error = staged.unwrap_err();
+        assert!(
+            error.contains("`showFile` cannot read app:/data"),
+            "{path}: {error}"
+        );
+    }
 }
 
 #[test]

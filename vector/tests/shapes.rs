@@ -110,8 +110,19 @@ fn a_value_that_no_shape_can_have_clears_that_shape_alone() {
     assert_eq!(drawn("circle r=(n * 100000)"), (false, 1.0));
     assert_eq!(drawn("path d=(on ? \"\" : d)"), (false, 1.0));
     assert_eq!(drawn("path d=\"M0 0H9\" stroke-width=(n * 30)"), (true, 0.0));
-    // More than 1,000 dashes.
-    assert_eq!(drawn("path d=\"M0 0H9\" stroke-dasharray=(n / 1000)"), (true, 0.0));
+}
+
+#[test]
+fn a_stroke_of_more_than_1000_dashes_is_solid() {
+    for shape in [
+        r#"path d="M0 0H9" stroke-dasharray=(n / 1000)"#,
+        r#"path d=(on ? "M0 0H6000" : d) stroke-dasharray="6 4""#,
+        r#"path d="M0 0H9" pathLength=6000 stroke-dasharray=n"#,
+    ] {
+        let record = drawing(&app(shape));
+        let stroke = record.nodes[0].shape.as_ref().unwrap();
+        assert_eq!((&stroke.dashes[..], stroke.width), (&[][..], 1.0), "{shape}");
+    }
 }
 
 /// Each shape in paint order with its colours, below the transforms and opacities of its groups.

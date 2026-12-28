@@ -38,7 +38,10 @@ struct ExactSceneControllerMargins {
 func decodeChromeItemSpec(_ raw: String) -> (String, String, String) {
   ("All decks", raw, "Search all decks")
 }
-enum Table { case chrome, chromeitem, controllermargins }
+enum Table { case chrome, chromeitem, controllermargins, formcontrol, authored }
+struct ExactSceneFormControl { let flags: UInt32 }
+struct ExactSceneAuthored { let state: UInt32 }
+enum SceneState { static let checked: UInt32 = 1 }
 final class Snapshot {
   var entries = [ExactSceneEntry()]
   var fields: [UInt32] = [12]
@@ -48,7 +51,9 @@ final class Snapshot {
   var presenterLive = true
   var generation: UInt32 = 1
   var fieldGeneration: UInt32 = 1
+  var scopeGeneration: UInt32 = 1
   var scope: UInt32?
+  var filters: Set<String>?
   var toolbar: UInt32?
   var wrapped = false
   var allowed = true
@@ -62,27 +67,44 @@ final class Snapshot {
     return wrapped ? 16 : 11
   }
   func children(_ id: UInt32) -> [UInt32] {
-    if id == 13 { return [14, 15] }
+    if id == 13 { return filters == nil ? [14, 15] : [14, 15, 16] }
     if id == 11 && wrapped { return [16] }
     return scope == nil ? [12] : [12, 13]
   }
   func text(_ id: UInt32) -> String {
-    id == 13 ? selected : id == 14 ? first : "All Collections"
+    if filters != nil { return id == 16 ? "Tag" : "Study" }
+    return id == 13 ? selected : id == 14 ? first : "All Collections"
   }
   func node(_ id: UInt32) -> ExactContentOwnerId? {
     ExactContentOwnerId(
-      node: id, generation: id == 12 ? fieldGeneration : generation,
+      node: id, generation: id == 12 ? fieldGeneration : id == 13 ? scopeGeneration : generation,
       flags: SceneFlag.editable
         | (searchFlags & 2 == 0 && id != unavailable ? 0 : SceneFlag.disabled)
         | (id == closed ? SceneFlag.authoredInert : 0))
   }
   func row<T>(_ id: UInt32, _ table: Table) -> T? {
+    if let filters {
+      if table == .formcontrol, id == 13 { return ExactSceneFormControl(flags: 288) as? T }
+      if table == .authored {
+        return ExactSceneAuthored(state: filters.contains(name(id)) ? 1 : 0) as? T
+      }
+    }
     if table == .controllermargins { return minimums[id] as? T }
     if table == .chrome { return ExactSceneChrome(header: toolbar == nil ? 11 : 0) as? T }
     if id == 13, let scope { return ExactSceneChromeItem(node: id, flags: scope, results: 0) as? T }
     return ExactSceneChromeItem(flags: searchFlags, results: target, header: toolbar ?? 11) as? T
   }
 }
+
+func applyScrollIndicators(_: UIView, _: ExactSceneNode) {}
+func applyPointer(_: SessionView, _: Snapshot, _: UIView, _: UInt32, _: Bool) {}
+func applyTextAreaGate(_: SessionView, _: UIView, enabled: Bool, node: ExactSceneNode) {}
+func applyTextSelection(_: SessionView, _: UInt32, _: UIView, _: Bool) {}
+func applyKeySurface(_: SessionView, _: UIView, _: ExactSceneNode, enabled: Bool) {}
+func isNonInteractiveTextView(_: UIView) -> Bool { false }
+func chromeReadoutInert(_: SessionView, _: UInt32, _: Snapshot) -> Bool? { nil }
+func vectorAccessibilitySeed(_: UIView) {}
+func retireSuggestions(_: SessionView, _: UITextField) {}
 
 enum KeyboardHost {
   static func firstResponder(in window: UIWindow) -> UIView? { nil }
@@ -112,12 +134,21 @@ enum FoldHost {
   return 0
 }
 
+extension UITextField {
+  var textInputText: String { text ?? "" }
+}
+
+@MainActor func nativeViewsShown(_ host: SessionView) {
+  if let sketch = host.sketch { host.paused = searchCovers(host, sketch) }
+}
+
 final class SceneContent: UIView {}
 
 final class SessionView: UIView {
   func scheduleOwnerReport(_ view: SceneContent) { preconditionFailure("unexpected route") }
   var unbound = false
   var editable = true
+  var proposal: NSRange?
   var fieldValues = [UInt32: String]()
   var edits = [String]()
   var symbol = ""
@@ -125,10 +156,22 @@ final class SessionView: UIView {
   func symbolImage(_ key: String) -> UIImage? { UIImage(systemName: key) }
   var choices = [String]()
   var decline = false
-  func deliverSelectValue(_ id: UInt32, _ value: String) {
+  @discardableResult func deliverSelectValue(
+    _ id: UInt32, _ value: String, completion: ((Bool) -> Void)? = nil
+  ) -> Bool {
     precondition(id == 13)
     choices.append(value)
-    if !decline { snapshot!.selected = value }
+    if !decline, let scene = snapshot {
+      if scene.filters != nil {
+        scene.filters = Set(
+          value.split(separator: "\0", omittingEmptySubsequences: false).dropLast().map(String.init)
+        )
+      } else {
+        scene.selected = value
+      }
+    }
+    completion?(true)
+    return true
   }
   func dispatchPress(_ id: UInt32, generation: UInt32, snapshot: Snapshot) {
     precondition(id == 13 && generation == snapshot.generation)
@@ -147,6 +190,8 @@ final class SessionView: UIView {
   var views = [UInt32: UIView]()
   func hostViewController() -> UIViewController? { owner }
   var secondary: UINavigationController?
+  var sketch: UIView?
+  var paused = false
   weak var restored: UIViewController?
   func refreshChromeTitles(_ touched: Set<UInt32>?, restored nav: UINavigationController?) {
     restored = nav?.topViewController
@@ -205,7 +250,7 @@ extension Snapshot {
   var raw: Snapshot { self }
   func option(_ id: UInt32) -> (value: String, name: String?) { (name(id), nil) }
   func name(_ id: UInt32) -> String {
-    [13: "Search in", 14: "current", 15: "all"][id] ?? "Search"
+    [13: "Search in", 14: "current", 15: "all", 16: "tag"][id] ?? "Search"
   }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
   func subtree(_ ids: [UInt32]) -> [UInt32] { scope == nil ? fields : fields + [13, 14, 15] }
@@ -260,9 +305,16 @@ extension SessionView: UITextFieldDelegate {
   func remove(_ id: UInt32) { views.removeValue(forKey: id) }
   func testIdentifier(_ id: UInt32) -> String { "search" }
   func textInputPermitsEdit(_ input: UITextField, replacing: (NSRange, String)? = nil) -> Bool {
-    editable
+    proposal = replacing?.0
+    return editable
   }
   func fieldFace(_ id: UInt32) {}
+  func worked(_: String, _: UInt32) {}
+  func syncAccess(_ view: UIView, _: UInt32, _: ExactSceneNode, _: Snapshot, inert: Bool) {
+    view.isAccessibilityElement = !inert
+  }
+  func clearUnpostedFieldCapture(_: UITextField) {}
+
   func forgetMarkedRange(_ field: UITextField) {}
   func settleFieldLength(_ field: UITextField) {}
   func textInputDidBegin(_ input: UITextField) {}
@@ -336,6 +388,127 @@ func checkSearchPlacement() {
   search.delegate?.didDismissSearchController?(search)
   settle(stacked: true, "a closed search kept its old place")
   precondition(item.searchController === search)
+}
+
+@MainActor
+func checkSearchTokens() {
+  let host = SessionView()
+  let scene = Snapshot()
+  host.snapshot = scene
+  scene.scope = 2048 | 1024
+  scene.filters = ["current", "all", "tag"]
+  let source = UIViewController()
+  host.controllers[1] = source
+  var touched = Set<UInt32>()
+  var gates = Set<UInt32>()
+  var geometry = [UInt32]()
+  func sync() {
+    prepareHeaderSearch(host, scene, Revision(), true, &touched, &gates, &geometry)
+  }
+  sync()
+  let bar = source.navigationItem.searchController!.searchBar
+  let window = UIWindow(frame: UIScreen.main.bounds)
+  window.rootViewController = UIViewController()
+  window.makeKeyAndVisible()
+  defer { window.isHidden = true }
+  bar.frame = CGRect(x: 0, y: 100, width: window.bounds.width, height: 60)
+  window.rootViewController!.view.addSubview(bar)
+  bar.layoutIfNeeded()
+  let field = bar.searchTextField
+  func values() -> [String] { field.tokens.compactMap { $0.representedObject as? String } }
+  precondition(bar.scopeButtonTitles == nil && values() == ["current", "all", "tag"], "tokens")
+  field.text = "海辺"
+  precondition(field.becomeFirstResponder())
+  field.selectedTextRange = field.textInputRange(NSRange(location: 1, length: 1))
+  precondition(field.text(in: field.selectedTextRange!) == "辺", "token in query offsets")
+  field.selectedTextRange = field.textRange(
+    from: field.positionOfToken(at: 0), to: field.positionOfToken(at: 1))
+  precondition(field.textInputSelection == NSRange(location: 0, length: 0))
+  field.deleteBackward()
+  precondition(host.choices == ["all\0tag\0"] && values() == ["all", "tag"], "duplicate title")
+  field.undoManager!.undo()
+  precondition(host.choices == ["all\0tag\0", "current\0all\0tag\0"], "undo")
+  precondition(field.text == "海辺" && field.isFirstResponder)
+  field.selectedTextRange = field.textInputRange(NSRange(location: 2, length: 0))
+  field.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0))
+  scene.filters!.remove("tag")
+  sync()
+  precondition(field.markedTextRange.flatMap { field.text(in: $0) } == "かな", "committed mark")
+  field.insertText("仮名")
+  let deadline = Date(timeIntervalSinceNow: 2)
+  while values().count != 2 && Date() < deadline {
+    RunLoop.main.run(mode: .default, before: deadline)
+  }
+  precondition(values() == ["current", "all"] && host.choices.count == 2, "stale filters")
+  precondition(field.isFirstResponder && field.text == "海辺仮名", "lost query")
+  host.decline = true
+  field.selectedTextRange = field.textRange(
+    from: field.positionOfToken(at: 0), to: field.positionOfToken(at: 1))
+  field.deleteBackward()
+  precondition(host.choices.last == "all\0" && values() == ["current", "all"], "declined edit")
+
+  scene.allowed = false
+  sync()
+  precondition(!field.allowsDeletingTokens, "header deletion stayed enabled")
+  let count = host.choices.count
+  field.removeToken(at: 0)
+  NotificationCenter.default.post(name: UITextField.textDidChangeNotification, object: field)
+  precondition(host.choices.count == count && values() == ["current", "all"], "disabled edit")
+  scene.allowed = true
+  sync()
+  precondition(field.allowsDeletingTokens)
+  // The bar delegate counts attachments. A length limit uses offsets into the query.
+  let end = field.offset(from: field.beginningOfDocument, to: field.endOfDocument)
+  _ = bar.delegate?.searchBar?(
+    bar, shouldChangeTextIn: NSRange(location: end, length: 0),
+    replacementText: "abc")
+  precondition(host.proposal == NSRange(location: 4, length: 0), "header replacement range")
+
+  // A key can come after unmarking but before the pending projection runs.
+  host.decline = false
+  field.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0))
+  scene.filters = ["current", "all", "tag"]
+  sync()
+  field.unmarkText()
+  field.selectedTextRange = field.textRange(
+    from: field.positionOfToken(at: 0), to: field.positionOfToken(at: 1))
+  field.deleteBackward()
+  precondition(
+    host.choices.count == count + 1 && host.choices.last == "all\0tag\0",
+    "lost deletion before the run loop settled")
+
+  let replacement = UISearchBar()
+  let events = bar.delegate as! SearchEvents
+  precondition(events.current(replacement) === host)
+  precondition(
+    field.tokens.isEmpty && replacement.searchTextField.tokens.count == 2,
+    "tokens stayed on the replaced editor")
+
+  let outgoing = replacement.searchTextField
+  outgoing.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0))
+  precondition(events.current(bar) === host)
+  precondition(outgoing.markedTextRange != nil, "detaching tokens committed marked text")
+
+  let inline = UISearchTextField()
+  inline.tag = 12
+  host.views[12] = inline
+  inlineSearchTokens(host, 12)
+  precondition(inline.tokens.count == 2)
+  scene.filters = ["tag"]
+  let placeholder = UIButton()
+  host.views[13] = placeholder
+  inlineSearchTokens(host, 13)
+  precondition(inline.tokens.compactMap { $0.representedObject as? String } == ["tag"])
+  for allowed in [true, false, true] {
+    scene.allowed = allowed
+    host.applyInputGates([13], scene, { _ in !allowed }, { _ in !allowed })
+    precondition(
+      !placeholder.isAccessibilityElement && placeholder.accessibilityElementsHidden,
+      "exposed inline picker")
+    precondition(inline.allowsDeletingTokens == allowed, "stale inline deletion gate")
+  }
+  host.retireEditor(inline)
+  precondition(inline.tokens.isEmpty, "recycled search retained tokens")
 }
 
 @MainActor
@@ -438,11 +611,18 @@ func checkSearchClear() {
     for (flags, activation) in [
       (1 << 15, UISearchController.ScopeBarActivation.manual), (0, .onSearchActivation),
     ] {
-      scene.scope = nil
-      refresh()
+      bar.selectedScopeButtonIndex = 1
+      events.searchBar?(bar, selectedScopeButtonIndexDidChange: 1)
+      precondition(host.choices == ["all"])
+      host.choices.removeAll()
+      scene.selected = "current"
+      bar.showsScopeBar = true
+      scene.scopeGeneration += 1
       scene.scope = 2048 | 1024 | UInt32(flags)
       refresh()
+      precondition(bar.selectedScopeButtonIndex == 0 && host.choices.isEmpty)
       precondition(controller.scopeBarActivation == activation, "requested activation")
+      if activation == .manual { precondition(!bar.showsScopeBar) }
       controller.delegate?.willPresentSearchController?(controller)
       let opened: UISearchController.ScopeBarActivation =
         flags == 0 ? .onSearchActivation : .onTextEntry
@@ -937,6 +1117,7 @@ enum Probe {
   @MainActor static func main() {
     checkSidebarPublication()
     checkSearchClear()
+    checkSearchTokens()
     if #available(iOS 26.0, *) { checkSearchPlacement() }
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
     let scene = Snapshot()
@@ -1019,6 +1200,22 @@ enum Probe {
     let primary = host.navigation[1]!
     host.secondary = secondary
     host.controllers[detail.visit] = page
+
+    // Results are already on screen when the detail arrives. Another owner hid it from VoiceOver.
+    let sketch = UIView()
+    secondary.view.addSubview(sketch)
+    host.sketch = sketch
+    secondary.view.accessibilityElementsHidden = true
+    host.layoutEntries()
+    precondition(host.paused, "the covered detail kept drawing")
+    precondition(!searchCovers(host, sidebar) && !searchCovers(host, results))
+    host.secondary = nil
+    host.layoutEntries()
+    precondition(
+      !host.paused && secondary.view.accessibilityElementsHidden, "lost prior visibility")
+    sketch.removeFromSuperview()
+    secondary.view.accessibilityElementsHidden = false
+    host.secondary = secondary
     split.addChild(primary)
     split.addChild(secondary)
     secondary.loadViewIfNeeded()

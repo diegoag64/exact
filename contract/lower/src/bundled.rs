@@ -314,7 +314,11 @@ fn media<'a>(node: &'a Node, mut source: impl FnMut(&'static str, &'a Expr)) {
     if let Some(value) = positional.first() {
         source(what, value);
     }
-    if matches!(tag.as_str(), "video" | "audio" | "source") {
+    if tag == "image" {
+        for a in attrs.iter().filter(|a| a.name == "placeholder") {
+            source("image placeholder", &a.value);
+        }
+    } else {
         for a in attrs {
             match a.name.as_str() {
                 "src" => source(what, &a.value),

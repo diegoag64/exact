@@ -16,6 +16,9 @@ private func stopGradientEnds(_: some Sequence<CALayer>) {}
   false
 }
 
+@inline(__always) private func stopLabel<T>(_: T) {}
+@inline(__always) private func skipsTransitions(_: some UIView) -> Bool { false }
+
 /// Session-owned model transforms.
 @MainActor
 final class TransformHost {
@@ -216,6 +219,7 @@ extension SessionView {
   }
 
   func resetRecycledTransformView(_ id: UInt32, _ view: UIView) {
+    stopLabel(view.layer)
     TransformHost.attached(to: self)?.resetRecycled(id, view)
   }
 
@@ -350,6 +354,7 @@ private final class PresentationPolicy {
   // Commit model values first. Only changes to an existing model value animate.
   // A replacement takes its starting point from the displayed presentation.
   func finish(in host: SessionView, transformsOnly: Bool = false) {
+    let still = skipsTransitions(host)
     var next: [CALayer] = []
     if let view { next.append(view.layer) }
     #if APPEARANCE
@@ -360,7 +365,7 @@ private final class PresentationPolicy {
       layers = next
     }
     if !transformsOnly, let background, let target = layers.last {
-      background.painted(target, reduced: UIAccessibility.isReduceMotionEnabled)
+      background.painted(target, reduced: UIAccessibility.isReduceMotionEnabled, still: still)
     }
     if row.transitions == 64 { return }
     // Outer shadows are siblings of the face and play copies of its tracks. A new one joins them.
@@ -404,6 +409,7 @@ private final class PresentationPolicy {
         if !layout && old == value && !joins { return }
         if timing.duration + timing.delay <= 0 { return cancel() }
         guard let old, old != value || joins else { return }
+        if still { return cancel() }
         let from: Any =
           previous == nil ? old : (layer.presentation()?.value(forKeyPath: key) ?? old)
         // Reversing during the delay can return to the value still on screen.

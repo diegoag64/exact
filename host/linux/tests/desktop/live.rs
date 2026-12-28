@@ -105,6 +105,9 @@ fn seeded_live_queries_bind_the_sibling_plan_and_provider() {
         compile(&SOURCE.replace("press=increment", "-exact-menu=\"status\" press=increment"));
     let refusal = live::describe(root.path(), &item, false, "sample").unwrap_err();
     assert!(refusal.contains("no status item"), "{refusal}");
+    let held = compile(&SOURCE.replace("press=increment", "pointerdown=increment"));
+    let refusal = live::describe(root.path(), &held, false, "sample").unwrap_err();
+    assert!(refusal.contains("no pointer events"), "{refusal}");
     let time = r#"time datetime=1700000300000 format="countdown""#;
     let countdown =
         compile(&SOURCE.replace("      button", &format!("      {time}\n      button")));

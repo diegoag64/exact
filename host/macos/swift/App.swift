@@ -85,7 +85,7 @@ private func refuseMacFlags() {
 
 extension ExactWindow {
   static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
-  private static let options =
+  static let options =
     Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
   static let openingRect = NSRect(
     x: 0, y: 0, width: options["width"] as? Double ?? 900,
@@ -191,12 +191,11 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
-  /// AppKit delivers an opening document or link and the drafts of a document type before it
-  /// finishes launching. Only an app that declares none of these can start sooner.
+  /// Wait for AppKit to deliver any opening document, link or Spotlight selection.
   func applicationWillFinishLaunching(_ notification: Notification) {
     let info = Bundle.main.infoDictionary ?? [:]
     let waits = ["CFBundleURLTypes", "CFBundleDocumentTypes", "UTExportedTypeDeclarations"]
-    if waits.allSatisfy({ info[$0] == nil }) { startIfNeeded() }
+    if !waitsForSpotlight(self), waits.allSatisfy({ info[$0] == nil }) { startIfNeeded() }
   }
   func applicationDidFinishLaunching(_ notification: Notification) { startIfNeeded() }
 
@@ -206,7 +205,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     refuseMacFlags()
     installSigtermHandler()
     guard launchParts.start() else { refuseLaunch() }
-    if !macAccessory {
+    if macAutomatic && !ExactWindow.headless { watchMacActivation() }
+    if !macAccessory || macAutomatic {
       installStandardMenuBar()
       installMacDocumentCommands()
     }
@@ -263,6 +263,10 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     macDeliveryRefused()
     fputs(reason, stderr)
     exit(EXIT_FAILURE)
+  }
+
+  @MainActor func showPrimaryWindow() {
+    if let window { showMacWindow(window) }
   }
 
   func releasePrimaryWindow(_ closed: NSWindow) {
@@ -374,13 +378,21 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
 }
 @inline(__always) private func addMacSidebarCommand<T>(to _: T) {}
 
+@MainActor func showMacDocument(_ document: NSDocument) {
+  document.showWindows()
+  if macAutomatic { (NSApp.delegate as? ExactMacAppDelegate)?.updateMacActivation() }
+}
+
 @MainActor func showMacWindow(_ window: ExactWindow) {
   clearMacReopen(window)
   guard !ExactWindow.headless else { return }
   if window.isMiniaturized { window.deminiaturize(nil) }
   window.makeKeyAndOrderFront(nil)
+  if macAutomatic { (NSApp.delegate as? ExactMacAppDelegate)?.updateMacActivation() }
   if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
 }
+
+@inline(__always) private func waitsForSpotlight(_: some NSObject) -> Bool { false }
 
 @inline(__always) private func macLaunchLocation<T: NSObject>(_ app: T, _ raw: String) -> String {
   raw

@@ -533,14 +533,35 @@ impl AxisSizing {
             .then_some(self.fit.inner)
     }
 
+    /// The height that these rows are sized in again once they have been used by the columns: the
+    /// one that a flex container gives, if they were sized in the grid's own limits before.
+    pub fn basis_after_review(
+        &self,
+        geometry: &crate::geometry::BoxGeometry,
+    ) -> Option<LayoutUnit> {
+        let given = geometry
+            .stretches_rows_late()
+            .then(|| geometry.limits[1][0]);
+        self.reviewed_basis()
+            .map(|content| given.unwrap_or(content))
+    }
+
     /// Whether the tracks change once the container's size is known. A flex factor below
-    /// one takes only its share of that size (CSS Grid 2 §12.7.1).
+    /// one takes only its share of that size (CSS Grid 2 §12.7.1). Shares that lost a part of a
+    /// layout unit leave less to divide.
     pub fn needs_definite_pass(&self) -> bool {
         let shrinks = |track: &Track| (1..ONE_FR).contains(&track.weight());
         self.reviewed_basis().is_some()
             && (self.cyclic_percentages
                 || unit(self.fit.total()) != self.fit.inner
+                || !self.fit.fr_remainder.is_spent()
                 || self.tracks.iter().any(shrinks))
+    }
+
+    /// Whether these rows tell the columns nothing new: browsers size the columns first as if rows
+    /// had their fixed maximum (CSS Grid 2 §12.1).
+    pub fn assumed_by_columns(&self, rows: &Range<usize>) -> bool {
+        self.fixed_maximum(rows) == Some(self.area(rows.clone()).1)
     }
 
     pub fn area(&self, range: Range<usize>) -> (i64, LayoutUnit) {
@@ -1071,6 +1092,8 @@ impl TrackFit {
         let (start, extra) = match self.align {
             ContentAlign::End => (self.free, 0),
             ContentAlign::Center => (self.free / 2, 0),
+            ContentAlign::SafeEnd if SAFE_ALIGNMENT => (positive, 0),
+            ContentAlign::SafeCenter if SAFE_ALIGNMENT => (positive / 2, 0),
             ContentAlign::Between if count > 1 => (0, positive / (count - 1)),
             ContentAlign::Around if count > 0 => (positive / (2 * count), positive / count),
             ContentAlign::Around => (positive / 2, 0),
@@ -1126,6 +1149,8 @@ pub(crate) fn finalize_simple_tracks(
             t.start = match geometry.align[axis] {
                 ContentAlign::End => free,
                 ContentAlign::Center => free / 2,
+                ContentAlign::SafeEnd if SAFE_ALIGNMENT => positive,
+                ContentAlign::SafeCenter if SAFE_ALIGNMENT => positive / 2,
                 ContentAlign::Around | ContentAlign::Evenly => positive / 2,
                 _ => 0,
             };

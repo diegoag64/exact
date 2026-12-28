@@ -10,6 +10,8 @@ fn slot(dir: &Path, build: &str) -> Slot {
         map: dir.join("link.map"),
         published: dir.join("published"),
         stage,
+        #[cfg(target_os = "macos")]
+        editor: None,
     }
 }
 
@@ -254,7 +256,7 @@ fn an_edited_widget_is_an_input_and_the_app_beside_it_is_not() {
 #[test]
 fn an_app_whose_link_reads_further_is_linked_each_time() {
     let part = |further: Further, own: &core_product::Selected, manifest: serde_json::Value| {
-        further.part(own, &manifest, &[])
+        further.part(own, &manifest)
     };
     let (none, core) = (Further::default, core_product::Selected::default());
     let empty = || serde_json::json!({});
@@ -264,9 +266,11 @@ fn an_app_whose_link_reads_further_is_linked_each_time() {
         source: "watch.contract".into(),
         component: "Watch".into(),
         sync: Vec::new(),
+        independent: true,
+        watch_state: Vec::new(),
     });
     let further = |name: &str| Further {
-        canonical: name == "the canonical renderer",
+        uniform: name == "the uniform renderer",
         canvas: name == "canvas",
         queries: name == "query",
         served: name == "collection",
@@ -362,4 +366,16 @@ fn the_running_program_has_the_uuid_of_its_file() {
     let digits = |text: &str| text.replace('-', "").to_lowercase();
     let uuid = digits(named.split(' ').nth(1).unwrap());
     assert_eq!(program().unwrap(), uuid);
+}
+
+/// A development app keeps running while its link has the same inputs.
+#[test]
+fn unchanged_transport_code_compiles_to_the_same_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let sdk = strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]);
+    let sdk = sdk_tool("xcrun", &sdk).unwrap();
+    let triple = "arm64-apple-ios18.0-simulator";
+    let [first, second] = [(); 2]
+        .map(|()| fs::read(transport::archive(dir.path(), &sdk, triple, true).unwrap()).unwrap());
+    assert!(first == second);
 }

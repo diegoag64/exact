@@ -24,7 +24,7 @@ private const val LINE_THROUGH = 16
 /** The paint of a range of a field's text (LLP 1114.007). Later ranges are painted over earlier ones. */
 internal data class DecorationRange(val start: Int, val end: Int, val flags: Int, val colour: Int, val background: Int)
 
-open class DecoratedNode : LanguageNode() {
+open class DecoratedNode : LineInkNode() {
     internal var decorations: List<DecorationRange>? = null
 }
 

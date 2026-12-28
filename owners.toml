@@ -44,6 +44,10 @@ path = "android/tool"
 owner = "android"
 
 [[owner]]
+path = "android/widget"
+owner = "android"
+
+[[owner]]
 path = "android/ledger.toml"
 owner = "android"
 
@@ -102,6 +106,11 @@ owner = "contract"
 [[owner]]
 path = "docs"
 owner = "contract"
+
+[[owner]]
+path = "fonts"
+owner = "contract"
+prose = true
 
 [[owner]]
 path = "forma"
@@ -309,19 +318,23 @@ path = "painted"
 owner = "painted"
 
 [[owner]]
-path = "canonical"
+path = "uniform"
 owner = "painted"
 
 [[owner]]
-path = "canonical/apple"
+path = "uniform/android"
 owner = "painted"
 
 [[owner]]
-path = "canonical/text"
+path = "uniform/apple"
 owner = "painted"
 
 [[owner]]
-path = "canonical/checks"
+path = "uniform/text"
+owner = "painted"
+
+[[owner]]
+path = "uniform/checks"
 owner = "painted"
 
 [[owner]]

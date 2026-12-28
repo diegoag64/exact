@@ -64,7 +64,31 @@ fn a_pan_without_styles_selects_input_and_the_uikit_scroll_policy() {
     assert!(wired.contains("host.nativeInput(target, .pancancel"));
     assert!(wired.contains("target.target.generation == generation"));
     assert!(!wired.contains("ExactGestureBridge"));
-
+    for native_views in [false, true] {
+        for pan in [None, layout_pan(&plan)] {
+            let mut sources = Vec::new();
+            SwiftHooks {
+                transform: true,
+                native_views,
+                layout_pan: pan,
+                ..Default::default()
+            }
+            .attach_optional_bridges(
+                &app,
+                true,
+                &plan,
+                false,
+                &mut String::new(),
+                &mut sources,
+            );
+            assert_eq!(
+                sources
+                    .iter()
+                    .any(|path| path.ends_with("TouchOwner.swift")),
+                native_views && pan.is_some()
+            );
+        }
+    }
     let mut passive = String::new();
     SwiftHooks {
         transform: true,

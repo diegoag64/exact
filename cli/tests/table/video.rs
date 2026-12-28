@@ -132,7 +132,7 @@ fn an_app_hears_the_speed_that_a_person_chose() {
         for (host, player, repair) in [
             ("android", video, "has no speed menu"),
             ("ios", audio, "Put `ratechange` on a `video`"),
-            ("macos", audio, "Put this handler on a `video`."),
+            ("macos", audio, "Put `ratechange` on a `video`"),
         ] {
             let out = run(host, player, action);
             assert_eq!(out.exit_code, 1, "{host} {player}");
@@ -325,7 +325,7 @@ fn an_audio_preloads_everywhere_and_android_names_what_it_refuses() {
         run(&format!("exact check {host}"), files).0
     };
     for preload in ["none", "metadata", "auto"] {
-        for host in ["ios", "android"] {
+        for host in ["ios", "macos", "android"] {
             let out = check(host, &format!("paused=true preload={preload:?}"));
             assert_eq!(out.exit_code, 0, "{host} {preload}: {:?}", out.findings);
         }
@@ -343,7 +343,7 @@ fn an_audio_preloads_everywhere_and_android_names_what_it_refuses() {
 }
 
 #[test]
-fn only_standalone_ios_admits_an_audio_range() {
+fn standalone_apple_apps_admit_an_audio_range() {
     let source = r#"component App:
   view:
     audio "https://example.com/lesson.mp3" startTime=12.4 endTime=13.05 playbackRate=0.5
@@ -359,7 +359,7 @@ fn only_standalone_ios_admits_an_audio_range() {
                 ),
             ],
         );
-        if host == "ios" {
+        if matches!(host, "ios" | "macos") {
             assert_eq!(out.exit_code, 0, "{:?}", out.findings);
         } else {
             assert_eq!(out.exit_code, 1, "{host}");

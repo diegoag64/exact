@@ -15,6 +15,7 @@
 }
 -keep class exact.android.ChildOrder
 -keep class exact.android.ShareKt
+-keep class exact.android.ShowFileKt
 -keep class exact.android.MaterialBackdrop
 -keep class exact.android.BoundShapes
 -keep class exact.android.BoundDashes
@@ -27,6 +28,8 @@
 -keep class exact.android.StateWordsKt
 -keep class exact.android.DescriptionKt
 -keep class exact.android.ExactPickerHost
+-keep class exact.android.FileInputHost
+-keep class exact.android.ShowPickerKt
 -keep class exact.android.TimePickerKt
 -keep class exact.android.SelectHost
 -keep class exact.android.ExactActivity {
@@ -34,6 +37,10 @@
 }
 -keep class exact.android.PlaybackService { public <init>(); }
 -keep class exact.android.ExactDocumentActivity { public <init>(); }
+-keep class exact.modules.exact_app_icon.LauncherActivity { public <init>(); }
+-keep class exact.android.QuietPush {
+    private static native <methods>;
+}
 -keep class exact.android.HapticNative {
     public static native <methods>;
 }
@@ -56,20 +63,44 @@
 -keep class exact.android.power.WakeNative {
     public static native <methods>;
 }
+-keep class exact.android.power.WindowNative {
+    public static native <methods>;
+}
 -keep class exact.android.WallClockNative {
     public static native <methods>;
 }
 -keep class exact.android.CornerNative {
     public static native <methods>;
 }
+-keep class exact.android.ScreenTurnNative {
+    public static native <methods>;
+}
+-keep class exact.android.PointersNative {
+    public static native <methods>;
+}
 -keep class exact.android.MotionNative {
+    public static native <methods>;
+}
+-keep class exact.android.CollectionNative {
     public static native <methods>;
 }
 -keep class exact.android.StreamNative {
     public static native <methods>;
 }
 -keep class exact.android.SocketStream
+-keep class exact.android.LiveUpdateNative {
+    public static native <methods>;
+}
+-keep class exact.android.UniformNative {
+    public static native <methods>;
+}
+-keep class exact.android.UniformScenes {
+    public static native <methods>;
+}
 -keep class exact.android.PageNative {
+    public static native <methods>;
+}
+-keep class exact.android.FrameCountNative {
     public static native <methods>;
 }
 -keep class exact.android.PlayerNative {
@@ -86,6 +117,9 @@
     public static native <methods>;
 }
 -keep class exact.android.CompositionNative {
+    public static native <methods>;
+}
+-keep class exact.android.RustSources {
     public static native <methods>;
 }
 -keep class exact.android.Native {
@@ -120,6 +154,9 @@
 -keep class exact.android.DynamicPaletteNative {
     public static native <methods>;
 }
+-keep class exact.android.MarkdownNative {
+    public static native <methods>;
+}
 -keep class exact.android.TextMeasurer {
     public java.lang.Object tier2Shaper;
     public void measure(java.lang.String, float, int, int, boolean, float, float, boolean, float, int, float[]);
@@ -148,6 +185,10 @@
 -keep class dev.exact.shell.ExactWorldGlyphs {
     *;
 }
+-keep class dev.exact.shell.ExactSurfaceText {
+    private static native <methods>;
+}
+-keep class exact.android.SurfaceKeyboard
 -keep class dev.exact.shell.ExactAppSurface {
     private static native <methods>;
     private void onNativeMessage();

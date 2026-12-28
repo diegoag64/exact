@@ -373,10 +373,20 @@ pub fn launch_bundle(
     identifier: &str,
     url: &str,
 ) -> Result<Option<u32>> {
+    launch_with_edits(sim, bundle, identifier, url, None)
+}
+
+pub fn launch_with_edits(
+    sim: &HumanSimulator,
+    bundle: &Path,
+    identifier: &str,
+    url: &str,
+    edits: Option<&Path>,
+) -> Result<Option<u32>> {
     let bundle = bundle.to_str().ok_or("stamped bundle path is not UTF-8")?;
     let stdout = crate::stage("installing and opening the app", || {
         simulator::simctl(&["install", &sim.udid, bundle])?;
-        simulator::simctl(&[
+        let mut args = vec![
             "launch",
             "--terminate-running-process",
             &sim.udid,
@@ -384,7 +394,14 @@ pub fn launch_bundle(
             "--interactive",
             "--url",
             url,
-        ])
+        ];
+        if let Some(path) = edits {
+            args.extend([
+                "--edit-socket",
+                path.to_str().ok_or("invalid edit socket path")?,
+            ]);
+        }
+        simulator::simctl(&args)
     })?;
     Ok(parse_launch_pid(&stdout))
 }
@@ -392,10 +409,16 @@ pub fn launch_bundle(
 /// Where a development launch opens the app in `bundle`: its `start_url`, or the root. The launch
 /// names it because an explicit location keeps a saved one from the run before out.
 pub fn first_url(app: &Path, bundle: &Path) -> Result<String> {
+    Ok(launch_details(app, bundle)?.0)
+}
+
+/// The initial URL and whether one resident listener can update the whole app.
+pub fn launch_details(app: &Path, bundle: &Path) -> Result<(String, bool)> {
     let bytes = fs::read(bundle.join("hello.plan"))?;
     let plan = exact_plan::Plan::decode(&bytes).map_err(|e| e.to_string())?;
     let entry = crate::admit::fresh_entry(&plan, &contract::Manifest::read(app)?.json)?;
-    Ok(entry.unwrap_or_else(|| "exact3:///".into()))
+    let edits = crate::build::resident::Resident::accepts_edits(&plan, bundle);
+    Ok((entry.unwrap_or_else(|| "exact3:///".into()), edits))
 }
 
 /// Spawn a PID-scoped simulator log stream forwarding lines to stderr.

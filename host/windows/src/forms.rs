@@ -37,6 +37,7 @@ pub struct Active {
     pub face: Face,
     pub style: Style,
     pub published: Published,
+    pub writing_suggestions: bool,
     /// The visible part of the field's border box. A press on its padding
     /// moves the caret.
     pub outer: Rect,
@@ -172,7 +173,15 @@ impl Forms {
             form.filter(|f| f.field == field)
         };
         match event {
-            Event::Draft(sent) => self.edit(host, sent)?,
+            Event::Draft(sent, marked) => self.edit(host, sent, marked)?,
+            Event::CompositionStart(field, serial) => {
+                self.read(host);
+                let form = self.fields.get(&field.node);
+                if let Some(form) = form.filter(|f| f.field == field && f.ledger.serial() == serial)
+                {
+                    host.composition_start(field.node, form.ledger.text())?;
+                }
+            }
             // The editor covers the text, so the next frame is soon enough.
             Event::Scroll(field, serial, top, caret) => {
                 let form = self.fields.get_mut(&field.node);
@@ -239,7 +248,12 @@ impl Forms {
         self.fields.get(&node).map(|form| form.ledger.text())
     }
 
-    fn edit<C: Sources>(&mut self, host: &mut Host<C>, sent: Sent) -> Result<(), String> {
+    fn edit<C: Sources>(
+        &mut self,
+        host: &mut Host<C>,
+        sent: Sent,
+        marked: bool,
+    ) -> Result<(), String> {
         let node = sent.field.node;
         // An answer that arrived first can have written the field.
         self.read(host);
@@ -256,7 +270,11 @@ impl Forms {
             return Err("invalid text field edit".into());
         }
         form.ledger.take(&sent);
-        host.enter(node, sent.text)?;
+        if marked {
+            host.enter_marked(node, sent.text)?;
+        } else {
+            host.enter(node, sent.text)?;
+        }
         if !several {
             host.reveal_field(node);
         }
@@ -313,6 +331,8 @@ impl Forms {
         face.colors = Some((paper.unwrap_or(palette.canvas()), host.text_ink(node)));
         let facts = meta.paragraph.unwrap_or_default();
         Some(Active {
+            writing_suggestions: !face.secure
+                && mode.and_then(|p| p.writing_suggestions).unwrap_or(true),
             face,
             style: Style {
                 family: facts.family,
@@ -370,8 +390,18 @@ fn limit<C: Sources>(host: &Host<C>, node: u32) -> usize {
 impl Targets {
     /// The whole text of a field after one change.
     pub fn draft(&self, sent: Sent) -> crate::Message {
+        self.field_input(sent, false)
+    }
+
+    pub fn composition_start(&self, field: Field, serial: u64) -> crate::Message {
         let mut message = self.capture(Input::Tick);
-        message.field = Some(Event::Draft(sent));
+        message.field = Some(Event::CompositionStart(field, serial));
+        message
+    }
+
+    pub fn field_input(&self, sent: Sent, marked: bool) -> crate::Message {
+        let mut message = self.capture(Input::Tick);
+        message.field = Some(Event::Draft(sent, marked));
         message
     }
 

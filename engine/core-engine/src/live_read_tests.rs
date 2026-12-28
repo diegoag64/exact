@@ -1118,3 +1118,64 @@ fn a_lost_connection_does_not_end_the_holds() {
     app.tagged(&ask, "one", "\"1\"");
     assert_eq!(hold(&app.asks_after(1000.)), HELD);
 }
+
+fn kept_room() -> String {
+    ROOM.replacen("  live\n", "  live\n  readonly\n", 1)
+        .replace("state room = \"a\"", "state room = \"a\" persist")
+        .replace("state token = \"t1\"", "state token = \"t1\" persist")
+        .replace("state here = true", "state here = true persist")
+        .replace("empty(title=\"loading\")", "empty(title=\"loading\") keep")
+}
+
+#[test]
+fn a_held_answer_says_whether_the_stored_one_may_stay() {
+    for (cache, tag, body, image) in [
+        ("no-cache", "\"1\"", r#"{"kind":"Unchanged"}"#, None),
+        // The rows are on screen already, and may not be stored any more.
+        ("no-store", "\"2\"", r#"{"title":"one"}"#, Some(vec![])),
+    ] {
+        let (mut app, held) = App::holding(&kept_room());
+        assert!(!app.engine.take_kept().unwrap().is_empty());
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![
+                ("ETag".into(), tag.into()),
+                ("Cache-Control".into(), cache.into()),
+            ],
+            body: body.into(),
+        };
+        app.deliver(&held, reply);
+        assert_eq!(app.engine.take_kept(), image, "{cache}");
+    }
+}
+
+/// The answer to a held ask can also say with its status that the rows are the same.
+#[test]
+fn a_held_status_without_a_body_can_delete_the_stored_answer() {
+    for status in [304, 412] {
+        for (cache, image) in [("no-cache", None), ("no-store", Some(vec![]))] {
+            let (mut app, held) = App::holding(&kept_room());
+            app.engine.take_kept().unwrap();
+            let reply = Reply::Response {
+                status,
+                headers: vec![("Cache-Control".into(), cache.into())],
+                body: vec![],
+            };
+            app.deliver(&held, reply);
+            assert_eq!(app.engine.take_kept(), image, "{status} {cache}");
+        }
+    }
+}
+
+/// A server can refuse a held ask, and the plain one that follows may never reach it.
+#[test]
+fn a_refused_hold_deletes_the_stored_answer() {
+    let source = kept_room();
+    for status in [401, 403] {
+        let (mut app, held) = App::holding(&source);
+        assert_eq!(hold(&held), HELD);
+        assert!(!app.engine.take_kept().unwrap().is_empty());
+        app.refuse(&held, status);
+        assert_eq!(app.engine.take_kept(), Some(vec![]), "{status}");
+    }
+}

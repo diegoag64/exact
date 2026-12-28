@@ -84,7 +84,7 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'fixtures/cairn example:cairn_hashes_wasm', 'fixtures/cairn example:schema',
   'fixtures/greybox example:architecture_hash', 'fixtures/greybox example:bake_shaders',
   'fixtures/greybox example:held_drive', 'fixtures/greybox example:motion_hash',
-  'fixtures/greybox example:playtest',
+  'fixtures/greybox example:platform_loop', 'fixtures/greybox example:playtest',
   'fixtures/greybox example:schema', 'fixtures/greybox example:sounds',
   'native example:rejected-shader', 'starter/2d example:drive', 'starter/2d example:schema',
   'starter/3d example:drive', 'starter/3d example:schema',

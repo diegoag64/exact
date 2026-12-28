@@ -132,8 +132,6 @@ const ROW: Device = Device {
 
 /// Every device grant. Adding a row is one entry here and no host code.
 pub const DEVICES: &[Device] = &[
-    // For an app's own native module: Exact has no Bluetooth API. The App
-    // Sandbox asks for this Mac entitlement, and other signed apps ignore it.
     Device {
         name: "bluetooth",
         ios: &["NSBluetoothAlwaysUsageDescription"],
@@ -161,6 +159,12 @@ pub const DEVICES: &[Device] = &[
         hardened: Some("com.apple.security.device.audio-input"),
         web: Some("microphone"),
         android: &["android.permission.RECORD_AUDIO"],
+        ..ROW
+    },
+    Device {
+        name: "system-audio-recording",
+        macos: &["NSAudioCaptureUsageDescription"],
+        tvos: false,
         ..ROW
     },
     // @ref LLP 1133.033 D3 — a microphone capture keeps running while the app
@@ -388,6 +392,15 @@ pub const DEVICES: &[Device] = &[
         purpose: false,
         needs: Some("health-read"),
         ios_entitlements: &["com.apple.developer.healthkit.background-delivery"],
+        tvos: false,
+        ..ROW
+    },
+    // Private Cloud Compute for an app's own iOS provider. Apple must approve
+    // the entitlement for the app ID before a profile can include it.
+    Device {
+        name: "private-cloud-compute",
+        purpose: false,
+        ios_entitlements: &["com.apple.developer.private-cloud-compute"],
         tvos: false,
         ..ROW
     },

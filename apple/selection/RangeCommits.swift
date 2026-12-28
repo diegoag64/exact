@@ -45,7 +45,9 @@ extension SessionView {
     guard let name = editorName(input), name[...] == commit.name else { return "stale" }
     guard textInputPermitsEdit(input) else { return "readonly" }
     let selected = input.textInputSelection ?? NSRange()
-    guard let edit = commit.edit(text, selected: selected, singleLine: input is UITextField),
+    guard let node = snapshot?.node(commit.node),
+      let edit = commit.edit(
+        text, selected: selected, singleLine: node.flags & SceneFlag.fieldMultiline == 0),
       let at = edit.ranges(in: text, selected: selected),
       let target = input.textInputRange(at.target)
     else { return "invalid" }

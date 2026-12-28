@@ -1,9 +1,15 @@
+const $localFormats=new Map();
 function $localNumber(n,style,detail,l){
   if(!Number.isFinite(n))return '';
-  const all=$names[l],[signs,least,most,[point,comma,sizes],compact,plurals]=all.numbers[style+detail];
-  const precision=compact?{maximumSignificantDigits:17}:{minimumFractionDigits:least,maximumFractionDigits:most};
-  let form='{#}',[int,frac='']=Intl.NumberFormat('en-US',{style:style==='percent'?style:'decimal',useGrouping:false,...precision})
-    .format(Math.abs(n)).replace('%','').split('.');
+  const all=$names[l],spec=all.numbers[style+detail];
+  const [signs,least,most,[point,comma,sizes],compact,plurals]=spec;
+  let format=$localFormats.get(spec);
+  if(!format){
+    const precision=compact?{maximumSignificantDigits:17}:{minimumFractionDigits:least,maximumFractionDigits:most};
+    format=Intl.NumberFormat('en-US',{style:style==='percent'?style:'decimal',useGrouping:false,...precision}).format;
+    $localFormats.set(spec,format);
+  }
+  let form='{#}',[int,frac='']=format(Math.abs(n)).replace('%','').split('.');
   if(compact){
     const len=int==='0'?0:int.length,at=Math.min(len,compact.length)-1,[shown,other,words]=compact[at]??[];
     const digits=(len?int:'')+frac,cut=shown?len-Math.max(0,at+1-shown):len;

@@ -544,6 +544,113 @@ fn a_show_modal_button_reads_its_own_dialog() {
 }
 
 #[test]
+fn a_dialog_hears_its_own_cancel_and_close() {
+    let source = r#"component App:
+  state log = ""
+  state held = true
+  action asked:
+    log = `${log}cancel;`
+    if held:
+      preventDefault()
+      held = false
+  action shut:
+    log = `${log}close;`
+  view:
+    column:
+      button "Label" testId="draft"
+      button "Open" command="show-modal" commandfor="draft" testId="open"
+      dialog id="draft" cancel=asked close=shut width=160:
+        text log testId="log"
+        button "Ask" command="request-close" commandfor="draft" testId="ask"
+        button "Shut" command="close" commandfor="draft" testId="shut"
+"#;
+    let mut host = boot(source);
+    let press = |host: &mut Host, name: &str| {
+        host.press(host.find(name).unwrap()).unwrap();
+        host.frame().unwrap();
+    };
+    for (way, open, log) in [
+        ("ask", true, "cancel;"),
+        ("ask", false, "cancel;cancel;close;"),
+        ("shut", false, "cancel;cancel;close;close;"),
+        ("back", false, "cancel;cancel;close;close;cancel;close;"),
+    ] {
+        if host.companion().open_modals.is_empty() {
+            press(&mut host, "open");
+        }
+        if way == "back" {
+            key(&mut host, Key::Back);
+        } else {
+            press(&mut host, way);
+        }
+        assert_eq!(text(&host, "log"), log, "{way}");
+        assert_eq!(!host.companion().open_modals.is_empty(), open, "{way}");
+    }
+}
+
+/// The focus, `closedby` and the keys are read from the dialog, not from an element before it
+/// whose `testId` has the same text.
+#[cfg(feature = "dialogs")]
+#[test]
+fn a_dialog_has_its_own_focus_closedby_and_keys() {
+    let source = r#"component App:
+  state log = ""
+  action typed(name: string):
+    log = `${log}${name};`
+  action focused:
+    showModal("draft")
+    focus("last")
+  view:
+    column:
+      button "Label" testId="draft"
+      button "Open" command="show-modal" commandfor="draft" testId="open"
+      button "Jump" press=focused testId="jump"
+      text log testId="log"
+      dialog id="draft" closedby="none" keydown=typed:
+        text "Draft"
+BUTTONS"#;
+    let buttons = r#"        button "First" testId="first"
+        button "Last" id="last" testId="last"
+"#;
+    let open = |buttons: &str, name: &str| {
+        let mut host = boot(&source.replace("BUTTONS", buttons));
+        host.press(host.find(name).unwrap()).unwrap();
+        host.frame().unwrap();
+        assert_eq!(host.companion().open_modals, ["draft"]);
+        host
+    };
+    let mut host = open(buttons, "open");
+    assert_eq!(host.focus(), host.find("first"), "the first control in it");
+    key(&mut host, Key::Named("Escape"));
+    assert_eq!(host.companion().open_modals, ["draft"], "closedby is none");
+
+    let host = open(buttons, "jump");
+    assert_eq!(host.focus(), host.find("last"), "an action moves the focus");
+
+    // With nothing to focus, a key goes to the dialog.
+    let mut host = open("", "open");
+    assert_eq!(host.focus(), None);
+    key(&mut host, Key::Named("F2"));
+    assert_eq!(text(&host, "log"), "F2;");
+
+    // The host puts the buttons of an alert below its text.
+    let role = "role=\"alertdialog\" aria-label=\"Sure?\"";
+    let alert = source.replace("closedby=\"none\"", role);
+    let close = r#"        button "Close" command="close" commandfor="draft"
+"#;
+    let alert = alert.replace("BUTTONS", close);
+    let places = |source: &str| {
+        let mut host = boot(source);
+        host.press(host.find("open").unwrap()).unwrap();
+        host.frame().unwrap();
+        let shown = host.presented().unwrap().controls.iter();
+        shown.map(|c| (c.node, c.rect)).collect::<Vec<_>>()
+    };
+    let apart = alert.replace("testId=\"draft\"", "testId=\"label\"");
+    assert_eq!(places(&alert), places(&apart));
+}
+
+#[test]
 fn a_scroll_box_in_a_dialog_reports_while_its_page_is_inert() {
     let source = r#"component App:
   state offset = 0
@@ -686,4 +793,58 @@ fn seeded_an_item_opens_its_dialog_and_the_next_one_stays_open() {
     press(&mut host, "ask");
     press(&mut host, "leave");
     told(&host, false, "", "B34;A12;B34;A12;", "0");
+}
+
+#[test]
+fn apple_control_sizes_keep_the_panel_button() {
+    let sized = r#"component App:
+  view:
+    button "Continue" -exact-control-size="extra-large"
+"#;
+    let plain = sized.replace(r#" -exact-control-size="extra-large""#, "");
+    assert!(boot(sized).frame().unwrap().pixels == boot(&plain).frame().unwrap().pixels);
+}
+
+#[test]
+fn reversing_into_an_uneven_section_keeps_the_first_surviving_row() {
+    for estimate in [2400, 3600] {
+        let source = format!(
+            r#"component App
+  view
+    list listStyle="inset-grouped" virtualized=true estimated-item-height={estimate} width="100%" height="100%"
+      for s in range(5) key=s
+        section
+          for i in range(40) key=i
+            row height=(i % 3 == 0 ? 96 : 48) testId=`r-${{s}}-${{i}}`
+              text `Row ${{i}}`
+"#
+        );
+        let mut host = support::boot(&source, (320, 300));
+        host.scroll_root(estimate * 2 + 600).unwrap();
+        host.frame().unwrap();
+        let offset = |h: &Host| h.presented().unwrap().scrollers[0].offset;
+        let top = |h: &Host, key: &str| {
+            h.snapshot()
+                .window_frame(h.find(key)?)
+                .map(|r| (r.1 - offset(h), r.3))
+        };
+        let mut sections = std::collections::BTreeSet::new();
+        for _ in 0..46 {
+            let (section, key, y) = (0..5)
+                .flat_map(|s| (0..40).map(move |i| (s, format!("r-{s}-{i}"))))
+                .find_map(|(s, key)| {
+                    let (y, height) = top(&host, &key)?;
+                    (y + height > 0. && y < 300.).then_some((s, key, y))
+                })
+                .unwrap();
+            sections.insert(section);
+            let from = offset(&host);
+            let wanted = from as u32 - 50;
+            host.scroll_root(wanted).unwrap();
+            host.frame().unwrap();
+            let actual = top(&host, &key).unwrap().0;
+            assert_eq!(actual, y + (from - wanted as f32), "{key} from {from}");
+        }
+        assert!(sections.len() >= 2);
+    }
 }

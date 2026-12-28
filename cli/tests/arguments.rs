@@ -480,22 +480,27 @@ fn renamed_executable_starts_and_verifies_sessions_without_an_alias() {
     .unwrap();
     let binary = tmp.path().join("combined-tool");
     std::fs::copy(env!("CARGO_BIN_EXE_exact"), &binary).unwrap();
-    let verified = Command::new(&binary)
-        .args(["verify", "--json"])
-        .current_dir(&app)
-        .env_remove("EXACT_TOOLCHAIN_ROOT")
-        .output()
-        .unwrap();
+    // The second walk asks the first one's session through an identical file.
+    let verified = [binary.as_path(), env!("CARGO_BIN_EXE_exact").as_ref()].map(|exe| {
+        Command::new(exe)
+            .args(["verify", "--json"])
+            .current_dir(&app)
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .output()
+            .unwrap()
+    });
     let closed = Command::new(&binary)
         .arg("close")
         .current_dir(&app)
         .output()
         .unwrap();
-    assert!(
-        verified.status.success(),
-        "{}",
-        String::from_utf8_lossy(&verified.stdout)
-    );
+    for verified in verified {
+        assert!(
+            verified.status.success(),
+            "{}",
+            String::from_utf8_lossy(&verified.stdout)
+        );
+    }
     assert!(closed.status.success());
     assert!(!tmp.path().join("exact-session").exists());
     let dir = exact_session::default_dir(&app).unwrap();

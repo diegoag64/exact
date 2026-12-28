@@ -279,7 +279,7 @@ structs! {
     ComponentParam { name, kind, default, default_span, attrs, span }
     ParamAttr { name, value, span }
     Sequence { name, gate, key, tracks, options, ended, span }
-    Persist { name, span }
+    Persist { name, restore, span }
     Binding { name, expr, span }
     ResourceDecl { name, source, args, identity, shape, placeholder, each, pages, transient, keep, gate, tests_idle, span }
     ResourcePages { cursor, cursor_ty, page, params, prev, next, max_pages, span }
@@ -334,7 +334,7 @@ record_variants! {
         DeferFetch { prefix, method, span }, ReleaseFetch { prefix, method, times, span },
         DeferCall { source, span }, ReleaseCall { source, times, span },
         AnswerFetch { prefix, method, status, headers, body, span }, FailFetch { prefix, kind, times, span }, FailCall { source, kind, times, span }, FailSecret { name, span }, PassFetch { prefix, span }, Request { method, path, body, persona, status, span }, Type { target, text, append, span }, TypeRefusal { target, text, append, span }, Key { target, key, phase, duration, span },
-        Pick { target, paths, span }, Authorize { cancel, span }, Clipboard { target, edit, text, span },
+        Pick { target, paths, failed, span }, Authorize { cancel, span }, Clipboard { target, edit, text, span },
         Clock { arg, span }, Reload { span }, Close { span }, Back { span }, Resize { width, height, span }, Screenshot { path, span }, ExpectRefusal { target, span }, ExpectTree { target, present, span }, ExpectDisabled { target, disabled, span }, ExpectFocused { target, span },
         Fold { degrees, span }, Rotate { orientation, span }, KeyboardHeight { points, span }, AwaitKeyboard { overlap, span },
         ScreenshotRegion { target, rect, name, within, span },
@@ -349,9 +349,13 @@ record_variants! {
         Midi { step, span }, ExpectWakelock { held, span },
         Burst { steps, span },
         Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectFetch { assertion, span },
-        ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
+        ExpectRequest { method, url, body, file, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
     }
 }
+impl VisitSpans for crate::SentFile {
+    fn visit_spans(&mut self, _: &mut impl FnMut(&mut Span)) {}
+}
+
 impl VisitSpans for crate::FetchFailure {
     fn visit_spans(&mut self, _: &mut impl FnMut(&mut Span)) {}
 }

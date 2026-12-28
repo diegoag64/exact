@@ -126,7 +126,7 @@ const val MASK_CHILDREN = 1 shl 5
 const val MASK_TEXT_STR = 1 shl 6
 const val MASK_META_STR = 1 shl 7
 
-class SceneState : MotionOwner() {
+class SceneState : CanvasOwner() {
     internal val layoutMotion = LayoutMotion(this)
     internal var revealResults: RevealResults? = null
     internal val transforms = ExactTransforms()
@@ -239,6 +239,7 @@ class SceneState : MotionOwner() {
     var trackNativeViews: Boolean = false
     var nativeViewIds: HashSet<Int>? = null
     val scrollableIds = HashSet<Int>(8)
+    internal val uniform = uniformPage()
     internal var scrollRequests: HashMap<Int, ScrollRequest>? = null
     val scrollAncestors = HashSet<Int>(32)
     internal val motionIds = HashSet<Int>()
@@ -306,6 +307,7 @@ class SceneState : MotionOwner() {
         if (BOX_SHADOWS) removeShadow(node)
         if (BORDER_PATTERNS) removeBorderPattern(node)
         if (IMAGE_BLUR) removeImageBlur(node)
+        if (IMAGE_FADES) removeStandIn(node)
         if (HIT_SLOP) removeHitSlop(node)
         if (PRESS_FEEDBACK) removePress(node)
         if (HOVER_LOOK) removeHover(node)
@@ -354,6 +356,7 @@ class SceneState : MotionOwner() {
         if (SCROLL_SNAP) clearSnap()
         if (DATE_PICKERS) clearPickers(hardReset)
         if (SELECT_MENUS) clearSelects(hardReset)
+        if (FILE_INPUTS && hardReset) clearFileInputs()
         imageNodesByUrl.clear()
         if (NATIVE_CONTROLS) forgetControls()
         editableIds.clear()
@@ -522,7 +525,7 @@ class SceneState : MotionOwner() {
             for (id in removedIds) {
                 scrollRequests?.remove(id)
                 val old = removeNodeEntry(id)
-                if (LIST_PLACEMENT && old != null) placements.remember(old, old.y, old.height, retiring = true)
+                if (LIST_PLACEMENT && old != null) placements.remember(this, old, old.y, old.height, retiring = true)
                 if (DATE_PICKERS) removePicker(id)
                 if (SELECT_MENUS) removeSelect(id)
                 if (SCROLL_SNAP) removeSnap(id)
@@ -633,6 +636,7 @@ class SceneState : MotionOwner() {
             val oldMaxLines = node.maxLines
             val oldLetterSpacing = node.letterSpacing
             val oldLanguage = if (TEXT_LANGUAGE) node.language else ""
+            val oldLineInks = if (LINE_INKS) node.lineInks else null
             val oldLineHeight = node.lineHeight
             val oldTextAlign = node.textAlign
             val oldOpacity = node.opacity
@@ -650,7 +654,7 @@ class SceneState : MotionOwner() {
             if ((mask and MASK_GEOM) != 0) {
                 val nextGeneration = buf.int
                 if (isNew || node.generation != nextGeneration) {
-                    if (LIST_PLACEMENT && !isNew) placements.remember(node, oldY, oldH, retiring = true)
+                    if (LIST_PLACEMENT && !isNew) placements.remember(this, node, oldY, oldH, retiring = true)
                     val previous = savedMounts?.get(id)?.takeIf { it.generation == nextGeneration }
                     node.mountedAt = previous?.mountedAt ?: revision
                     node.inputToken = previous?.token
@@ -671,7 +675,7 @@ class SceneState : MotionOwner() {
                 node.width = buf.float
                 node.height = buf.float
                 if (LIST_PLACEMENT && !isNew && oldGen == nextGeneration && (oldY != node.y || oldH != node.height)) {
-                    placements.remember(node, oldY, oldH)
+                    placements.remember(this, node, oldY, oldH)
                 }
                 node.scrollFlags = buf.get()
                 val geometry = node.scrollFlags.toInt()
@@ -682,6 +686,7 @@ class SceneState : MotionOwner() {
                         (autofocusRequests ?: ArrayList<Int>(1).also { autofocusRequests = it }).add(id)
                     }
                 }
+                if (KEY_SURFACES) noteKeys(node, if (isNew) priorFields?.get(id) else oldGen)
                 request = readScrollRequest(node, geometry, buf)
                 if (SCROLL_SNAP) readSnap(id, geometry, buf)
                 if ((node.flags and FLAG_AX_VALUED) != 0) {
@@ -756,6 +761,7 @@ class SceneState : MotionOwner() {
             if (mask and MASK_TEXT_STYLE != 0) {
                 node.readTextStyle(buf)
                 if (TEXT_LANGUAGE) node.readLanguage(buf, this)
+                if (LINE_INKS) node.readLineInks(buf)
             }
 
             if ((mask and MASK_CLIP) != 0) {
@@ -812,6 +818,7 @@ class SceneState : MotionOwner() {
                 if (BOX_SHADOWS) readShadow(node, buf)
                 if (BORDER_PATTERNS) readBorderPattern(node, buf)
                 if (IMAGE_BLUR) readImageBlur(node, buf)
+                if (IMAGE_FADES) readStandIn(node, buf)
                 if (HIT_SLOP) readHitSlop(node, buf)
                 if (CONTEXT_MENUS) node.readContext(buf)
                 if (POINTER_EVENTS) node.readPointer(buf)
@@ -835,7 +842,11 @@ class SceneState : MotionOwner() {
                     }
                     4 -> FieldHints(0, 0, buf.float, buf.float, buf.float, buf.float)
                     8 -> if (SELECT_MENUS) readSelect(node, buf) else error("unexpected select")
-                    else -> if (SLIDERS && tag == 10) readSlider(node, buf) else error("unexpected field_hints tag $tag")
+                    else -> if (SLIDERS && tag == 10) readSlider(node, buf) else if (FILE_INPUTS && tag == 15) {
+                        check(mask and MASK_TEXT_STR != 0)
+                        readFileInput(node, buf)
+                        null
+                    } else error("unexpected field_hints tag $tag")
                 }
             }
 
@@ -958,6 +969,7 @@ class SceneState : MotionOwner() {
                 oldMaxLines != node.maxLines ||
                 oldLetterSpacing != node.letterSpacing ||
                 (TEXT_LANGUAGE && oldLanguage != node.language) ||
+                (LINE_INKS && oldLineInks != node.lineInks) ||
                 oldLineHeight != node.lineHeight ||
                 oldTextAlign != node.textAlign
             if (isNew ||
@@ -1109,6 +1121,7 @@ class SceneState : MotionOwner() {
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()
         if (SELECT_MENUS) reconcileMenu()
+        if (FILE_INPUTS) reconcileFileInputs()
         return commands
     }
 
@@ -1281,7 +1294,7 @@ class SceneState : MotionOwner() {
     fun columnOf(id: Int): SceneEntry? =
         if (entryByNode.isEmpty()) null else entryByNode[id]?.takeIf { it.colW > 0f && it.modalGroup == 0 }
 
-    /** The visit identifier of the nearest enclosing `SceneEntry` for `nodeId`, or `0L` if unrouted. */
+    /** The visit of the nearest page around `nodeId`. It is `0L` in an app's first page, and also outside of all pages. */
     fun enclosingEntryVisit(nodeId: Int): Long {
         var cur = nodeId
         var depth = 0
@@ -1297,7 +1310,6 @@ class SceneState : MotionOwner() {
     }
 
     fun hasEntryVisit(visit: Long): Boolean {
-        if (visit == 0L) return false
         for (i in 0 until entries.size) {
             if (entries[i].visit == visit) return true
         }
@@ -1379,6 +1391,7 @@ class SceneState : MotionOwner() {
                     if (nodeId != 0) entryByNode[nodeId] = entry
                 }
                 if (ROUTE_ZOOM) readRouteSources(buf)
+                if (PAGE_KEYFRAMES) readPageMotion(buf)
             } else {
                 buf.position(pos)
             }
